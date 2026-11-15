@@ -453,8 +453,9 @@ affecting surrounding text.
   Symbols and Hiragino on macOS; DejaVu/Noto on Linux). `fallback-fonts` adds
   installed families tried first, and an unknown family is a startup error. The
   choice is cached per first rune; fallback glyphs use the primary cell width
-  and baseline, so mixed text stays on the grid. Color emoji fonts are not
-  rendered yet.
+  and baseline, so mixed text stays on the grid. Nerd Fonts add private-use
+  icon glyphs and are useful in `fallback-fonts`, but they are not color emoji.
+  Color emoji fonts are not rendered yet.
 - Window: `[window] title`, `width` and `height` (device-independent pixels).
   `quit-on-last-close = true` exits the process when the last window closes;
   with `false` the app stays running, a Dock click reopens a window, and the

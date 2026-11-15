@@ -145,6 +145,10 @@ in `vt`, `internal/*` and esctest2; this file is the interactive layer.
       instead of tofu. `font-fallback = false` restores tofu for missing glyphs;
       `fallback-fonts = ["Menlo"]` is tried first; an unknown fallback family
       fails startup.
+- [ ] With `font-family = "Fira Code"`, add
+      `fallback-fonts = ["FiraCode Nerd Font Mono"]`: private-use Nerd icons
+      (for example `printf ' \n'`) render instead of tofu. Nerd
+      Fonts do not contain color emoji; actual emoji are still unsupported.
 - [ ] `font-file = "/path/to/font.ttf"` and `font-index` load a file/collection;
       `line-height = 1.2` changes cell height without clipping.
 - [ ] `font-size` and `-font-size` (CLI override) apply; window size follows.

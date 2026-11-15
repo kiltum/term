@@ -47,7 +47,8 @@ func Dump(c Config) string {
 	b.WriteString("# macOS; DejaVu/Noto on Linux).\n")
 	value(&b, c.FontFallback != defaults.FontFallback, "font-fallback = %t", c.FontFallback)
 	b.WriteString("# Extra installed fallback families, tried before the defaults in\n")
-	b.WriteString("# order. Example: [\"Arial Unicode MS\", \"Symbola\"].\n")
+	b.WriteString("# order. Nerd Fonts add private-use icons, not color emoji;\n")
+	b.WriteString("# example: [\"FiraCode Nerd Font Mono\"].\n")
 	value(&b, !reflect.DeepEqual(c.FallbackFonts, defaults.FallbackFonts),
 		"fallback-fonts = %s", stringArray(c.FallbackFonts))
 	b.WriteString("\n")

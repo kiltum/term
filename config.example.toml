@@ -18,6 +18,9 @@
 # font-fallback = true
 
 # Extra installed fallback families, tried before the defaults in order.
+# Nerd Fonts add private-use icon glyphs, not color emoji. To keep Fira Code
+# and get its icons, use the Mono family as a fallback:
+# fallback-fonts = ["FiraCode Nerd Font Mono"]
 # fallback-fonts = []
 
 # Font size in points.

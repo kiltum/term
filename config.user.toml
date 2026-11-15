@@ -5,7 +5,7 @@
 # Font family installed on this system, for example "Menlo" or
 # "JetBrains Mono". Empty uses the embedded Go Mono.
 font-family = "Fira Code"
-
+fallback-fonts = ["FiraCode Nerd Font Mono"]
 # Path to a .ttf, .otf, .ttc or .otc font file. Overrides font-family.
 font-file = ""
 
