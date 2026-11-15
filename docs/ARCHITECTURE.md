@@ -55,7 +55,7 @@ Data flow:
 | `internal/render` | software frame rendering, glyph mask cache, damage repaint | PTY, Gio, config |
 | `internal/input` | keyboard/mouse encoding and keymaps | PTY, renderer |
 | `internal/ui` | Gio window, event loop, key mapping, image presentation, IME commit | `vt` internals |
-| `internal/config` | TOML schema, defaults, validation, themes (M3) | UI, `vt` |
+| `internal/config` | TOML schema, defaults, validation, themes | UI, `vt` |
 | `internal/platform` | cgo, macOS APIs, clipboard, notifications (as needed) | `vt` |
 
 `internal/*` may import `vt`; `vt` never imports `internal/*`.
@@ -157,8 +157,9 @@ Pipeline per frame:
 4. **Draw the cursor** using the DECSCUSR style.
 5. **Present** the resulting `image.RGBA` through Gio as one texture.
 
-Synchronized output (DECSET 2026) will suppress presentation and accumulate
-damage; the safety timeout lands with M3.
+Synchronized output (DECSET 2026) is enforced by the UI damage watcher: frames
+are coalesced while the mode is set, with a one-second safety timeout, and a
+normal frame is scheduled as soon as the application resets it.
 
 The renderer is a concrete software renderer, not a backend interface:
 
@@ -187,8 +188,15 @@ paint.NewImageOp(r.Image()).Add(gtx.Ops)
 - Encoding follows legacy xterm and honors application cursor keys. Modified
   keys use xterm modifier parameters; `modifyOtherKeys` and kitty keyboard
   encoding are M3.
-- Mouse reporting is M3. Bracketed-paste wrapping exists in `internal/input`,
-  but paste UI is not wired yet.
+- Mouse reporting supports X10, VT200, button-event and any-event modes with
+  SGR (1006), UTF-8, urxvt and legacy encodings. Coordinates are cell-based;
+  wheel and drag are reported. With mouse reporting off, the wheel scrolls the
+  scrollback viewport.
+- Focus events (DECSET 1004) are sent on key focus changes.
+- Bracketed paste wraps clipboard data; Cmd+V reads the clipboard through Gio's
+  asynchronous transfer API. An unsafe-paste warning is not implemented yet.
+- Scrollback is navigated with the wheel, Shift+PageUp/PageDown and
+  Shift+Home/End. Typing returns to the live screen.
 - Text input arrives from Gio as `key.EditEvent` and is written to the PTY as
   committed text. A preedit overlay is M3.
 - Keyboard events are routed to a focused tag. Each frame registers
@@ -200,10 +208,12 @@ paint.NewImageOp(r.Image()).Add(gtx.Ops)
 
 ## Config
 
-- M2 is configured by flags (`-e`, `-font-size`). The TOML configuration,
-  themes and keybinding engine described in ADR 0003 land in M3.
-- The config layer will emit a resolved `Config` consumed by UI/render/input;
-  `vt` never reads config.
+- TOML loaded from the user config directory or `-config`, decoded over
+  defaults with strict unknown-field checking and validated.
+- The theme sets the default foreground/background/cursor and the 16-color
+  palette. `session.Config.Init` applies it to the screen before output is read.
+- Font size, scrollback and `-e` are resolved in `cmd/term`; `vt` never reads
+  config. Keybindings and hot reload are M4.
 
 ## Error handling
 

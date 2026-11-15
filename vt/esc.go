@@ -30,15 +30,15 @@ func (s *Screen) escDispatch(inter []byte, final byte) {
 	case 'D': // IND
 		s.lineFeed()
 	case 'E': // NEL
-		s.cursor.x = s.left
-		s.cursor.pendingWrap = false
-		s.pending.valid = false
-		s.markRow(s.cursor.y)
-		s.lineFeed()
+		s.nextLine()
 	case 'H': // HTS
 		s.setTabStop()
 	case 'M': // RI
 		s.reverseIndex()
+	case 'V': // SPA: start protected area
+		s.pen.Attr |= AttrProtected
+	case 'W': // EPA: end protected area
+		s.pen.Attr &^= AttrProtected
 	case 'c': // RIS
 		s.reset()
 	case '=': // DECKPAM

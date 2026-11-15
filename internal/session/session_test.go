@@ -141,3 +141,29 @@ func TestMergeEnv(t *testing.T) {
 		t.Errorf("old TERM was not replaced:\n%s", joined)
 	}
 }
+
+func TestSessionInitRunsBeforeOutput(t *testing.T) {
+	fg := vt.RGBColor(1, 2, 3)
+	bg := vt.RGBColor(4, 5, 6)
+	s, err := Start(Config{
+		Name: "/bin/sh",
+		Args: []string{"-c", "printf hi"},
+		Init: func(sc *vt.Screen) error {
+			sc.SetDefaultColors(fg, bg, fg)
+			return nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+
+	var gotFG, gotBG vt.Color
+	s.WithScreen(func(sc *vt.Screen) {
+		gotFG, gotBG, _ = sc.DefaultColors()
+	})
+	if gotFG != fg || gotBG != bg {
+		t.Fatalf("colors = %+v %+v", gotFG, gotBG)
+	}
+	waitText(t, s, "hi")
+}

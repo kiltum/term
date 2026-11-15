@@ -10,8 +10,10 @@ import (
 	"gioui.org/app"
 	"gioui.org/unit"
 
+	"github.com/kiltum/term/internal/config"
 	"github.com/kiltum/term/internal/session"
 	"github.com/kiltum/term/internal/ui"
+	"github.com/kiltum/term/vt"
 )
 
 // version is overridden at build time:
@@ -22,7 +24,8 @@ var version = "dev"
 func main() {
 	showVersion := flag.Bool("version", false, "print version and exit")
 	execCmd := flag.String("e", "", "command to run instead of the login shell")
-	fontSize := flag.Int("font-size", 14, "font size in sp")
+	configPath := flag.String("config", "", "config file (default: user config dir/term/config.toml)")
+	fontSize := flag.Int("font-size", 0, "font size in sp (overrides config)")
 	flag.Parse()
 
 	if *showVersion {
@@ -34,6 +37,15 @@ func main() {
 		slog.SetDefault(slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelDebug})))
 	}
 
+	cfg, err := config.Load(*configPath)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "term: %v\n", err)
+		os.Exit(1)
+	}
+	if *fontSize > 0 {
+		cfg.FontSize = *fontSize
+	}
+
 	name, args := shellCommand(*execCmd)
 	cwd, _ := os.Getwd()
 	sess, err := session.Start(session.Config{
@@ -43,6 +55,10 @@ func main() {
 		Dir:  cwd,
 		Cols: 80,
 		Rows: 24,
+		Init: func(sc *vt.Screen) error {
+			sc.SetScrollback(cfg.Scrollback)
+			return cfg.Theme.Apply(sc)
+		},
 	})
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "term: %v\n", err)
@@ -52,7 +68,7 @@ func main() {
 	go func() {
 		err := ui.Run(sess, ui.Options{
 			Title:    "term",
-			FontSize: unit.Sp(*fontSize),
+			FontSize: unit.Sp(cfg.FontSize),
 			Width:    unit.Dp(900),
 			Height:   unit.Dp(600),
 		})

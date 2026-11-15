@@ -34,6 +34,11 @@ func (s *Screen) csiDispatch(prefix byte, params [][]int, inter []byte, final by
 			if final == 'q' {
 				return
 			}
+		case '*': // DECRQCRA
+			if final == 'y' {
+				s.decrqcra(params)
+				return
+			}
 		}
 	}
 	if len(inter) > 0 {
@@ -74,7 +79,12 @@ func (s *Screen) csiANSI(params [][]int, final byte) {
 		s.csiMoveY(-csiCount(params))
 		s.csiSetX(s.left)
 	case 'G', '`': // CHA, HPA
-		s.csiSetX(csiClamp(param(params, 0, 1)-1, 0, s.cols-1))
+		n := param(params, 0, 1) - 1
+		if s.modes.Origin && s.modes.LeftRightMargin {
+			s.csiSetX(csiClamp(s.left+n, s.left, s.right))
+		} else {
+			s.csiSetX(csiClamp(n, 0, s.cols-1))
+		}
 	case 'H', 'f': // CUP, HVP
 		s.csiCursorPosition(params)
 	case 'I': // CHT
@@ -241,7 +251,19 @@ func (s *Screen) csiReportStatus(n int) {
 	case 5:
 		s.replyf("\x1b[0n")
 	case 6:
-		s.replyf("\x1b[%d;%dR", s.cursor.y+1, s.cursor.x+1)
+		y := s.cursor.y + 1
+		x := s.cursor.x + 1
+		if s.modes.Origin {
+			y -= s.top
+			x -= s.left
+			if y < 1 {
+				y = 1
+			}
+			if x < 1 {
+				x = 1
+			}
+		}
+		s.replyf("\x1b[%d;%dR", y, x)
 	}
 }
 
@@ -291,7 +313,7 @@ func (s *Screen) csiCursorPosition(params [][]int) {
 	} else {
 		y = csiClamp(row-1, 0, s.rows-1)
 	}
-	if s.modes.LeftRightMargin {
+	if s.modes.Origin && s.modes.LeftRightMargin {
 		x = csiClamp(s.left+col-1, s.left, s.right)
 	} else {
 		x = csiClamp(col-1, 0, s.cols-1)

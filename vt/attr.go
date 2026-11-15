@@ -14,6 +14,9 @@ const (
 	AttrConceal
 	AttrStrike
 	AttrOverline
+	// AttrProtected marks a cell inside a SPA/EPA protected area. It has no
+	// visual effect but blocks erasure.
+	AttrProtected
 )
 
 // UnderlineStyle is the decoration used when AttrUnderline is set.

@@ -88,7 +88,8 @@ func (s *Screen) dcsGetTCap(req []byte) {
 		if len(out) > 0 {
 			out = append(out, ';')
 		}
-		out = hex.AppendEncode(out, name)
+		// Echo the request's hex casing: some applications match it exactly.
+		out = append(out, entry...)
 		out = append(out, '=')
 		out = hex.AppendEncode(out, []byte(value))
 	}

@@ -20,6 +20,7 @@ scrollback. Tabs, splits, search and copy mode are v2.
 | `make fmt` / `make fmt-check` | gofumpt + goimports check |
 | `make fuzz-short` | 30s parser fuzz run |
 | `make conformance` | protocol conformance fixtures |
+| `make esctest2` | headless esctest2 suite, one fresh session per class |
 | `go test ./vt/... -update` | regenerate golden screens — review the diff |
 
 ## Layout
@@ -30,11 +31,15 @@ vt/                PUBLIC, pure terminal core: parser, screen, modes, OSC handle
 internal/pty/      PTY spawn, resize, child lifecycle
 internal/session/  PTY + vt.Screen + response write-back
 internal/render/   software frame renderer, glyph mask cache, damage repaint
-internal/input/    keyboard encoding (legacy + modified keys)
+internal/input/    keyboard and mouse encoding
 internal/ui/       Gio window, event loop, key mapping, image presentation
+internal/config/   TOML config, themes, validation
 docs/              architecture, protocol matrix, testing, security, ADRs
 vt/testdata/       conformance fixtures and golden screens
 ```
+
+Run flags: `-e <command>`, `-config <path>`, `-font-size <sp>`;
+`TERM_DEBUG=1` enables event-loop debug logging.
 
 ## Invariants (do not break)
 
@@ -87,6 +92,12 @@ vt/testdata/       conformance fixtures and golden screens
   `go w.Perform(...)` / `go w.Option(...)`.
 - Renderer pixels and `FrameEvent.Size` are device pixels. Size the grid from
   `gtx.Constraints.Max` (inset-adjusted), not raw logical units.
+- Apply themes and scrollback in `session.Config.Init`, before the reader starts.
+  Do not race the parser with post-`Start` screen mutation.
+- Synchronized output is enforced by the UI damage watcher (plus a one-second
+  safety timeout); the core only tracks mode 2026.
+- Clipboard paste is asynchronous: `gtx.Execute(clipboard.ReadCmd{...})`, then
+  handle `transfer.DataEvent` in the next `gtx.Event` drain.
 - Resize is three operations that must stay consistent: `vt.Screen.Resize`,
   `pty.Resize`, and the renderer's cell metrics.
 

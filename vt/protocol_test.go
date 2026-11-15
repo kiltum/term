@@ -404,3 +404,71 @@ func TestSGRColonColorWithoutColorSpace(t *testing.T) {
 		t.Fatalf("fg = %+v", got)
 	}
 }
+
+func TestDECRQCRA(t *testing.T) {
+	tm := newTerm(10, 3)
+	tm.write("ABC")
+	tm.write("\x1b[7;0;1;1;1;3*y")
+	if got, want := string(tm.replies), "\x1bP7!~00C6\x1b\\"; got != want {
+		t.Fatalf("checksum = %q, want %q", got, want)
+	}
+}
+
+func TestDECRQCRAOriginMode(t *testing.T) {
+	tm := newTerm(10, 10)
+	tm.write("\x1b[5;5HX")
+	tm.write("\x1b[5;7r")          // top=5, bottom=7 (1-based)
+	tm.write("\x1b[?69h\x1b[5;7s") // left=5, right=7
+	tm.write("\x1b[?6h")           // origin mode
+	tm.write("\x1b[1;0;1;1;1;1*y")
+	if got, want := string(tm.replies), "\x1bP1!~0058\x1b\\"; got != want {
+		t.Fatalf("origin checksum = %q, want %q", got, want)
+	}
+}
+
+func TestDECRQCRAEmptyCells(t *testing.T) {
+	tm := newTerm(5, 5)
+	tm.write("\x1b[1;0;2;1;2;2*y")
+	if got, want := string(tm.replies), "\x1bP1!~0040\x1b\\"; got != want {
+		t.Fatalf("empty checksum = %q, want %q", got, want)
+	}
+}
+
+func TestXTGETTCAPPreservesCase(t *testing.T) {
+	tm := newTerm(10, 2)
+	tm.write("\x1bP+q436F\x1b\\")
+	if got, want := string(tm.replies), "\x1bP1+r436F=323536\x1b\\"; got != want {
+		t.Fatalf("XTGETTCAP = %q, want %q", got, want)
+	}
+}
+
+func TestOSCSpecialColors(t *testing.T) {
+	tm := newTerm(10, 2)
+	tm.write("\x1b]4;256;#aaaabbbbcccc\x07")
+	tm.write("\x1b]4;256;?\x07")
+	if got, want := string(tm.replies), "\x1b]4;256;rgb:aaaa/bbbb/cccc\x1b\\"; got != want {
+		t.Fatalf("OSC 4 special query = %q, want %q", got, want)
+	}
+
+	tm.write("\x1b]5;1;#010203\x07")
+	tm.write("\x1b]5;1;?\x07")
+	if got := string(tm.replies); !strings.Contains(got, "\x1b]5;1;rgb:0101/0202/0303\x1b\\") {
+		t.Fatalf("OSC 5 query = %q", got)
+	}
+
+	tm.write("\x1b]105\x07")
+	tm.write("\x1b]4;256;?\x07")
+	if got := string(tm.replies); !strings.Contains(got, "\x1b]4;256;rgb:ffff/ffff/ffff\x1b\\") {
+		t.Fatalf("special color reset = %q", got)
+	}
+}
+
+func TestOSC104EmptyResetsAll(t *testing.T) {
+	tm := newTerm(10, 2)
+	tm.write("\x1b]4;3;#aabbcc\x07")
+	tm.write("\x1b]104;\x07")
+	tm.write("\x1b]4;3;?\x07")
+	if got, want := string(tm.replies), "\x1b]4;3;rgb:cdcd/cdcd/0000\x1b\\"; got != want {
+		t.Fatalf("OSC 104 reset = %q, want %q", got, want)
+	}
+}

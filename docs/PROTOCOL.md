@@ -47,6 +47,8 @@ Status legend:
 | ESC-SS2 | `ESC N` | SS2 | Single shift G2 | v2 |
 | ESC-SS3 | `ESC O` | SS3 | Single shift G3 | v2 |
 | ESC-DECID | `ESC Z` | DECID | Reply with DA1 | v1 |
+| ESC-SPA | `ESC V` | SPA | Start protected area (ISO) | v1 |
+| ESC-EPA | `ESC W` | EPA | End protected area (ISO) | v1 |
 | ESC-DCS | `ESC P` | DCS | Enter DCS string | v1 |
 | ESC-OSC | `ESC ]` | OSC | Enter OSC string | v1 |
 | ESC-PM | `ESC ^` | PM | Consume and discard | out |
@@ -107,6 +109,7 @@ Status legend:
 | CSI-DA3 | `CSI = Ps c` | DA3 | Tertiary device attributes | v1 |
 | CSI-XTVERSION | `CSI > Ps q` | XTVERSION | Reply `DCS > \| name version ST` | v1 |
 | CSI-DECRQM | `CSI Ps $ p` / `CSI ? Ps $ p` | DECRQM | Mode state report | v1 |
+| CSI-DECRQCRA | `CSI Pi;Pp;Pt;Pl;Pb;Pr * y` | Rectangle checksum | Reply `DCS Pi ! ~ xxxx ST`; origin-aware | v1 |
 | CSI-WINOPS-SIZE | `CSI 18 t` | Report text area size in chars | Reply `CSI 8;rows;cols t` | v1 |
 | CSI-WINOPS-PIXELS | `CSI 14 t` | Report text area size in pixels | Reply `CSI 4;h;w t` | v1 |
 | CSI-WINOPS-CELL | `CSI 16 t` | Report cell size in pixels | Reply `CSI 6;h;w t` | v1 |
@@ -200,7 +203,7 @@ where xterm defines them (`38:2::r:g:b`, `38:5:n`, `4:3`).
 | OSC0 | `OSC 0;t ST` | Icon + window title | Sanitized | v1 |
 | OSC1 | `OSC 1;t ST` | Icon title | Sanitized | v1 |
 | OSC2 | `OSC 2;t ST` | Window title | Sanitized | v1 |
-| OSC4 | `OSC 4;i;spec ST` | Palette set/query | `?` queries; validate ranges | v1 |
+| OSC4 | `OSC 4;i;spec ST` | Palette set/query | `?` queries; indices 256+ are special colors; X11 color specs | v1 |
 | OSC7 | `OSC 7;uri ST` | Current working directory | Display/integration only | v1 |
 | OSC8 | `OSC 8;params;uri ST` | Hyperlinks | Scheme allowlist | v1 |
 | OSC9 | `OSC 9;text ST` | Notification | Rate-limited, sanitized | v1 |
@@ -210,7 +213,8 @@ where xterm defines them (`38:2::r:g:b`, `38:5:n`, `4:3`).
 | OSC22 | `OSC 22;shape ST` | Pointer shape | | v2 |
 | OSC50 | `OSC 50;font ST` | Font change | Security-sensitive | v2 |
 | OSC52 | `OSC 52;c;data ST` | Clipboard | Ask on write; deny reads | v1 |
-| OSC104 | `OSC 104;i ST` | Reset palette entries | | v1 |
+| OSC104 | `OSC 104;i ST` | Reset palette entries | Empty list resets all | v1 |
+| OSC105 | `OSC 105;i ST` | Reset special colors | Special-color table | v1 |
 | OSC110 | `OSC 110 ST` | Reset foreground | | v1 |
 | OSC111 | `OSC 111 ST` | Reset background | | v1 |
 | OSC112 | `OSC 112 ST` | Reset cursor color | | v1 |
@@ -256,6 +260,7 @@ The terminal writes these back to the PTY. Exact byte layouts are defined by
 | RESP-DECRQM | `CSI ? Ps $ p` | `CSI ? Ps ; state $ y` |
 | RESP-DECRQSS | `DCS $ q` | `DCS 1 $ r <value> ST` or `DCS 0 $ r ST` |
 | RESP-XTGETTCAP | `DCS + q` | `DCS 1 + r key=value ST`, hex-encoded |
+| RESP-DECRQCRA | `CSI ... * y` | `DCS Pi ! ~ xxxx ST` (16-bit cell sum) |
 | RESP-XTVERSION | `CSI > q` | `DCS > \| name version ST` |
 | RESP-COLOR | `OSC 10/11/12;?` | `OSC 1n;rgb:rrrr/gggg/bbbb ST` |
 | RESP-PALETTE | `OSC 4;i;?` | `OSC 4;i;spec ST` |

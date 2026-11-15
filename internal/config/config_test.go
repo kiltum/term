@@ -1,0 +1,128 @@
+package config
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/kiltum/term/vt"
+)
+
+func TestDefault(t *testing.T) {
+	cfg := Default()
+	if cfg.FontSize != DefaultFontSize || cfg.Scrollback != DefaultScrollback {
+		t.Fatalf("defaults = %+v", cfg)
+	}
+	if len(cfg.Theme.Palette) != 16 {
+		t.Fatalf("palette length = %d", len(cfg.Theme.Palette))
+	}
+	if err := cfg.Validate(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestParseOverrides(t *testing.T) {
+	data := []byte(`
+font-size = 18
+scrollback = 500
+
+[theme]
+foreground = "#112233"
+background = "#445566"
+cursor = "#778899"
+palette = [
+  "#000000", "#010101", "#020202", "#030303",
+  "#040404", "#050505", "#060606", "#070707",
+  "#080808", "#090909", "#0a0a0a", "#0b0b0b",
+  "#0c0c0c", "#0d0d0d", "#0e0e0e", "#0f0f0f",
+]
+`)
+	cfg, err := Parse(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.FontSize != 18 || cfg.Scrollback != 500 {
+		t.Fatalf("cfg = %+v", cfg)
+	}
+	if cfg.Theme.Foreground != "#112233" || cfg.Theme.Cursor != "#778899" {
+		t.Fatalf("theme = %+v", cfg.Theme)
+	}
+	if cfg.Theme.Palette[15] != "#0f0f0f" {
+		t.Fatalf("palette = %+v", cfg.Theme.Palette)
+	}
+}
+
+func TestParsePartialThemeKeepsDefaults(t *testing.T) {
+	cfg, err := Parse([]byte("[theme]\nforeground = \"#ffffff\"\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Theme.Background != Default().Theme.Background {
+		t.Fatalf("background = %q", cfg.Theme.Background)
+	}
+	if len(cfg.Theme.Palette) != 16 {
+		t.Fatalf("palette length = %d", len(cfg.Theme.Palette))
+	}
+}
+
+func TestParseErrors(t *testing.T) {
+	cases := map[string]string{
+		"bad color":       "[theme]\nforeground = \"nope\"\n",
+		"short palette":   "[theme]\npalette = [\"#000000\"]\n",
+		"unknown key":     "wat = 1\n",
+		"font too small":  "font-size = 2\n",
+		"font too large":  "font-size = 500\n",
+		"negative scroll": "scrollback = -1\n",
+	}
+	for name, data := range cases {
+		if _, err := Parse([]byte(data)); err == nil {
+			t.Errorf("%s: expected an error", name)
+		}
+	}
+}
+
+func TestApply(t *testing.T) {
+	cfg := Default()
+	cfg.Theme.Foreground = "#010203"
+	cfg.Theme.Background = "#040506"
+	cfg.Theme.Cursor = "#070809"
+	cfg.Theme.Palette[1] = "#aabbcc"
+
+	s := vt.New(10, 3)
+	if err := cfg.Theme.Apply(s); err != nil {
+		t.Fatal(err)
+	}
+	fg, bg, cursor := s.DefaultColors()
+	if fg != vt.RGBColor(1, 2, 3) || bg != vt.RGBColor(4, 5, 6) || cursor != vt.RGBColor(7, 8, 9) {
+		t.Fatalf("defaults = %+v %+v %+v", fg, bg, cursor)
+	}
+	if got := s.PaletteColor(1); got != vt.RGBColor(0xaa, 0xbb, 0xcc) {
+		t.Fatalf("palette 1 = %+v", got)
+	}
+}
+
+func TestLoadFile(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.toml")
+	if err := os.WriteFile(path, []byte("font-size = 20\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.FontSize != 20 {
+		t.Fatalf("font size = %d", cfg.FontSize)
+	}
+
+	if _, err := Load(filepath.Join(dir, "missing.toml")); err == nil {
+		t.Fatal("expected an error for an explicit missing file")
+	}
+}
+
+func TestDefaultPathNonEmpty(t *testing.T) {
+	if DefaultPath() == "" || !strings.HasSuffix(DefaultPath(), filepath.Join("term", "config.toml")) {
+		t.Fatalf("default path = %q", DefaultPath())
+	}
+}

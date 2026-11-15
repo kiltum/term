@@ -1,6 +1,8 @@
 package render
 
 import (
+	"bytes"
+	"image"
 	"image/color"
 	"testing"
 
@@ -41,7 +43,7 @@ func TestRendererDrawsGlyph(t *testing.T) {
 	r, cw, ch := testRenderer(t, s, 16)
 	defer r.Close()
 
-	r.Draw(s, vt.Damage{Full: true})
+	r.Draw(s, vt.Damage{Full: true}, View{CursorOn: true})
 	img := r.Image()
 	bg := img.RGBAAt(cw/2, 2*ch+ch/2)
 
@@ -65,7 +67,7 @@ func TestRendererBackgroundColor(t *testing.T) {
 	r, cw, ch := testRenderer(t, s, 16)
 	defer r.Close()
 
-	r.Draw(s, vt.Damage{Full: true})
+	r.Draw(s, vt.Damage{Full: true}, View{CursorOn: true})
 	got := r.Image().RGBAAt(cw/2, ch/2)
 	want := color.RGBA{R: 10, G: 20, B: 30, A: 255}
 	if got != want {
@@ -78,7 +80,7 @@ func TestRendererWideAndEmojiDoNotPanic(t *testing.T) {
 	s.Write([]byte("界👨‍👩‍👧"))
 	r, _, _ := testRenderer(t, s, 16)
 	defer r.Close()
-	r.Draw(s, vt.Damage{Full: true})
+	r.Draw(s, vt.Damage{Full: true}, View{CursorOn: true})
 }
 
 func TestRendererSmallFont(t *testing.T) {
@@ -88,19 +90,74 @@ func TestRendererSmallFont(t *testing.T) {
 	if cw <= 0 || ch <= 0 {
 		t.Fatalf("cell size = %dx%d", cw, ch)
 	}
-	r.Draw(s, vt.Damage{Full: true})
+	r.Draw(s, vt.Damage{Full: true}, View{CursorOn: true})
 }
 
 func TestRendererResizeRepaints(t *testing.T) {
 	s := vt.New(4, 2)
 	r, cw, ch := testRenderer(t, s, 16)
 	defer r.Close()
-	r.Draw(s, vt.Damage{Full: true})
+	r.Draw(s, vt.Damage{Full: true}, View{CursorOn: true})
 
 	r.Resize(cw*10, ch*5)
-	r.Draw(s, vt.Damage{})
+	r.Draw(s, vt.Damage{}, View{CursorOn: true})
 	img := r.Image()
 	if got := img.RGBAAt(img.Bounds().Dx()-1, img.Bounds().Dy()-1); got.A != 255 {
 		t.Fatalf("resized corner alpha = %d", got.A)
 	}
+}
+
+func TestRendererScrollbackView(t *testing.T) {
+	s := vt.New(5, 2)
+	s.Write([]byte("1\r\n2\r\n3")) // scrollback: "1"; screen: "2","3"
+	r, cw, ch := testRenderer(t, s, 16)
+	defer r.Close()
+
+	r.Draw(s, vt.Damage{Full: true}, View{ScrollOffset: 1})
+	topScrolled := pixelRow(r.Image(), 0, cw, ch)
+	bottomScrolled := pixelRow(r.Image(), 1, cw, ch)
+
+	r.Draw(s, vt.Damage{Full: true}, View{ScrollOffset: 0})
+	topLive := pixelRow(r.Image(), 0, cw, ch)
+	bottomLive := pixelRow(r.Image(), 1, cw, ch)
+
+	if bytes.Equal(topScrolled, topLive) {
+		t.Fatal("scrolled top row should show scrollback content")
+	}
+	if !bytes.Equal(bottomScrolled, topLive) {
+		t.Fatal("scrolled bottom row should show the live screen's first row")
+	}
+	if bytes.Equal(bottomScrolled, bottomLive) {
+		t.Fatal("scrolled and live bottom rows should differ")
+	}
+}
+
+func TestRendererCursorBlink(t *testing.T) {
+	s := vt.New(5, 2)
+	r, cw, ch := testRenderer(t, s, 16)
+	defer r.Close()
+
+	r.Draw(s, vt.Damage{Full: true}, View{CursorOn: true})
+	on := r.Image().RGBAAt(cw/2, ch/2)
+
+	r.Draw(s, vt.Damage{}, View{CursorOn: false})
+	off := r.Image().RGBAAt(cw/2, ch/2)
+	background := r.Image().RGBAAt(cw/2, ch+ch/2)
+
+	if on == off {
+		t.Fatal("cursor phase did not change the cursor cell")
+	}
+	if off != background {
+		t.Fatalf("cursor cell after blink-off = %+v, background = %+v", off, background)
+	}
+}
+
+func pixelRow(img *image.RGBA, y, cellW, cellH int) []byte {
+	rect := image.Rect(0, y*cellH, cellW, (y+1)*cellH)
+	out := make([]byte, 0, rect.Dx()*rect.Dy()*4)
+	for yy := rect.Min.Y; yy < rect.Max.Y; yy++ {
+		start := img.PixOffset(rect.Min.X, yy)
+		out = append(out, img.Pix[start:start+rect.Dx()*4]...)
+	}
+	return out
 }

@@ -23,6 +23,10 @@ type Config struct {
 
 	// Scrollback overrides the default scrollback limit when positive.
 	Scrollback int
+
+	// Init, when non-nil, runs before output is read. It is the place to apply
+	// themes and screen options without racing the parser.
+	Init func(*vt.Screen) error
 }
 
 // Session owns a PTY process and the terminal screen it feeds.
@@ -78,6 +82,16 @@ func Start(cfg Config) (*Session, error) {
 	if cfg.Scrollback > 0 {
 		s.screen.SetScrollback(cfg.Scrollback)
 	}
+	if cfg.Init != nil {
+		if err := cfg.Init(s.screen); err != nil {
+			_ = s.proc.PTY.Close()
+			if s.proc.Cmd.Process != nil {
+				_ = s.proc.Cmd.Process.Kill()
+			}
+			_ = s.proc.Cmd.Wait()
+			return nil, err
+		}
+	}
 	go s.readLoop()
 	return s, nil
 }
@@ -113,6 +127,13 @@ func (s *Session) Modes() vt.Modes {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.screen.Modes()
+}
+
+// ScrollbackLen returns the number of retained scrollback lines.
+func (s *Session) ScrollbackLen() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.screen.ScrollbackLen()
 }
 
 // Resize updates both the screen model and the PTY.

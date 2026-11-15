@@ -24,7 +24,7 @@ func BenchmarkDrawFull(b *testing.B) {
 	b.ReportAllocs()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		r.Draw(s, vt.Damage{Full: true})
+		r.Draw(s, vt.Damage{Full: true}, View{CursorOn: true})
 	}
 }
 
@@ -38,12 +38,12 @@ func BenchmarkDrawDamage(b *testing.B) {
 	}
 	cw, ch := r.CellSize()
 	r.Resize(120*cw, 40*ch)
-	r.Draw(s, vt.Damage{Full: true})
+	r.Draw(s, vt.Damage{Full: true}, View{CursorOn: true})
 
 	damage := vt.Damage{Rows: []int{0, 1, 2, 3, 4}}
 	b.ReportAllocs()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		r.Draw(s, damage)
+		r.Draw(s, damage, View{CursorOn: true})
 	}
 }

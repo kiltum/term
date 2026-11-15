@@ -145,6 +145,10 @@ type Screen struct {
 	defaultFG     Color
 	defaultBG     Color
 	defaultCursor Color
+	initialFG     Color
+	initialBG     Color
+	initialCursor Color
+	special       [16]Color
 
 	tabs []bool
 
@@ -201,6 +205,10 @@ func New(cols, rows int) *Screen {
 	}
 	s.charsets = [4]byte{'B', 'B', 'B', 'B'}
 	s.scrollback.max = DefaultScrollback
+	s.initialFG, s.initialBG, s.initialCursor = s.defaultFG, s.defaultBG, s.defaultCursor
+	for i := range s.special {
+		s.special[i] = RGBColor(0xff, 0xff, 0xff)
+	}
 	s.resetState()
 	s.primary = newGrid(cols, rows, s.blankCell())
 	s.alt = newGrid(cols, rows, s.blankCell())
@@ -237,6 +245,50 @@ func (s *Screen) CWD() string { return s.cwd }
 
 // PaletteColor returns a palette entry.
 func (s *Screen) PaletteColor(i uint8) Color { return s.palette[i] }
+
+// SetPaletteColor replaces a palette entry. Only RGB colors are accepted.
+func (s *Screen) SetPaletteColor(i uint8, c Color) {
+	if c.Mode != ColorRGB {
+		return
+	}
+	s.palette[i] = c
+	s.markAllDirty()
+}
+
+// SpecialColor returns xterm's special color i (0-15), used by OSC 5 and OSC 4
+// indices at and above 256.
+func (s *Screen) SpecialColor(i int) Color {
+	if i < 0 || i >= len(s.special) {
+		return DefaultColor()
+	}
+	return s.special[i]
+}
+
+// SetSpecialColor replaces a special color entry.
+func (s *Screen) SetSpecialColor(i int, c Color) {
+	if i < 0 || i >= len(s.special) || c.Mode != ColorRGB {
+		return
+	}
+	s.special[i] = c
+	s.markAllDirty()
+}
+
+// ResetSpecialColors restores all special colors, or the listed indices.
+func (s *Screen) ResetSpecialColors(indices []int) {
+	if len(indices) == 0 {
+		for i := range s.special {
+			s.special[i] = RGBColor(0xff, 0xff, 0xff)
+		}
+		s.markAllDirty()
+		return
+	}
+	for _, i := range indices {
+		if i >= 0 && i < len(s.special) {
+			s.special[i] = RGBColor(0xff, 0xff, 0xff)
+		}
+	}
+	s.markAllDirty()
+}
 
 // DefaultColors returns the current default foreground, background and cursor
 // colors (OSC 10/11/12).
@@ -345,11 +397,15 @@ func (s *Screen) SetCellSize(pxW, pxH int) {
 	s.cellW, s.cellH = pxW, pxH
 }
 
-// SetDefaultColors overrides the theme default colors.
+// SetDefaultColors overrides the theme default colors. OSC 110/111/112 reset to
+// these values.
 func (s *Screen) SetDefaultColors(fg, bg, cursor Color) {
 	s.defaultFG = fg
 	s.defaultBG = bg
 	s.defaultCursor = cursor
+	s.initialFG = fg
+	s.initialBG = bg
+	s.initialCursor = cursor
 	s.fullDirty = true
 }
 
@@ -390,9 +446,13 @@ func (s *Screen) resetState() {
 func (s *Screen) reset() {
 	s.scrollback.clear()
 	s.palette = DefaultPalette()
+	for i := range s.special {
+		s.special[i] = RGBColor(0xff, 0xff, 0xff)
+	}
 	s.defaultFG = RGBColor(0xe5, 0xe5, 0xe5)
 	s.defaultBG = RGBColor(0x1a, 0x1a, 0x1a)
 	s.defaultCursor = RGBColor(0xe5, 0xe5, 0xe5)
+	s.initialFG, s.initialBG, s.initialCursor = s.defaultFG, s.defaultBG, s.defaultCursor
 	s.title, s.iconTitle, s.cwd = "", "", ""
 	s.charsets = [4]byte{'B', 'B', 'B', 'B'}
 	s.charset = 0
@@ -597,6 +657,9 @@ func (s *Screen) markLineWrapped(y int) {
 func (s *Screen) lineFeed() {
 	s.pending.valid = false
 	if s.cursor.y == s.bottom {
+		if s.regionalMargins() && (s.cursor.x < s.left || s.cursor.x > s.right) {
+			return
+		}
 		s.scrollUp(1)
 	} else if s.cursor.y < s.rows-1 {
 		s.cursor.y++
@@ -611,10 +674,41 @@ func (s *Screen) lineFeed() {
 func (s *Screen) reverseIndex() {
 	s.pending.valid = false
 	if s.cursor.y == s.top {
+		if s.regionalMargins() && (s.cursor.x < s.left || s.cursor.x > s.right) {
+			return
+		}
 		s.scrollDown(1)
 	} else if s.cursor.y > 0 {
 		s.cursor.y--
 		s.markRow(s.cursor.y)
+	}
+}
+
+// nextLine implements NEL: carriage return plus line feed. Whether a scroll
+// happens is decided from the cursor's original column, so a NEL issued
+// outside the left/right margins moves to the margin without scrolling.
+func (s *Screen) nextLine() {
+	origX := s.cursor.x
+	outside := s.regionalMargins() && (origX < s.left || origX > s.right)
+
+	if !s.modes.Origin && origX < s.left {
+		s.cursor.x = 0
+	} else {
+		s.cursor.x = s.left
+	}
+	s.cursor.pendingWrap = false
+	s.pending.valid = false
+
+	if s.cursor.y == s.bottom {
+		if !outside {
+			s.scrollUp(1)
+		}
+	} else if s.cursor.y < s.rows-1 {
+		s.cursor.y++
+		s.markRow(s.cursor.y)
+	}
+	if s.modes.NewLineMode {
+		s.cursor.x = s.left
 	}
 }
 
@@ -635,6 +729,10 @@ func (s *Screen) scrollUp(n int) {
 	}
 	if n > bottom-top+1 {
 		n = bottom - top + 1
+	}
+	if s.regionalMargins() {
+		s.scrollRegionUp(g, top, bottom, n)
+		return
 	}
 	fullScreen := top == 0 && bottom == g.rows-1
 	for i := 0; i < n; i++ {
@@ -665,9 +763,42 @@ func (s *Screen) scrollDown(n int) {
 	if n > bottom-top+1 {
 		n = bottom - top + 1
 	}
+	if s.regionalMargins() {
+		s.scrollRegionDown(g, top, bottom, n)
+		return
+	}
 	for i := 0; i < n; i++ {
 		copy(g.lines[top+1:bottom+1], g.lines[top:bottom])
 		g.lines[top] = newLine(g.cols, s.blankCell())
+	}
+	s.markRows(top, bottom)
+}
+
+// scrollRegionUp shifts only the left/right margin columns, preserving cells
+// outside the margins on each row.
+func (s *Screen) scrollRegionUp(g *grid, top, bottom, n int) {
+	blank := s.blankCell()
+	for i := 0; i < n; i++ {
+		for y := top; y < bottom; y++ {
+			copy(g.lines[y].Cells[s.left:s.right+1], g.lines[y+1].Cells[s.left:s.right+1])
+		}
+		for x := s.left; x <= s.right && x < g.cols; x++ {
+			g.lines[bottom].Cells[x] = blank
+		}
+	}
+	s.markRows(top, bottom)
+}
+
+// scrollRegionDown is the reverse of scrollRegionUp.
+func (s *Screen) scrollRegionDown(g *grid, top, bottom, n int) {
+	blank := s.blankCell()
+	for i := 0; i < n; i++ {
+		for y := bottom; y > top; y-- {
+			copy(g.lines[y].Cells[s.left:s.right+1], g.lines[y-1].Cells[s.left:s.right+1])
+		}
+		for x := s.left; x <= s.right && x < g.cols; x++ {
+			g.lines[top].Cells[x] = blank
+		}
 	}
 	s.markRows(top, bottom)
 }
@@ -683,10 +814,25 @@ func (s *Screen) insertLines(n int) {
 	if n > s.bottom-y+1 {
 		n = s.bottom - y + 1
 	}
+	if s.regionalMargins() && (s.cursor.x < s.left || s.cursor.x > s.right) {
+		return
+	}
 	g := s.grid()
-	copy(g.lines[y+n:s.bottom+1], g.lines[y:s.bottom+1-n])
-	for i := 0; i < n; i++ {
-		g.lines[y+i] = newLine(g.cols, s.blankCell())
+	if s.regionalMargins() {
+		for yy := s.bottom; yy >= y+n; yy-- {
+			copy(g.lines[yy].Cells[s.left:s.right+1], g.lines[yy-n].Cells[s.left:s.right+1])
+		}
+		blank := s.blankCell()
+		for yy := y; yy < y+n; yy++ {
+			for x := s.left; x <= s.right; x++ {
+				g.lines[yy].Cells[x] = blank
+			}
+		}
+	} else {
+		copy(g.lines[y+n:s.bottom+1], g.lines[y:s.bottom+1-n])
+		for i := 0; i < n; i++ {
+			g.lines[y+i] = newLine(g.cols, s.blankCell())
+		}
 	}
 	s.markRows(y, s.bottom)
 	s.cursor.x = s.left
@@ -705,15 +851,36 @@ func (s *Screen) deleteLines(n int) {
 	if n > s.bottom-y+1 {
 		n = s.bottom - y + 1
 	}
+	if s.regionalMargins() && (s.cursor.x < s.left || s.cursor.x > s.right) {
+		return
+	}
 	g := s.grid()
-	copy(g.lines[y:s.bottom+1-n], g.lines[y+n:s.bottom+1])
-	for i := s.bottom - n + 1; i <= s.bottom; i++ {
-		g.lines[i] = newLine(g.cols, s.blankCell())
+	if s.regionalMargins() {
+		for yy := y; yy <= s.bottom-n; yy++ {
+			copy(g.lines[yy].Cells[s.left:s.right+1], g.lines[yy+n].Cells[s.left:s.right+1])
+		}
+		blank := s.blankCell()
+		for yy := s.bottom - n + 1; yy <= s.bottom; yy++ {
+			for x := s.left; x <= s.right; x++ {
+				g.lines[yy].Cells[x] = blank
+			}
+		}
+	} else {
+		copy(g.lines[y:s.bottom+1-n], g.lines[y+n:s.bottom+1])
+		for i := s.bottom - n + 1; i <= s.bottom; i++ {
+			g.lines[i] = newLine(g.cols, s.blankCell())
+		}
 	}
 	s.markRows(y, s.bottom)
 	s.cursor.x = s.left
 	s.cursor.pendingWrap = false
 	s.pending.valid = false
+}
+
+// regionalMargins reports whether left/right margins are active and narrower
+// than the full screen.
+func (s *Screen) regionalMargins() bool {
+	return s.modes.LeftRightMargin && (s.left > 0 || s.right < s.cols-1)
 }
 
 // --- horizontal editing ---------------------------------------------------
@@ -722,6 +889,9 @@ func (s *Screen) insertChars(n int) {
 	y := s.cursor.y
 	x := s.cursor.x
 	if y < 0 || y >= s.rows || x < 0 || x > s.right {
+		return
+	}
+	if s.regionalMargins() && (x < s.left || x > s.right) {
 		return
 	}
 	if n < 1 {
@@ -746,6 +916,9 @@ func (s *Screen) deleteChars(n int) {
 	if y < 0 || y >= s.rows || x < 0 || x > s.right {
 		return
 	}
+	if s.regionalMargins() && (x < s.left || x > s.right) {
+		return
+	}
 	if n < 1 {
 		n = 1
 	}
@@ -765,18 +938,23 @@ func (s *Screen) deleteChars(n int) {
 func (s *Screen) eraseChars(n int) {
 	y := s.cursor.y
 	x := s.cursor.x
-	if y < 0 || y >= s.rows || x < 0 || x > s.right {
+	if y < 0 || y >= s.rows || x < 0 || x >= s.cols {
 		return
 	}
 	if n < 1 {
 		n = 1
 	}
-	if n > s.right-x+1 {
-		n = s.right - x + 1
+	// ECH ignores the left/right margins.
+	limit := s.cols - 1
+	if n > limit-x+1 {
+		n = limit - x + 1
 	}
 	g := s.grid()
 	line := &g.lines[y]
 	for i := x; i < x+n; i++ {
+		if line.Cells[i].Attr&AttrProtected != 0 {
+			continue
+		}
 		line.Cells[i] = s.blankCell()
 	}
 	fixWideLine(line.Cells, s.blankCell())
@@ -850,6 +1028,9 @@ func (s *Screen) eraseLine(mode int) {
 // clearLine blanks a line in place so repeated erases do not allocate.
 func (s *Screen) clearLine(line *Line, blank Cell) {
 	for i := range line.Cells {
+		if line.Cells[i].Attr&AttrProtected != 0 {
+			continue
+		}
 		line.Cells[i] = blank
 	}
 	line.Wrapped = false
@@ -874,6 +1055,9 @@ func (s *Screen) eraseCellsInLine(y, from, to int) {
 	line := &g.lines[y]
 	blank := s.blankCell()
 	for x := from; x <= to; x++ {
+		if line.Cells[x].Attr&AttrProtected != 0 {
+			continue
+		}
 		line.Cells[x] = blank
 	}
 	fixWideLine(line.Cells, blank)

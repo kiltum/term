@@ -208,7 +208,12 @@ func (s *Screen) executeC0(b byte) {
 	case 0x0a, 0x0b, 0x0c: // LF, VT, FF
 		s.lineFeed()
 	case 0x0d: // CR
-		s.cursor.x = s.left
+		x := s.left
+		if !s.modes.Origin && s.cursor.x < s.left {
+			// xterm: a cursor left of the left margin returns to column 0.
+			x = 0
+		}
+		s.cursor.x = x
 		s.cursor.pendingWrap = false
 		s.markRow(s.cursor.y)
 	case 0x0e: // SO

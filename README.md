@@ -2,10 +2,11 @@
 
 A GPU-accelerated terminal emulator written in Go, targeting macOS first.
 
-> **Status: early alpha.** M2 is in place: `make run` opens a Gio window running
-> your login shell, with the headless VT core behind a PTY. Rendering is a
-> software frame buffer with a Go Mono glyph cache. Mouse reporting, scrollback
-> UI, config, tabs and clipboard are M3+. See [docs/ROADMAP.md](docs/ROADMAP.md).
+> **Status: early alpha.** M2 is complete and M3 is in progress: TOML
+> configuration and themes, mouse reporting, focus events, clipboard paste,
+> scrollback viewport, synchronized output and cursor blinking are implemented.
+> Selection/copy, unsafe-paste warnings, reflow and kitty keyboard encoding are
+> next. See [docs/ROADMAP.md](docs/ROADMAP.md).
 
 ## Goals
 
@@ -30,8 +31,17 @@ make build
 make run                # login shell
 ./bin/term -e 'vim'     # arbitrary command
 ./bin/term -font-size 16
+./bin/term -config ./config.example.toml
 TERM_DEBUG=1 make run   # event-loop debug logging
 ```
+
+## Configuration
+
+Copy [config.example.toml](config.example.toml) to
+`~/Library/Application Support/term/config.toml` (macOS) or
+`~/.config/term/config.toml` (Linux). It sets font size, scrollback, and the
+default foreground/background/cursor plus the 16-color palette. `-font-size`
+and `-config` override it.
 
 ## Docs
 

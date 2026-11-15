@@ -96,8 +96,7 @@ func (p *Palette) Set(i uint8, c Color) {
 	}
 }
 
-// parseColorSpec parses an X11-style color spec ("rgb:RR/GG/BB") or "#RRGGBB".
-// X11 specs accept 1-4 hex digits per component; shorter values are scaled to
+// parseColorSpec parses an X11-style color spec ("rgb:RR/GG/BB") or "#RRGGBB".// X11 specs accept 1-4 hex digits per component; shorter values are scaled to
 // 8 bits the way xterm does it.
 func parseColorSpec(s string) (Color, bool) {
 	if strings.HasPrefix(s, "rgb:") {
@@ -127,15 +126,40 @@ func parseColorSpec(s string) (Color, bool) {
 		}
 		return RGBColor(v[0], v[1], v[2]), true
 	}
-	if len(s) == 7 && s[0] == '#' {
-		n, err := strconv.ParseUint(s[1:], 16, 32)
-		if err != nil {
+	if strings.HasPrefix(s, "#") {
+		hex := s[1:]
+		switch len(hex) {
+		case 3, 6, 9, 12:
+		default:
 			return Color{}, false
 		}
-		return RGBColor(uint8(n>>16), uint8(n>>8), uint8(n)), true
+		per := len(hex) / 3
+		var v [3]uint8
+		for i := 0; i < 3; i++ {
+			part := hex[i*per : (i+1)*per]
+			n, err := strconv.ParseUint(part, 16, 16)
+			if err != nil {
+				return Color{}, false
+			}
+			switch per {
+			case 1:
+				// xterm/X11: a single hex digit is scaled by shifting left.
+				v[i] = uint8(n << 4)
+			case 2:
+				v[i] = uint8(n)
+			case 3:
+				v[i] = uint8(n >> 4)
+			case 4:
+				v[i] = uint8(n >> 8)
+			}
+		}
+		return RGBColor(v[0], v[1], v[2]), true
 	}
 	return Color{}, false
 }
+
+// ParseColor parses an X11-style color spec ("rgb:RR/GG/BB") or "#RRGGBB".
+func ParseColor(s string) (Color, bool) { return parseColorSpec(s) }
 
 // formatColorSpec renders an RGB color the way xterm reports colors in OSC
 // replies: rgb:rrrr/gggg/bbbb.

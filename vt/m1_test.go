@@ -180,3 +180,19 @@ func TestKittyKeyboardSet(t *testing.T) {
 		t.Fatalf("flags after AND NOT = %d", got)
 	}
 }
+
+func TestCUPOriginMarginsAndReports(t *testing.T) {
+	tm := newTerm(80, 25)
+	tm.write("\x1b[6;11r")          // top=5, bottom=10 (0-based)
+	tm.write("\x1b[?69h\x1b[5;10s") // left=4, right=9
+	tm.write("\x1b[9;7H\x1b[6n")
+	if !strings.Contains(string(tm.replies), "\x1b[9;7R") {
+		t.Fatalf("absolute CUP report = %q", tm.replies)
+	}
+
+	tm.write("\x1b[?6h") // origin mode
+	tm.write("\x1b[1;1H\x1b[6n")
+	if !strings.Contains(string(tm.replies), "\x1b[1;1R") {
+		t.Fatalf("origin CUP report = %q", tm.replies)
+	}
+}

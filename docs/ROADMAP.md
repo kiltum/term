@@ -44,19 +44,31 @@ PTY/session, input encoding and renderer pixels are covered by tests or smoke
 runs. An interactive visual check of typing, `vim` and `htop` is the remaining
 manual step before M3 sign-off.
 
-## M3 — v1 protocol completeness
+## M3 — v1 protocol completeness (in progress)
 
-- [ ] Truecolor, 256-color and 16-color rendering with themes
-- [ ] Wide chars, emoji, combining marks, mode 2027
-- [ ] Styled underlines (single/double/curly/dotted/dashed) and underline color
-- [ ] Mouse reporting (SGR 1006 preferred, legacy modes), wheel, motion
-- [ ] Bracketed paste, focus events, unsafe-paste warning
-- [ ] Synchronized output (DECSET 2026) with safety timeout
-- [ ] Scrollback viewport, selection copy, resize + reflow
-- [ ] Full OSC set from `docs/PROTOCOL.md` with security policy
-- [ ] Kitty keyboard protocol and modifyOtherKeys
-- [ ] Cursor styles (DECSCUSR), cursor blink, bell/notification
-- [ ] vttest and esctest2 pass; benchmarks recorded
+- [x] Theme configuration (TOML colors + palette) and config file loading
+- [x] Truecolor, 256-color and 16-color rendering with themes
+- [x] Wide chars, emoji, combining marks, mode 2027
+- [x] Underline color and single/double underline styles (curly/dotted/dashed
+  currently drawn as single)
+- [x] Mouse reporting: X10, VT200, button-event, any-event; SGR 1006, UTF-8,
+  urxvt and legacy encodings; wheel and drag
+- [x] Focus events (DECSET 1004)
+- [x] Bracketed paste and Cmd+V clipboard paste
+- [x] Synchronized output (DECSET 2026) with a one-second safety timeout
+- [x] Scrollback viewport: wheel, Shift+PageUp/PageDown, Shift+Home/End
+- [x] Cursor styles (DECSCUSR) and cursor blinking
+- [ ] Selection, copy (Cmd+C), and copy-mode
+- [ ] Unsafe-paste warning for multiline/control-character pastes
+- [ ] Resize with reflow (resize currently preserves content without reflow)
+- [ ] Kitty keyboard protocol and modifyOtherKeys encoding
+- [ ] OSC 52 writes with policy, desktop notifications, bell feedback
+- [ ] Remaining OSC set (50, 1337, images) and security policy wiring
+- [x] Headless esctest2 harness (`tests/esctest2run`, `make esctest2`);
+  baseline 334 passed / 44 known / 189 failed
+- [ ] Close the remaining esctest clusters (DECRQM, DECRQSS, DECDSR, DECSCA
+  selective erase, reverse-wrap, rectangular editing, color spaces)
+- [ ] vttest manual run; recorded benchmark suite
 
 **Exit:** v1 release candidate. A single pane with modern protocol support and
 no known protocol gaps in the matrix.

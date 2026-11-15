@@ -52,19 +52,49 @@ func (s *Screen) oscDispatch(payload []byte) {
 
 	case 4:
 		// Repeated index/spec pairs: OSC 4;i;spec[;i;spec]...
+		// Indices 256+ address xterm's special colors.
 		for i := 1; i+1 < len(parts); i += 2 {
-			idx, ok := oscParseIndex(parts[i])
+			idx, ok := oscParseInt(parts[i])
 			if !ok {
 				continue
 			}
 			spec := parts[i+1]
+			switch {
+			case idx >= 0 && idx < 256:
+				if spec == "?" {
+					s.replyf("\x1b]4;%d;%s\x1b\\", idx, formatColorSpec(s.palette.Get(uint8(idx))))
+					continue
+				}
+				if c, ok := parseColorSpec(spec); ok {
+					s.palette.Set(uint8(idx), c)
+					s.markAllDirty()
+				}
+			case idx >= 256 && idx < 256+len(s.special):
+				si := idx - 256
+				if spec == "?" {
+					s.replyf("\x1b]4;%d;%s\x1b\\", idx, formatColorSpec(s.SpecialColor(si)))
+					continue
+				}
+				if c, ok := parseColorSpec(spec); ok {
+					s.SetSpecialColor(si, c)
+				}
+			}
+		}
+
+	case 5:
+		// Xterm special colors: OSC 5;index;spec[;index;spec]...
+		for i := 1; i+1 < len(parts); i += 2 {
+			idx, ok := oscParseInt(parts[i])
+			if !ok || idx < 0 || idx >= len(s.special) {
+				continue
+			}
+			spec := parts[i+1]
 			if spec == "?" {
-				s.replyf("\x1b]4;%d;%s\x1b\\", idx, formatColorSpec(s.palette.Get(idx)))
+				s.replyf("\x1b]5;%d;%s\x1b\\", idx, formatColorSpec(s.SpecialColor(idx)))
 				continue
 			}
 			if c, ok := parseColorSpec(spec); ok {
-				s.palette.Set(idx, c)
-				s.markAllDirty()
+				s.SetSpecialColor(idx, c)
 			}
 		}
 
@@ -154,34 +184,45 @@ func (s *Screen) oscDispatch(payload []byte) {
 
 	case 104:
 		def := DefaultPalette()
-		if len(parts) == 1 {
-			s.palette = def
-			s.markAllDirty()
-			return
-		}
-		changed := false
+		indices := 0
 		for _, part := range parts[1:] {
+			if part == "" {
+				continue
+			}
+			indices++
 			idx, ok := oscParseIndex(part)
 			if !ok {
 				continue
 			}
 			s.palette.Set(idx, def[idx])
-			changed = true
 		}
-		if changed {
-			s.markAllDirty()
+		if indices == 0 {
+			s.palette = def
 		}
+		s.markAllDirty()
+
+	case 105:
+		var indices []int
+		for _, part := range parts[1:] {
+			if part == "" {
+				continue
+			}
+			if idx, ok := oscParseInt(part); ok {
+				indices = append(indices, idx)
+			}
+		}
+		s.ResetSpecialColors(indices)
 
 	case 110:
-		s.defaultFG = RGBColor(0xe5, 0xe5, 0xe5)
+		s.defaultFG = s.initialFG
 		s.markAllDirty()
 
 	case 111:
-		s.defaultBG = RGBColor(0x1a, 0x1a, 0x1a)
+		s.defaultBG = s.initialBG
 		s.markAllDirty()
 
 	case 112:
-		s.defaultCursor = RGBColor(0xe5, 0xe5, 0xe5)
+		s.defaultCursor = s.initialCursor
 		s.markAllDirty()
 
 	case 133:
@@ -276,6 +317,15 @@ func oscSanitize(s string) string {
 
 // oscParseIndex parses a decimal palette index in the range 0..255.
 func oscParseIndex(s string) (uint8, bool) {
+	n, ok := oscParseInt(s)
+	if !ok || n > 255 {
+		return 0, false
+	}
+	return uint8(n), true
+}
+
+// oscParseInt parses a non-negative decimal parameter with a sanity cap.
+func oscParseInt(s string) (int, bool) {
 	if s == "" {
 		return 0, false
 	}
@@ -285,10 +335,10 @@ func oscParseIndex(s string) (uint8, bool) {
 		}
 	}
 	n, err := strconv.Atoi(s)
-	if err != nil || n < 0 || n > 255 {
+	if err != nil || n < 0 || n > 1<<20 {
 		return 0, false
 	}
-	return uint8(n), true
+	return n, true
 }
 
 // oscValidSelection reports whether s is an OSC 52 selection name.

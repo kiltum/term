@@ -12,7 +12,7 @@ endif
 GOLANGCI_LINT ?= $(shell command -v golangci-lint 2>/dev/null || echo $(TOOLBIN)/golangci-lint)
 GOFUMPT ?= $(shell command -v gofumpt 2>/dev/null || echo $(TOOLBIN)/gofumpt)
 
-.PHONY: all build run test test-race bench vet lint fmt fmt-check fuzz-short conformance tools clean
+.PHONY: all build run test test-race bench vet lint fmt fmt-check fuzz-short conformance esctest2 tools clean
 
 all: fmt-check vet test build
 
@@ -50,6 +50,10 @@ fuzz-short:
 
 conformance:
 	$(GO) test ./vt/... -run 'TestConformance' -v
+
+# Requires the esctest2 checkout under tests/esctest2.
+esctest2:
+	$(GO) run ./tests/esctest2run -per-class
 
 # Tool versions are pinned by go.mod once `go get -tool` is adopted in M1.
 tools:

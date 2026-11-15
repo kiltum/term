@@ -17,7 +17,7 @@ func TestKeyFiltersRouteInput(t *testing.T) {
 	var router input.Router
 	src := router.Source()
 	tag := new(int)
-	filters := keyFilters(tag)
+	filters := inputFilters(tag)
 
 	// Frame 1: register the tag, input hint and focus request.
 	var ops op.Ops

@@ -9,7 +9,10 @@
 | Fuzz | no panics/hangs, chunk-boundary independence | `vt` fuzz targets |
 | Conformance | parity with xterm/vttest expectations | `vt/testdata/golden/conformance/` |
 | Integration | PTY, signals, resize, child lifecycle | `internal/session/session_test.go` |
-| Renderer | pixel colors, glyph presence, damage repaint | `internal/render/render_test.go` |
+| Renderer | pixel colors, glyph presence, viewport, cursor blink | `internal/render/render_test.go` |
+| Input | key/escape and mouse encoding | `internal/input/*_test.go` |
+| Config | defaults, overrides, validation, theme application | `internal/config/config_test.go` |
+| UI routing | Gio focus/filter delivery of EditEvent and keys | `internal/ui/ui_test.go` |
 | Benchmarks | throughput, frame time and allocation regressions | `Benchmark*` |
 
 ## Golden screen tests
@@ -99,6 +102,46 @@ entry is a bug and must be committed with the fix.
   software rendering.
 - Include before/after numbers in any PR that touches a hot path. Thresholds are
   not yet enforced in CI; regressions are caught in review.
+
+## esctest2 (headless)
+
+`tests/esctest2run` runs iTerm2's esctest2 suite against the headless core: it
+starts `esctest.py` on a real PTY, the core answers its queries, and the runner
+reads the suite's logfile. Each class gets a fresh session in `-per-class` mode
+to prevent a timeout in one class from desynchronizing the protocol stream.
+
+```sh
+go run ./tests/esctest2run -include CUPTests
+go run ./tests/esctest2run -per-class
+make esctest2
+```
+
+Configuration used: `--expected-terminal=xterm`, `--xterm-checksum=334`,
+80x25, and xterm-like default colors from the runner.
+
+Baseline (2026-11-15): **334 passed, 44 known bugs, 189 failed, 0 unknown**.
+The remaining failures are concentrated in:
+
+- window operations (`XtermWinopsTests`, 28)
+- mode reporting (`DECRQMTests`, 22)
+- rectangular editing/copy/fill (`DECCRA`, `DECERA`, `DECFRA`, `DECDc`, `DECIC`, ...)
+- X11 color-space specs (`CIELab`, `CIEuvY`, `TekHVC`, `rgbi`, ...)
+- extended status reports and status strings (`DECDSR`, `DECRQSS`)
+- DECSCA selective protection (`DECSED`, `DECSEL`)
+- xterm reverse-wraparound (mode 45, `BS` tests)
+
+The esctest2 checkout itself is third-party code under `tests/esctest2` and is
+not part of the module.
+
+## External suites
+
+- **vttest** (xterm) is interactive and expects a human-readable terminal; run
+  it manually inside `term` for release checks.
+- **esctest2** (iTerm2) and **Ghostty/WezTerm VT fixtures** are candidate
+  sources for headless corpora. Ghostty and WezTerm publish MIT-licensed
+  `.vt`/expected-screen fixtures that map well onto the golden harness; port a
+  subset into `vt/testdata` with provenance before claiming conformance.
+- `libvterm` tests target its own C API and are not directly reusable.
 
 ## CI
 

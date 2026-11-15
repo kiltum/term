@@ -471,10 +471,34 @@ func TestScrollbackResizeTrimsOldest(t *testing.T) {
 
 func TestLeftRightMargins(t *testing.T) {
 	tm := newTerm(10, 3)
-	tm.write("\x1b[?69h\x1b[2;5s")
+	tm.write("\x1b[?69h\x1b[2;5s") // DECSLRM left=1 right=4
 	tm.write("\x1b[1;9H")
+	if c := tm.s.Cursor(); c.X != 8 {
+		t.Fatalf("absolute CUP cursor = %+v, want x=8", c)
+	}
+	tm.write("\x1b[?6h\x1b[1;9H") // origin mode clamps to the right margin
 	if c := tm.s.Cursor(); c.X != 4 {
-		t.Fatalf("cursor = %+v, want x=4", c)
+		t.Fatalf("origin CUP cursor = %+v, want x=4", c)
+	}
+}
+
+func TestScrollRespectsLeftRightMargins(t *testing.T) {
+	tm := newTerm(6, 3)
+	tm.write("\x1b[1;1Habcdef\x1b[2;1Hghijkl\x1b[3;1Hmnopqr")
+	tm.write("\x1b[?69h\x1b[2;4s") // left=1, right=3; this homes the cursor
+	tm.write("\x1b[3;2H\n")        // scroll up one line at the bottom
+
+	if got := tm.line(0); got != "ahijef" {
+		t.Fatalf("row 0 = %q", got)
+	}
+	if got := tm.line(1); got != "gnopkl" {
+		t.Fatalf("row 1 = %q", got)
+	}
+	if got := tm.line(2); got != "m   qr" {
+		t.Fatalf("row 2 = %q", got)
+	}
+	if tm.s.ScrollbackLen() != 0 {
+		t.Fatalf("regional scroll pushed %d lines to scrollback", tm.s.ScrollbackLen())
 	}
 }
 
@@ -494,5 +518,19 @@ func TestAltScreen47(t *testing.T) {
 	}
 	if tm.s.Modes().AlternateScreen {
 		t.Fatal("still on alternate screen")
+	}
+}
+
+func TestInsertLinesRespectsLeftRightMargins(t *testing.T) {
+	tm := newTerm(5, 5)
+	tm.write("\x1b[1;1Habcde\x1b[2;1HfGHIj\x1b[3;1HkLMNo\x1b[4;1HpQRSt\x1b[5;1Huvwxy")
+	tm.write("\x1b[?69h\x1b[2;4s") // left=1, right=3
+	tm.write("\x1b[2;4r")          // top=1, bottom=3
+	tm.write("\x1b[2;3H\x1b[L")    // cursor at row 2, col 3; insert a line
+
+	want := [5]string{"abcde", "f   j", "kGHIo", "pLMNt", "uvwxy"}
+	got := [5]string{tm.line(0), tm.line(1), tm.line(2), tm.line(3), tm.line(4)}
+	if got != want {
+		t.Fatalf("rows = %q, want %q", got, want)
 	}
 }

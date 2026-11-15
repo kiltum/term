@@ -40,6 +40,14 @@ type glyphKey struct {
 	cells int
 }
 
+// View selects what to draw.
+type View struct {
+	// ScrollOffset is the number of lines scrolled up from the live screen.
+	ScrollOffset int
+	// CursorOn controls cursor blinking. It only applies at offset zero.
+	CursorOn bool
+}
+
 // Renderer owns a software frame buffer and a glyph cache.
 type Renderer struct {
 	fontPx int
@@ -48,9 +56,10 @@ type Renderer struct {
 	cellW  int
 	cellH  int
 
-	img      *image.RGBA
-	needFull bool
-	fullRows []int
+	img         *image.RGBA
+	needFull    bool
+	fullRows    []int
+	lastCursorY int
 
 	glyphs   map[glyphKey]*image.Alpha
 	uniforms map[color.NRGBA]*image.Uniform
@@ -92,13 +101,14 @@ func New(fontPx int) (*Renderer, error) {
 	}
 
 	return &Renderer{
-		fontPx:   fontPx,
-		face:     face,
-		ascent:   m.Ascent.Ceil(),
-		cellW:    cellW,
-		cellH:    cellH,
-		glyphs:   make(map[glyphKey]*image.Alpha),
-		uniforms: make(map[color.NRGBA]*image.Uniform),
+		fontPx:      fontPx,
+		face:        face,
+		ascent:      m.Ascent.Ceil(),
+		cellW:       cellW,
+		cellH:       cellH,
+		lastCursorY: -1,
+		glyphs:      make(map[glyphKey]*image.Alpha),
+		uniforms:    make(map[color.NRGBA]*image.Uniform),
 	}, nil
 }
 
@@ -135,7 +145,7 @@ func (r *Renderer) Image() *image.RGBA { return r.img }
 
 // Draw repaints the damaged rows and the cursor. It must be called with the
 // screen locked by the caller.
-func (r *Renderer) Draw(s *vt.Screen, d vt.Damage) {
+func (r *Renderer) Draw(s *vt.Screen, d vt.Damage, view View) {
 	if r.img == nil {
 		return
 	}
@@ -145,6 +155,17 @@ func (r *Renderer) Draw(s *vt.Screen, d vt.Damage) {
 	}
 
 	cols, screenRows := s.Size()
+	scrollback := s.ScrollbackLen()
+	offset := view.ScrollOffset
+	if offset < 0 {
+		offset = 0
+	}
+	if offset > scrollback {
+		offset = scrollback
+	}
+	cur := s.Cursor()
+	cursorDrawn := view.CursorOn && cur.Visible && offset == 0
+
 	fgDef, bgDef, cursorDef := s.DefaultColors()
 	bgDefault := resolve(s, bgDef, bgDef)
 
@@ -162,20 +183,11 @@ func (r *Renderer) Draw(s *vt.Screen, d vt.Damage) {
 		}
 		rows = r.fullRows
 	} else {
-		// The cursor row is repainted every frame to avoid compounding
-		// translucent cursor blends.
-		cur := s.Cursor()
-		if cur.Visible {
-			found := false
-			for _, y := range rows {
-				if y == cur.Y {
-					found = true
-					break
-				}
-			}
-			if !found {
-				rows = append(rows, cur.Y)
-			}
+		if cursorDrawn {
+			rows = appendRow(rows, cur.Y)
+		}
+		if r.lastCursorY >= 0 && (!cursorDrawn || r.lastCursorY != cur.Y) {
+			rows = appendRow(rows, r.lastCursorY)
 		}
 	}
 
@@ -189,7 +201,21 @@ func (r *Renderer) Draw(s *vt.Screen, d vt.Damage) {
 			continue
 		}
 
-		cells := s.Row(y)
+		index := scrollback - offset + y
+		var cells []vt.Cell
+		switch {
+		case index < scrollback && index >= 0:
+			cells = s.ScrollbackRow(index)
+		default:
+			screenRow := index - scrollback
+			if screenRow >= 0 && screenRow < screenRows {
+				cells = s.Row(screenRow)
+			}
+		}
+		if cells == nil {
+			continue
+		}
+
 		for x := 0; x < cols && x < len(cells); {
 			c := cells[x]
 			if c.Width == 0 {
@@ -254,7 +280,22 @@ func (r *Renderer) Draw(s *vt.Screen, d vt.Damage) {
 		}
 	}
 
-	r.drawCursor(s, cursorDef)
+	if cursorDrawn {
+		r.drawCursor(s, cursorDef)
+		r.lastCursorY = cur.Y
+	} else {
+		r.lastCursorY = -1
+	}
+}
+
+// appendRow appends y to rows if it is not already present.
+func appendRow(rows []int, y int) []int {
+	for _, existing := range rows {
+		if existing == y {
+			return rows
+		}
+	}
+	return append(rows, y)
 }
 
 func (r *Renderer) drawGlyph(ch rune, text string, cells int, dst image.Rectangle, fg color.NRGBA, alpha uint8, bold bool) {
