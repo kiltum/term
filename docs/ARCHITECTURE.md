@@ -33,7 +33,7 @@
       └─────────┬─────────┘
                 │ damage + row snapshots
       ┌─────────▼─────────┐
-      │ internal/render   │──► internal/render/gio ──► Metal
+      │ internal/render   │──► image.RGBA ──► internal/ui (Gio) ──► Metal
       └───────────────────┘
 ```
 
@@ -52,12 +52,11 @@ Data flow:
 | `vt` | parser, screen, modes, scrollback, OSC/DCS dispatch, responses | UI, `os`, `time`, `net`, cgo |
 | `internal/pty` | child process, PTY master, window size, SIGWINCH | `vt`, UI |
 | `internal/session` | reader loop, write-back, resize orchestration, damage wakeups | renderer, UI |
-| `internal/render` | `Renderer` interface, damage model, glyph atlas, run cache | PTY, config |
-| `internal/render/gio` | Gio window, textures, draw calls | `vt` internals |
-| `internal/input` | keyboard/mouse protocols, IME composition, keymap dispatch | PTY, renderer |
-| `internal/ui` | windows, focus, tabs/splits (v2), menus | `vt` internals |
-| `internal/config` | TOML schema, defaults, validation, themes | UI, `vt` |
-| `internal/platform` | cgo, macOS APIs, clipboard, notifications | `vt` |
+| `internal/render` | software frame rendering, glyph mask cache, damage repaint | PTY, Gio, config |
+| `internal/input` | keyboard/mouse encoding and keymaps | PTY, renderer |
+| `internal/ui` | Gio window, event loop, key mapping, image presentation, IME commit | `vt` internals |
+| `internal/config` | TOML schema, defaults, validation, themes (M3) | UI, `vt` |
+| `internal/platform` | cgo, macOS APIs, clipboard, notifications (as needed) | `vt` |
 
 `internal/*` may import `vt`; `vt` never imports `internal/*`.
 
@@ -150,66 +149,61 @@ func (s *Session) readLoop() {
 
 Pipeline per frame:
 
-1. **Snapshot** dirty rows under the session lock into a reusable buffer.
-2. **Coalesce** adjacent cells with equal attributes into runs.
-3. **Shape** each run if the font requires complex shaping; cache by
-   `(text, style, font revision, features)`.
-4. **Rasterize** missing glyphs into the atlas (LRU, bounded by megabytes).
-5. **Draw** backgrounds, glyphs, decorations, selection, cursor.
-6. **Present** only when the dirty set is non-empty or the cursor blinked.
+1. **Read damage** under the session lock and repaint only damaged rows. (M2
+   renders under the lock; M3 will snapshot rows and render outside it.)
+2. **Draw backgrounds** for the row, resolving default, palette and RGB colors.
+3. **Draw glyphs** from a bounded per-glyph mask cache, applying attributes and
+   decorations.
+4. **Draw the cursor** using the DECSCUSR style.
+5. **Present** the resulting `image.RGBA` through Gio as one texture.
 
-Synchronized output (DECSET 2026) suppresses presentation and accumulates
-damage until the application resets the mode; there is a safety timeout so a
-crashed app cannot freeze the display.
+Synchronized output (DECSET 2026) will suppress presentation and accumulate
+damage; the safety timeout lands with M3.
 
-Renderer interface (sketch):
+The renderer is a concrete software renderer, not a backend interface:
 
 ```go
-type Frame struct {
-	Cols, Rows int
-	Cursor     Cursor
-	Rows       []Row
-	Selection  *Selection
-	Palette    *Palette
-}
-
-type Renderer interface {
-	Resize(pxW, pxH, cellW, cellH int) error
-	Draw(f Frame) error
-}
+r, _ := render.New(fontPx) // device pixels
+r.Resize(pixelWidth, pixelHeight)
+r.Draw(screen, screen.TakeDamage())
+paint.NewImageOp(r.Image()).Add(gtx.Ops)
 ```
 
-The interface is backend-agnostic; `internal/render/gio` implements it in v1.
-A Metal backend can be added later without touching session or `vt`.
+`internal/ui` owns the Gio window, event loop and presentation; `vt` and
+`internal/session` do not depend on Gio. See ADR 0002 and ADR 0005.
 
 ### Text and fonts
 
-- `go-text/typesetting` for font parsing and shaping; rasterize glyphs with
-  `x/image/font/opentype` (or the typesetting rasterizer) into the atlas.
-- Font fallback chain resolved per missing codepoint and cached.
-- Color emoji glyphs are rasterized from COLR/CBDT/sbix tables and cached as
-  images, not masks.
-- Ligatures are a shaping-cache feature; they must not change cell widths.
+- M2 uses Go Mono (`x/image/font/gofont/gomono`) parsed with
+  `x/image/font/opentype`. Cell metrics come from the face; glyph masks are
+  cached by `(text, cells)`.
+- No shaping, fallback or ligatures yet. Missing glyphs render as Go Mono's
+  tofu; M4 adds a fallback chain, shaping and color emoji.
+- Attribute effects: bold brightens indexed colors and offsets a second glyph
+  pass; reverse, conceal, faint, underline, strike and overline are applied.
 
 ## Input
 
-- Encoding depends on negotiated protocols: legacy xterm, `modifyOtherKeys`,
-  and the kitty keyboard protocol. Negotiation state is read from the screen's
-  mode snapshot at encode time.
-- Mouse reporting supports X10, button-event, any-event, UTF-8 and SGR (1006)
-  encodings; SGR is preferred.
-- Bracketed paste wraps pasted data; an unsafe-paste check can intercept
-  multiline/control-character pastes.
-- IME preedit is rendered as an overlay by the UI; committed text is encoded as
-  text input, not key events.
+- Encoding follows legacy xterm and honors application cursor keys. Modified
+  keys use xterm modifier parameters; `modifyOtherKeys` and kitty keyboard
+  encoding are M3.
+- Mouse reporting is M3. Bracketed-paste wrapping exists in `internal/input`,
+  but paste UI is not wired yet.
+- Text input arrives from Gio as `key.EditEvent` and is written to the PTY as
+  committed text. A preedit overlay is M3.
+- Keyboard events are routed to a focused tag. Each frame registers
+  `event.Op` + `key.InputHintOp` + (when needed) `key.FocusCmd`, and drains
+  events with `gtx.Event` using explicit filters for Tab/Return/arrows/function
+  keys plus a catch-all for printable keys. Without the focus filter Gio drops
+  `EditEvent` and the platform beeps on command keys.
+- Cmd+Q / Cmd+W close the window; other Command shortcuts are not forwarded.
 
 ## Config
 
-- TOML, decoded into a typed struct with defaults and validation.
-- The config layer emits a resolved `Config` consumed by UI/render/input; `vt`
-  never reads config.
-- Themes map the 16 ANSI colors, foreground, background, cursor and selection.
-- Reload is v2.
+- M2 is configured by flags (`-e`, `-font-size`). The TOML configuration,
+  themes and keybinding engine described in ADR 0003 land in M3.
+- The config layer will emit a resolved `Config` consumed by UI/render/input;
+  `vt` never reads config.
 
 ## Error handling
 
@@ -230,12 +224,14 @@ A Metal backend can be added later without touching session or `vt`.
 | Parser throughput | ≥ 20 MB/s on arm64 |
 | Memory, 10k-line scrollback | < 200 MB RSS |
 | Resize with reflow | < 50 ms for a full screen |
+| Full software repaint, 120×40 @ 28 px | < 15 ms (measured ~10 ms on M4) |
+| Damaged-row repaint | < 3 ms (measured ~1.6 ms for 5 rows on M4) |
 
 ## Dependency policy
 
-- `vt` stays dependency-light and pure Go. Permitted today: stdlib,
-  `github.com/rivo/uniseg`, `github.com/charmbracelet/x/ansi`. Adding a
-  dependency there requires an ADR.
-- App packages may use UI/font/PTY libraries; cgo is confined as described in
-  `CLAUDE.md`.
-- Pin tool versions in `go.mod` once `go get -tool` is adopted (M1).
+- `vt` stays dependency-light and pure Go. Permitted today: the standard
+  library and `github.com/rivo/uniseg`. Adding a dependency there requires an
+  ADR.
+- App packages use `github.com/aymanbagabas/go-pty`, `gioui.org` and
+  `golang.org/x/image`. cgo is confined as described in `CLAUDE.md`.
+- Pin tool versions in `go.mod` once `go get -tool` is adopted (M0 follow-up).

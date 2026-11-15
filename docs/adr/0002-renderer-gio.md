@@ -3,6 +3,10 @@
 - Status: accepted
 - Date: 2026-11-14
 
+> **Implementation note (2026-11-15):** Gio owns the window, event loop and
+> presentation, but the grid is rendered by a software frame buffer in
+> `internal/render`. See ADR 0005 for that refinement.
+
 ## Context
 
 The renderer must present a grid of glyphs at 120 Hz on macOS first, and

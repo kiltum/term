@@ -2,10 +2,10 @@
 
 A GPU-accelerated terminal emulator written in Go, targeting macOS first.
 
-> **Status: pre-alpha.** The headless VT core (M1) is complete: parser, screen
-> model, SGR/colors, modes, OSC/DCS handlers, scrollback, damage tracking,
-> golden tests and fuzzing. The Gio application (M2) is next; there is no
-> window yet. See [docs/ROADMAP.md](docs/ROADMAP.md).
+> **Status: early alpha.** M2 is in place: `make run` opens a Gio window running
+> your login shell, with the headless VT core behind a PTY. Rendering is a
+> software frame buffer with a Go Mono glyph cache. Mouse reporting, scrollback
+> UI, config, tabs and clipboard are M3+. See [docs/ROADMAP.md](docs/ROADMAP.md).
 
 ## Goals
 
@@ -19,13 +19,18 @@ A GPU-accelerated terminal emulator written in Go, targeting macOS first.
 ## Requirements
 
 - Go 1.27+
-- macOS 13+ (Apple silicon or Intel)
+- macOS 13+ (Apple silicon or Intel) with the Xcode command-line tools (cgo)
+- Linux is next; the VT core, session and renderer are portable
 
-## Build
+## Build and run
 
 ```sh
 make build
 ./bin/term --version
+make run                # login shell
+./bin/term -e 'vim'     # arbitrary command
+./bin/term -font-size 16
+TERM_DEBUG=1 make run   # event-loop debug logging
 ```
 
 ## Docs

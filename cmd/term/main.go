@@ -1,13 +1,17 @@
-// Command term is the terminal emulator entry point.
-//
-// The implementation is built bottom-up: the VT core lands first (see
-// docs/ROADMAP.md), then the Gio window, then the full protocol surface.
+// Command term is a terminal emulator with a headless VT core and a Gio UI.
 package main
 
 import (
 	"flag"
 	"fmt"
+	"log/slog"
 	"os"
+
+	"gioui.org/app"
+	"gioui.org/unit"
+
+	"github.com/kiltum/term/internal/session"
+	"github.com/kiltum/term/internal/ui"
 )
 
 // version is overridden at build time:
@@ -17,6 +21,8 @@ var version = "dev"
 
 func main() {
 	showVersion := flag.Bool("version", false, "print version and exit")
+	execCmd := flag.String("e", "", "command to run instead of the login shell")
+	fontSize := flag.Int("font-size", 14, "font size in sp")
 	flag.Parse()
 
 	if *showVersion {
@@ -24,6 +30,49 @@ func main() {
 		return
 	}
 
-	fmt.Fprintln(os.Stderr, "term: terminal UI is not implemented yet; see docs/ROADMAP.md")
-	os.Exit(1)
+	if os.Getenv("TERM_DEBUG") != "" {
+		slog.SetDefault(slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	}
+
+	name, args := shellCommand(*execCmd)
+	cwd, _ := os.Getwd()
+	sess, err := session.Start(session.Config{
+		Name: name,
+		Args: args,
+		Env:  os.Environ(),
+		Dir:  cwd,
+		Cols: 80,
+		Rows: 24,
+	})
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "term: %v\n", err)
+		os.Exit(1)
+	}
+
+	go func() {
+		err := ui.Run(sess, ui.Options{
+			Title:    "term",
+			FontSize: unit.Sp(*fontSize),
+			Width:    unit.Dp(900),
+			Height:   unit.Dp(600),
+		})
+		if err != nil {
+			slog.Error("ui", "err", err)
+			os.Exit(1)
+		}
+		os.Exit(0)
+	}()
+
+	app.Main()
+}
+
+func shellCommand(execCmd string) (string, []string) {
+	if execCmd != "" {
+		return "/bin/sh", []string{"-c", execCmd}
+	}
+	shell := os.Getenv("SHELL")
+	if shell == "" {
+		shell = "/bin/sh"
+	}
+	return shell, []string{"-l"}
 }

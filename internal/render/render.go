@@ -1,0 +1,413 @@
+// Package render draws a vt.Screen into an RGBA image.
+//
+// M2 uses a software renderer with a per-glyph mask cache. The image is handed
+// to the window backend (Gio) as a single texture, so this package has no UI
+// dependency and can be tested headlessly.
+package render
+
+import (
+	"image"
+	"image/color"
+	"image/draw"
+	"sync"
+
+	"golang.org/x/image/font"
+	"golang.org/x/image/font/gofont/gomono"
+	"golang.org/x/image/font/opentype"
+	"golang.org/x/image/math/fixed"
+
+	"github.com/kiltum/term/vt"
+)
+
+const maxGlyphs = 4096
+
+var (
+	fontOnce sync.Once
+	fontData *opentype.Font
+	fontErr  error
+)
+
+func loadFont() (*opentype.Font, error) {
+	fontOnce.Do(func() {
+		fontData, fontErr = opentype.Parse(gomono.TTF)
+	})
+	return fontData, fontErr
+}
+
+type glyphKey struct {
+	text  string
+	r     rune
+	cells int
+}
+
+// Renderer owns a software frame buffer and a glyph cache.
+type Renderer struct {
+	fontPx int
+	face   font.Face
+	ascent int
+	cellW  int
+	cellH  int
+
+	img      *image.RGBA
+	needFull bool
+	fullRows []int
+
+	glyphs   map[glyphKey]*image.Alpha
+	uniforms map[color.NRGBA]*image.Uniform
+}
+
+// New creates a renderer using Go Mono at fontPx device pixels.
+func New(fontPx int) (*Renderer, error) {
+	if fontPx < 6 {
+		fontPx = 6
+	}
+	f, err := loadFont()
+	if err != nil {
+		return nil, err
+	}
+	face, err := opentype.NewFace(f, &opentype.FaceOptions{
+		Size:    float64(fontPx),
+		DPI:     72,
+		Hinting: font.HintingFull,
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	m := face.Metrics()
+	cellH := m.Height.Ceil()
+	if cellH < fontPx {
+		cellH = fontPx
+	}
+	adv, ok := face.GlyphAdvance('M')
+	if !ok {
+		adv, _ = face.GlyphAdvance('0')
+	}
+	cellW := adv.Ceil()
+	if cellW < 1 {
+		cellW = fontPx / 2
+	}
+	if cellW < 1 {
+		cellW = 1
+	}
+
+	return &Renderer{
+		fontPx:   fontPx,
+		face:     face,
+		ascent:   m.Ascent.Ceil(),
+		cellW:    cellW,
+		cellH:    cellH,
+		glyphs:   make(map[glyphKey]*image.Alpha),
+		uniforms: make(map[color.NRGBA]*image.Uniform),
+	}, nil
+}
+
+// Close releases the font face.
+func (r *Renderer) Close() error {
+	if r.face != nil {
+		return r.face.Close()
+	}
+	return nil
+}
+
+// FontSize returns the font size in device pixels.
+func (r *Renderer) FontSize() int { return r.fontPx }
+
+// CellSize returns the cell dimensions in device pixels.
+func (r *Renderer) CellSize() (w, h int) { return r.cellW, r.cellH }
+
+// Resize allocates the frame buffer for the given window size in pixels.
+func (r *Renderer) Resize(width, height int) {
+	if width < 1 {
+		width = 1
+	}
+	if height < 1 {
+		height = 1
+	}
+	if r.img == nil || r.img.Bounds().Dx() != width || r.img.Bounds().Dy() != height {
+		r.img = image.NewRGBA(image.Rect(0, 0, width, height))
+		r.needFull = true
+	}
+}
+
+// Image returns the frame buffer to present.
+func (r *Renderer) Image() *image.RGBA { return r.img }
+
+// Draw repaints the damaged rows and the cursor. It must be called with the
+// screen locked by the caller.
+func (r *Renderer) Draw(s *vt.Screen, d vt.Damage) {
+	if r.img == nil {
+		return
+	}
+	if r.needFull {
+		d.Full = true
+		r.needFull = false
+	}
+
+	cols, screenRows := s.Size()
+	fgDef, bgDef, cursorDef := s.DefaultColors()
+	bgDefault := resolve(s, bgDef, bgDef)
+
+	bounds := r.img.Bounds()
+	imgRows := (bounds.Dy() + r.cellH - 1) / r.cellH
+
+	rows := d.Rows
+	if d.Full {
+		if cap(r.fullRows) < imgRows {
+			r.fullRows = make([]int, imgRows)
+		}
+		r.fullRows = r.fullRows[:imgRows]
+		for i := range r.fullRows {
+			r.fullRows[i] = i
+		}
+		rows = r.fullRows
+	} else {
+		// The cursor row is repainted every frame to avoid compounding
+		// translucent cursor blends.
+		cur := s.Cursor()
+		if cur.Visible {
+			found := false
+			for _, y := range rows {
+				if y == cur.Y {
+					found = true
+					break
+				}
+			}
+			if !found {
+				rows = append(rows, cur.Y)
+			}
+		}
+	}
+
+	for _, y := range rows {
+		if y < 0 || y >= imgRows {
+			continue
+		}
+		y0 := y * r.cellH
+		fillRect(r.img, image.Rect(0, y0, bounds.Dx(), y0+r.cellH), bgDefault)
+		if y >= screenRows {
+			continue
+		}
+
+		cells := s.Row(y)
+		for x := 0; x < cols && x < len(cells); {
+			c := cells[x]
+			if c.Width == 0 {
+				x++
+				continue
+			}
+			w := int(c.Width)
+			if w < 1 {
+				w = 1
+			}
+			if x+w > cols {
+				w = cols - x
+			}
+
+			fg := resolve(s, c.FG, fgDef)
+			cellBG := resolve(s, c.BG, bgDef)
+			if c.Attr&vt.AttrBold != 0 && c.FG.Mode == vt.ColorIndexed && c.FG.Index() < 8 {
+				fg = resolve(s, vt.IndexedColor(c.FG.Index()+8), fgDef)
+			}
+			if c.Attr&vt.AttrReverse != 0 {
+				fg, cellBG = cellBG, fg
+			}
+
+			rect := image.Rect(x*r.cellW, y0, (x+w)*r.cellW, y0+r.cellH)
+			fillRect(r.img, rect, cellBG)
+
+			var text string
+			var ch rune
+			if c.Cluster != 0 {
+				text = s.CellText(c)
+			} else if c.Rune != 0 && c.Rune != ' ' {
+				ch = c.Rune
+			}
+			if c.Attr&vt.AttrConceal != 0 {
+				text = ""
+				ch = 0
+			}
+			if text != "" || ch != 0 {
+				alpha := uint8(255)
+				if c.Attr&vt.AttrFaint != 0 {
+					alpha = 140
+				}
+				r.drawGlyph(ch, text, w, rect, fg, alpha, c.Attr&vt.AttrBold != 0)
+			}
+
+			if c.Attr&vt.AttrUnderline != 0 {
+				ul := fg
+				if c.UL.Mode != vt.ColorDefault {
+					ul = resolve(s, c.UL, fgDef)
+				}
+				drawUnderline(r.img, rect, ul, c.Underline)
+			}
+			if c.Attr&vt.AttrStrike != 0 {
+				ym := rect.Min.Y + r.cellH/2
+				fillRect(r.img, image.Rect(rect.Min.X, ym, rect.Max.X, ym+1), fg)
+			}
+			if c.Attr&vt.AttrOverline != 0 {
+				fillRect(r.img, image.Rect(rect.Min.X, rect.Min.Y, rect.Max.X, rect.Min.Y+1), fg)
+			}
+
+			x += w
+		}
+	}
+
+	r.drawCursor(s, cursorDef)
+}
+
+func (r *Renderer) drawGlyph(ch rune, text string, cells int, dst image.Rectangle, fg color.NRGBA, alpha uint8, bold bool) {
+	key := glyphKey{text: text, r: ch, cells: cells}
+	mask := r.glyphs[key]
+	if mask == nil {
+		mask = r.rasterize(text, ch, cells)
+		if len(r.glyphs) >= maxGlyphs {
+			r.glyphs = make(map[glyphKey]*image.Alpha)
+		}
+		r.glyphs[key] = mask
+	}
+
+	if alpha < 255 {
+		fg.A = uint8(uint16(fg.A) * uint16(alpha) / 255)
+	}
+	src := r.uniform(fg)
+	rect := image.Rect(dst.Min.X, dst.Min.Y, dst.Min.X+mask.Bounds().Dx(), dst.Min.Y+r.cellH)
+	draw.DrawMask(r.img, rect, src, image.Point{}, mask, image.Point{}, draw.Over)
+	if bold {
+		boldRect := image.Rect(rect.Min.X+1, rect.Min.Y, rect.Max.X+1, rect.Max.Y)
+		draw.DrawMask(r.img, boldRect, src, image.Point{}, mask, image.Point{}, draw.Over)
+	}
+}
+
+func (r *Renderer) rasterize(text string, ch rune, cells int) *image.Alpha {
+	w := r.cellW * cells
+	if w < 1 {
+		w = 1
+	}
+	if text == "" {
+		text = string(ch)
+	}
+	mask := image.NewAlpha(image.Rect(0, 0, w, r.cellH))
+	d := font.Drawer{
+		Dst:  mask,
+		Src:  image.White,
+		Face: r.face,
+		Dot:  fixed.P(0, r.ascent),
+	}
+	d.DrawString(text)
+	return mask
+}
+
+func (r *Renderer) uniform(c color.NRGBA) *image.Uniform {
+	if u, ok := r.uniforms[c]; ok {
+		return u
+	}
+	u := image.NewUniform(c)
+	r.uniforms[c] = u
+	return u
+}
+
+func (r *Renderer) drawCursor(s *vt.Screen, def vt.Color) {
+	cur := s.Cursor()
+	cols, rows := s.Size()
+	if !cur.Visible || cur.X < 0 || cur.X >= cols || cur.Y < 0 || cur.Y >= rows {
+		return
+	}
+	x0 := cur.X * r.cellW
+	y0 := cur.Y * r.cellH
+	rect := image.Rect(x0, y0, x0+r.cellW, y0+r.cellH)
+	c := resolve(s, def, vt.RGBColor(0xff, 0xff, 0xff))
+
+	switch cur.Style {
+	case vt.CursorBlock:
+		blendRect(r.img, rect, c, 150)
+	case vt.CursorUnderline:
+		h := r.cellH / 8
+		if h < 2 {
+			h = 2
+		}
+		fillRect(r.img, image.Rect(x0, y0+r.cellH-h, x0+r.cellW, y0+r.cellH), c)
+	case vt.CursorBar:
+		w := r.cellW / 6
+		if w < 2 {
+			w = 2
+		}
+		fillRect(r.img, image.Rect(x0, y0, x0+w, y0+r.cellH), c)
+	}
+}
+
+func resolve(s *vt.Screen, c, def vt.Color) color.NRGBA {
+	if c.Mode == vt.ColorDefault {
+		c = def
+	}
+	switch c.Mode {
+	case vt.ColorDefault:
+		return color.NRGBA{A: 255}
+	case vt.ColorIndexed:
+		return toNRGBA(s.PaletteColor(c.Index()))
+	case vt.ColorRGB:
+		return toNRGBA(c)
+	}
+	return color.NRGBA{A: 255}
+}
+
+func toNRGBA(c vt.Color) color.NRGBA {
+	return color.NRGBA{R: c.R, G: c.G, B: c.B, A: 255}
+}
+
+func fillRect(dst *image.RGBA, rect image.Rectangle, c color.NRGBA) {
+	rect = rect.Intersect(dst.Bounds())
+	if rect.Empty() {
+		return
+	}
+	for y := rect.Min.Y; y < rect.Max.Y; y++ {
+		i := dst.PixOffset(rect.Min.X, y)
+		for x := rect.Min.X; x < rect.Max.X; x++ {
+			dst.Pix[i] = c.R
+			dst.Pix[i+1] = c.G
+			dst.Pix[i+2] = c.B
+			dst.Pix[i+3] = c.A
+			i += 4
+		}
+	}
+}
+
+func blendRect(dst *image.RGBA, rect image.Rectangle, c color.NRGBA, alpha uint8) {
+	rect = rect.Intersect(dst.Bounds())
+	if rect.Empty() {
+		return
+	}
+	a := uint32(alpha)
+	inv := 255 - a
+	for y := rect.Min.Y; y < rect.Max.Y; y++ {
+		i := dst.PixOffset(rect.Min.X, y)
+		for x := rect.Min.X; x < rect.Max.X; x++ {
+			dst.Pix[i] = uint8((uint32(c.R)*a + uint32(dst.Pix[i])*inv) / 255)
+			dst.Pix[i+1] = uint8((uint32(c.G)*a + uint32(dst.Pix[i+1])*inv) / 255)
+			dst.Pix[i+2] = uint8((uint32(c.B)*a + uint32(dst.Pix[i+2])*inv) / 255)
+			i += 4
+		}
+	}
+}
+
+func drawUnderline(dst *image.RGBA, rect image.Rectangle, c color.NRGBA, style vt.UnderlineStyle) {
+	h := rect.Dy() / 12
+	if h < 1 {
+		h = 1
+	}
+	if h > 3 {
+		h = 3
+	}
+	y := rect.Max.Y - h - 1
+	if y < rect.Min.Y {
+		y = rect.Min.Y
+	}
+	if style == vt.UnderlineDouble {
+		top := y - h - 1
+		if top >= rect.Min.Y {
+			fillRect(dst, image.Rect(rect.Min.X, top, rect.Max.X, top+h), c)
+		}
+	}
+	fillRect(dst, image.Rect(rect.Min.X, y, rect.Max.X, y+h), c)
+}

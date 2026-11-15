@@ -29,15 +29,26 @@ jobs:
             echo "$files"
             exit 1
           fi
-      - name: Vet
+      # The Gio UI needs cgo and macOS frameworks. The portable packages
+      # (core, pty, session, input, renderer) run on both platforms.
+      - name: Vet (macOS)
+        if: runner.os == 'macOS'
         run: go vet ./...
-      - name: Test with race detector
+      - name: Test with race detector (macOS)
+        if: runner.os == 'macOS'
         run: go test -race ./...
-      - name: Build
+      - name: Build app (macOS)
+        if: runner.os == 'macOS'
         run: go build ./...
+      - name: Vet portable packages (Linux)
+        if: runner.os == 'Linux'
+        run: go vet ./vt/... ./internal/pty/... ./internal/session/... ./internal/input/... ./internal/render/...
+      - name: Test portable packages (Linux)
+        if: runner.os == 'Linux'
+        run: go test -race ./vt/... ./internal/pty/... ./internal/session/... ./internal/input/... ./internal/render/...
 
   lint:
-    runs-on: ubuntu-latest
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5

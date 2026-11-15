@@ -388,6 +388,7 @@ func (s *Screen) setMode(private bool, mode int, on bool) {
 		s.modes.CursorBlink = on
 	case 25: // DECTCEM
 		s.modes.CursorVisible = on
+		s.markRow(s.cursor.y)
 	case 47: // alternate screen, no cursor save
 		s.setAltScreen(on)
 	case 66: // DECNKM

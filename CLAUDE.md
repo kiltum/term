@@ -25,18 +25,15 @@ scrollback. Tabs, splits, search and copy mode are v2.
 ## Layout
 
 ```
-cmd/term/          entrypoint: flags, config load, app bootstrap
+cmd/term/          entrypoint: flags, session bootstrap, app.Main
 vt/                PUBLIC, pure terminal core: parser, screen, modes, OSC handlers
 internal/pty/      PTY spawn, resize, child lifecycle
-internal/session/  one terminal session: PTY + vt.Screen + write-back
-internal/render/   backend-agnostic Renderer interface, glyph atlas, damage
-internal/render/gio/  Gio backend (v1)
-internal/input/    key/mouse encoding, kitty protocol, IME
-internal/ui/       windows, keymap dispatch (tabs/splits in v2)
-internal/config/   TOML -> typed config, themes, keymap
-internal/platform/ ALL cgo and OS-specific glue
+internal/session/  PTY + vt.Screen + response write-back
+internal/render/   software frame renderer, glyph mask cache, damage repaint
+internal/input/    keyboard encoding (legacy + modified keys)
+internal/ui/       Gio window, event loop, key mapping, image presentation
 docs/              architecture, protocol matrix, testing, security, ADRs
-testdata/          conformance fixtures and golden screens
+vt/testdata/       conformance fixtures and golden screens
 ```
 
 ## Invariants (do not break)
@@ -47,8 +44,9 @@ testdata/          conformance fixtures and golden screens
 2. **Every sequence is documented and tested.** Add a row to
    `docs/PROTOCOL.md` and a golden test in the same change. Never mark a
    sequence supported without a test that names it.
-3. **cgo is quarantined.** Only `internal/platform/**` and
-   `internal/render/<backend>/**` may import C or platform frameworks.
+3. **cgo is quarantined.** In M2 it comes only from `internal/ui` via Gio
+   (and future `internal/platform/**` glue). `vt`, `internal/session`,
+   `internal/input` and `internal/render` stay pure Go.
 4. **No panics in `vt`.** Return errors; wrap with `%w`. Panics are reserved for
    programmer errors in app code and are never reachable from terminal input.
 5. **Hot paths do not allocate per byte or per cell.** Parse into reusable
@@ -78,10 +76,19 @@ testdata/          conformance fixtures and golden screens
   a cell stores a cluster, not a rune, when mode 2027 is enabled.
 - Synchronized output (DECSET 2026) means "do not present until reset": buffer
   damage, do not drop it.
-- macOS: `Option` defaults to Alt; `Cmd` belongs to the app. Keyboard protocol
-  negotiation (kitty/modifyOtherKeys) must happen before encoding.
+- macOS: plain and Option-composed characters arrive through `key.EditEvent`;
+  do not re-send printable `key.Event`s. Alt+special keys still carry ModAlt.
+- Gio routes `key.EditEvent` and focused key events only to a tag registered
+  with `event.Op`, `key.InputHintOp` and `key.FocusCmd`. Register the
+  `key.FocusFilter` during the same frame (`gtx.Event`) or `Router.Frame`
+  clears focus. The UI does this in every frame; see `internal/ui/ui_test.go`.
+- Gio's `Window.Option` and `Window.Perform` block until the event loop runs the
+  queued task. Never call them from `FrameEvent` or a key handler; schedule with
+  `go w.Perform(...)` / `go w.Option(...)`.
+- Renderer pixels and `FrameEvent.Size` are device pixels. Size the grid from
+  `gtx.Constraints.Max` (inset-adjusted), not raw logical units.
 - Resize is three operations that must stay consistent: `vt.Screen.Resize`,
-  `pty.Setsize`, and the renderer's glyph metrics.
+  `pty.Resize`, and the renderer's cell metrics.
 
 ## Docs
 

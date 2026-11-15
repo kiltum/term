@@ -30,17 +30,19 @@ UTF-8 21 MB/s; zero allocations on the ASCII/SGR/control hot paths.
 **Exit:** met. `make test`, `make conformance`, `make fuzz-short` and
 `make bench` are live, and every protocol behavior has a named test.
 
-## M2 — Minimal app
+## M2 — Minimal app — implemented
 
-- [ ] `internal/pty` with `github.com/aymanbagabas/go-pty`
-- [ ] `internal/session` reader loop, write-back, resize
-- [ ] Gio window and event loop, keyboard input, IME skeleton
-- [ ] Font loading and monochrome glyph atlas (no fallback yet)
-- [ ] Render: backgrounds, glyphs, block cursor, selection stub
-- [ ] Window title from OSC 0/2, child exit handling
+- [x] `internal/pty` with `github.com/aymanbagabas/go-pty`
+- [x] `internal/session` reader loop, write-back, resize
+- [x] Gio window and event loop, keyboard input, IME commit text
+- [x] Font loading and monochrome glyph mask cache (Go Mono, no fallback yet)
+- [x] Render: backgrounds, glyphs, attributes, cursor styles (selection stub)
+- [x] Window title from OSC 0/2, child exit handling
 
-**Exit:** `make run` opens a window running the user's shell; `vim` and `htop`
-are usable at a basic level.
+**Exit:** `make run` opens a window running the login shell. Window lifecycle,
+PTY/session, input encoding and renderer pixels are covered by tests or smoke
+runs. An interactive visual check of typing, `vim` and `htop` is the remaining
+manual step before M3 sign-off.
 
 ## M3 — v1 protocol completeness
 

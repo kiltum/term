@@ -5,11 +5,12 @@
 | Level | What it proves | Where |
 |---|---|---|
 | Unit | parser tokens, screen operations, SGR/color math, OSC policy | `vt/**/*_test.go` |
-| Golden screen | end-to-end behavior of byte scripts | `testdata/**` |
+| Golden screen | end-to-end behavior of byte scripts | `vt/testdata/golden/` |
 | Fuzz | no panics/hangs, chunk-boundary independence | `vt` fuzz targets |
-| Conformance | parity with xterm/vttest expectations | `testdata/conformance/` |
-| Integration | PTY, signals, resize, child lifecycle | `internal/session`, `internal/pty` |
-| Benchmarks | throughput and allocation regressions | `Benchmark*` |
+| Conformance | parity with xterm/vttest expectations | `vt/testdata/golden/conformance/` |
+| Integration | PTY, signals, resize, child lifecycle | `internal/session/session_test.go` |
+| Renderer | pixel colors, glyph presence, damage repaint | `internal/render/render_test.go` |
+| Benchmarks | throughput, frame time and allocation regressions | `Benchmark*` |
 
 ## Golden screen tests
 
@@ -87,19 +88,22 @@ entry is a bug and must be committed with the fix.
 - Always run under `-race` in CI.
 - Cover: child exit status, EOF, resize/SIGWINCH, huge output, binary garbage,
   terminal queries (child reads the reply).
+- Renderer tests draw into an offscreen image and assert background colors and
+  non-background glyph pixels without a window.
 
 ## Benchmarks
 
-- `BenchmarkParser` with plain text, SGR-dense, OSC-dense, very long lines and
-  `yes`-style throughput inputs.
-- `BenchmarkSnapshot` for dirty-row copying.
-- `BenchmarkShaping` and `BenchmarkGlyphCache` once the renderer exists.
+- `BenchmarkParser*` with plain text, SGR-dense, OSC-dense, UTF-8 and
+  control-heavy inputs.
+- `BenchmarkDrawFull` and `BenchmarkDrawDamage` for full-frame and damaged-row
+  software rendering.
 - Include before/after numbers in any PR that touches a hot path. Thresholds are
   not yet enforced in CI; regressions are caught in review.
 
 ## CI
 
-- macOS and Linux: `gofmt` check, `go vet`, `go test -race ./...`, `go build ./...`.
-- Lint job with golangci-lint v2 config.
-- The Linux job will need X11/EGL development packages once Gio is imported (M2);
-  add them to the workflow before landing UI code.
+- macOS: `gofmt` check, full `go vet`, `go test -race ./...`, `go build ./...`.
+- Linux: the portable packages (`vt`, pty, session, input, render) are vetted and
+  tested under `-race`; the Gio UI is built and tested only on macOS until the
+  Linux GUI dependencies are wired into CI.
+- Lint job (macOS) with golangci-lint v2 config.
