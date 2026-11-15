@@ -208,8 +208,10 @@ func (s *Session) readLoop() {
   shaping or drawing.
 - PTY writes (input and replies) are serialized by one writer mutex so escape
   responses cannot interleave with keystrokes.
-- Resize is ordered: update `vt` dimensions, then `pty.Setsize` (which raises
-  `SIGWINCH` in the child), then invalidate renderer metrics.
+- Resize is ordered: update `vt` dimensions, then the PTY window size (which
+  raises `SIGWINCH` in the child), then invalidate renderer metrics. The PTY
+  winsize includes the pixel dimensions from the current cell metrics, so
+  graphics-aware programs can size images without a query round trip.
 
 ## Rendering
 
@@ -330,6 +332,40 @@ the next/previous match; Escape clears the highlight instead of being sent to
 the application, and the results are dropped when a resize, an alternate-screen
 switch or new scrollback changes the document. These keys are defaults in
 `[keybindings]` and can be rebound.
+
+### Inline images
+
+Two protocols share one pipeline:
+
+- **iTerm2 OSC 1337** `File=` and `MultipartFile=`: base64 image data with
+  width/height in cells, pixels or percent, auto format detection, and aspect
+  preservation.
+- **kitty APC `G`**: direct-stream PNG, RGB or RGBA data, zlib compression,
+  chunking, transmit-only and stored `a=p` placements, queries and deletion.
+  File, temporary-file and shared-memory transfers are refused: output never
+  causes the terminal to read a local path.
+
+The `vt` core validates the sequence, decodes only the image header for
+dimensions, enforces the byte/pixel caps, computes the display cell span and
+advances the cursor past the placement. It emits one `EventImage` carrying the
+data, source/display dimensions, cell span, offsets, z-index and a monotonic
+`DocumentRow` (cumulative scrollback pushes plus the cursor row). `vt` never
+keeps decoded pixels; a query response is the only side effect sent back to the
+PTY.
+
+`internal/ui` decodes PNG/JPEG/GIF or raw RGB/RGBA once and keeps placements in
+monotonic document coordinates. Each frame converts them to retained document
+rows by subtracting the current eviction count, so images scroll with their
+text. `internal/render` scales placements through a bounded cache and composites
+them over the cell backgrounds and glyphs, below the cursor. A resize keeps
+placements (the renderer repaints them at the new cell metrics), while a
+terminal reset or alternate-screen switch clears them; a kitty delete event
+removes matching ids. The UI keeps at most 32 placements.
+
+Caps live in `vt`: 32 MiB per image, 64 MiB of stored kitty images, 16 Mi pixels
+and 16384 pixels per side, clamped to 1000 columns by 500 rows for cursor
+movement. Decoding errors and unsupported formats are discarded without
+affecting surrounding text.
 
 ## Input
 

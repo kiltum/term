@@ -77,6 +77,8 @@ manual step before M3 sign-off.
   specs per action, aliases and `"none"` unbinding
 - [x] Multiple terminal windows: `new-window` opens a window with its own
   shell/PTY; `close-window` closes one; `quit` closes all
+- [x] Inline images: iTerm2 OSC 1337 `File`/`MultipartFile` and kitty graphics
+  direct-stream PNG/RGB/RGBA with zlib, chunks, queries and deletion
 - [x] vttest manual run (2026-11-15; includes screen features, DECSCNM)
 - [ ] Recorded benchmark suite
 
@@ -88,7 +90,7 @@ no known protocol gaps in the matrix.
 - [ ] Tabs and splits, window layout management, named keybinding profiles
 - [ ] Copy mode (vi-style)
 - [ ] Font fallback, ligatures, Nerd Font glyphs, color emoji
-- [ ] Images: kitty graphics, sixel, iTerm2 inline images
+- [ ] Sixel graphics and kitty animation/unicode-placeholder features
 - [ ] Pointer shapes (OSC 22), OSC 50 fonts
 - [ ] Config reload; theme auto-discovery and per-style font variants
 - [ ] Accessibility: VoiceOver, high contrast, reduced motion

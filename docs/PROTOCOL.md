@@ -52,7 +52,7 @@ Status legend:
 | ESC-DCS | `ESC P` | DCS | Enter DCS string | v1 |
 | ESC-OSC | `ESC ]` | OSC | Enter OSC string | v1 |
 | ESC-PM | `ESC ^` | PM | Consume and discard | out |
-| ESC-APC | `ESC _` | APC | Enter APC string (kitty graphics) | v1 entry, v2 payloads |
+| ESC-APC | `ESC _` | APC | Enter APC string (kitty graphics) | v1 |
 | ESC-ST | `ESC \` | ST | String terminator | v1 |
 
 ## CSI — cursor, editing and scrolling
@@ -238,7 +238,8 @@ where xterm defines them (`38:2::r:g:b`, `38:5:n`, `4:3`).
 | OSC111 | `OSC 111 ST` | Reset background | Restores the configured default | v1 |
 | OSC112 | `OSC 112 ST` | Reset cursor color | Restores the configured default | v1 |
 | OSC133 | `OSC 133;X ST` | Shell integration | A/B/C/D prompt marks | v1 |
-| OSC1337 | `OSC 1337;...` | iTerm2 proprietary | Images, SetUserVar, etc. | v2 |
+| OSC1337-IMG | `OSC 1337;File=...` / `MultipartFile` | iTerm2 inline images | Inline PNG/JPEG/GIF; cell/px/% sizing; 32 MiB image cap | v1 |
+| OSC1337 | other `OSC 1337;...` | iTerm2 proprietary | Ignored | out |
 | OSC777 | `OSC 777;notify;...` | Desktop notifications | | v2 |
 
 ## DCS, APC and PM
@@ -249,7 +250,7 @@ where xterm defines them (`38:2::r:g:b`, `38:5:n`, `4:3`).
 | DCS-XTGETTCAP | `DCS + q ... ST` | Termcap query | Hex-encoded keys; bounded reply | v1 |
 | DCS-DECUDK | `DCS ... \| ... ST` | User-defined keys | Keystroke injection risk | out |
 | DCS-SIXEL | `DCS Ps;Ps;Ps;q ... ST` | Sixel graphics | Caps required | v2 |
-| APC-KITTY | `ESC _ G ... ST` | Kitty graphics protocol | Caps required | v2 |
+| APC-KITTY | `ESC _ G ... ST` | Kitty graphics protocol | Direct stream PNG/RGB/RGBA with zlib and chunks; transmit/place/delete/query. File and shared-memory transfers are refused. 32 MiB per image, 64 MiB stored. | v1 |
 | APC-OTHER | any other APC | Unknown application command | Consume and discard | v1 |
 | PM | `ESC ^ ... ST` | Privacy message | Consume and discard | out |
 

@@ -99,6 +99,14 @@ func dumpScreen(s *Screen, replies []byte) string {
 			fmt.Fprintf(&b, "event clipboard sel=%q query=%t data=%q\n", e.Selection, e.Query, e.Data)
 		case EventPrompt:
 			fmt.Fprintf(&b, "event prompt kind=%c exit=%d\n", e.PromptKind, e.ExitCode)
+		case EventImage:
+			if e.Image == nil {
+				fmt.Fprintf(&b, "event image nil\n")
+				continue
+			}
+			fmt.Fprintf(&b, "event image action=%d id=%d placement=%d data=%d cols=%d rows=%d col=%d row=%d\n",
+				e.Image.Action, e.Image.ID, e.Image.PlacementID, len(e.Image.Data),
+				e.Image.Cols, e.Image.Rows, e.Image.Column, e.Image.DocumentRow)
 		default:
 			fmt.Fprintf(&b, "event kind=%d text=%q\n", e.Kind, e.Text)
 		}

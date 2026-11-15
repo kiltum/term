@@ -4,6 +4,7 @@ package ui
 import (
 	"errors"
 	"fmt"
+	"image"
 	"image/color"
 	"io"
 	"log/slog"
@@ -88,6 +89,22 @@ type Options struct {
 	NewWindow func()
 }
 
+// imagePlacement is one decoded inline image. row is monotonic (scrollback
+// pushes plus the cursor row when the placement arrived).
+type imagePlacement struct {
+	key         uint32
+	imageID     uint32
+	placementID uint32
+	row         int
+	col         int
+	cols, rows  int
+	width       int
+	height      int
+	xoff, yoff  int
+	z           int
+	src         image.Image
+}
+
 type appState struct {
 	win  *app.Window
 	sess *session.Session
@@ -133,6 +150,12 @@ type appState struct {
 	fontZoom int
 	// bindings is the parsed shortcut table consulted before key routing.
 	bindings []keybind.Binding
+
+	// Inline images are anchored by monotonic document row. The renderer maps
+	// them through the current scrollback eviction count each frame.
+	images      []imagePlacement
+	imagePixels int
+	nextImageID uint32
 
 	clickValid bool
 	clickTime  time.Duration
@@ -270,6 +293,8 @@ func Run(sess *session.Session, opts Options) error {
 		lastRows  int
 		winCols   int
 		winRows   int
+		pixelW    int
+		pixelH    int
 		lastTitle = opts.Title
 		closing   bool
 	)
@@ -369,6 +394,18 @@ func Run(sess *session.Session, opts Options) error {
 			a.rows = rows
 			rnd.Resize(size.X, size.Y)
 
+			// Keep the PTY's TIOCGWINSZ pixel fields in sync with the grid and
+			// cell metrics. kitty's icat uses them to size images; leaving
+			// them zero makes it report that the terminal cannot report pixels.
+			coreCols, coreRows := sess.Size()
+			nextPixelW, nextPixelH := coreCols*a.cellW, coreRows*a.cellH
+			if nextPixelW != pixelW || nextPixelH != pixelH {
+				if err := sess.ResizePixels(coreCols, coreRows, nextPixelW, nextPixelH); err != nil {
+					slog.Debug("resize pixels", "err", err)
+				}
+				pixelW, pixelH = nextPixelW, nextPixelH
+			}
+
 			a.processEvents(gtx, filters)
 			a.pollConfirmations()
 			a.pollSearchPrompt()
@@ -386,6 +423,9 @@ func Run(sess *session.Session, opts Options) error {
 			blinkOn := true
 			var events []vt.Event
 			sess.WithScreen(func(sc *vt.Screen) {
+				// Image sizing and XTWINOPS pixel reports need the renderer's
+				// device-pixel cell metrics.
+				sc.SetCellSize(rnd.CellSize())
 				sb := sc.ScrollbackLen()
 				if a.scrollOffset > 0 {
 					// Keep the viewport anchored when new lines arrive.
@@ -417,6 +457,7 @@ func Run(sess *session.Session, opts Options) error {
 					a.lastAlt = alt
 					a.sel.Clear()
 					a.clearSearch()
+					a.clearImages()
 				}
 				a.syncSelection(sc)
 				var selPtr *selection.Range
@@ -448,6 +489,7 @@ func Run(sess *session.Session, opts Options) error {
 					SelectionColor: selectionNRGBA(a.opts.SelectionColor),
 					Search:         a.searchMatches,
 					SearchCurrent:  searchCurrent,
+					Images:         a.renderImages(sc, sb),
 				})
 			})
 			a.handleEvents(events)
@@ -1334,6 +1376,10 @@ func (a *appState) handleEvents(events []vt.Event) {
 		case vt.EventTitle, vt.EventIconTitle, vt.EventCWD, vt.EventPrompt:
 			// Presentation-only events; the window title and OSC 133 markers
 			// are read from the screen snapshot.
+		case vt.EventImage:
+			if ev.Image != nil {
+				a.handleImageEvent(ev.Image)
+			}
 		}
 	}
 }

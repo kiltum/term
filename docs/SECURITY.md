@@ -13,7 +13,7 @@ untrusted input.
 | OSC 52 clipboard read (`?`) | Silent exfiltration | **Deny**, not configurable in v1 |
 | OSC 8 hyperlinks | Phishing via misleading display text | Allow only `http`, `https`, `mailto`; `file:` asks; others dropped; never auto-open |
 | OSC 9 / 777 notifications | Spam, spoofed system notices | Rate-limited, sanitized, labeled with the session name |
-| OSC 1337 / kitty graphics / sixel | Memory exhaustion, decompression bombs | Dimension and byte caps; rejected images are discarded |
+| OSC 1337 / kitty graphics | Memory exhaustion, decompression bombs, local file reads | Dimension and byte caps; inline transfers only; file/shared-memory transfers refused; rejected images discarded |
 | OSC 50 font change | UI spoofing / font bugs | v2; requires explicit opt-in |
 | OSC 7 cwd | Misleading shell integration | Accepted for display only; never used for privileged actions |
 | DCS DECUDK | Keystroke injection | **Disabled** |
@@ -53,12 +53,18 @@ untrusted input.
 
 ## Images and graphics protocols
 
-- Enforce a maximum pixel count and decoded byte budget per image and per
-  session.
-- Reject images that declare impossible dimensions before allocating.
-- No network fetch; data must be inline in the sequence.
-- Decoded images are session-scoped and freed when the screen is reset.
-- Sixel, kitty graphics and OSC 1337 are v2; the caps land with the feature.
+- Only inline data is accepted. kitty `t=f`, `t=t` and `t=s` file, temporary
+  file and shared-memory transfers are refused with the same `EBADF` response,
+  so terminal output cannot read local files through the graphics protocol.
+- Caps: 32 MiB per image, 64 MiB of stored kitty images, 16 Mi pixels and 16384
+  pixels per side. The core rejects impossible dimensions before allocating;
+  the UI keeps at most 32 decoded placements and a 64 Mi-pixel decoded budget.
+- The core reads only an image header for sizing, then hands the bytes to the
+  application. `internal/ui` enforces the same limits again before decoding.
+- No network fetch; all image data is inline in the sequence.
+- Decoded images are session-scoped and cleared on terminal reset and
+  alternate-screen entry; resizing keeps them.
+- Sixel and other OSC 1337 features remain out of scope.
 
 ## Paste
 

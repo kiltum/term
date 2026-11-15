@@ -220,6 +220,17 @@ type Screen struct {
 	replies []byte
 	events  []Event
 
+	// Inline graphics state. Kit transferred images are kept by id for later
+	// kitty a=p placements; the other fields assemble chunked transfers.
+	kittyImages     map[uint32]storedImage
+	imageStoreBytes int
+	kittyChunk      kittyTransfer
+	itermChunk      itermTransfer
+	// imagePlaced records that the application may hold image placements, so
+	// a reset emits a clear event without changing event counts for sessions
+	// that never used graphics.
+	imagePlaced bool
+
 	dirty     []bool
 	fullDirty bool
 
@@ -556,6 +567,11 @@ func (s *Screen) reset() {
 	s.charset = 0
 	s.usingAlt = false
 	s.resetState()
+	hadImages := s.imagePlaced || len(s.kittyImages) > 0 || s.kittyChunk.active || s.itermChunk.active
+	s.clearImages()
+	if hadImages {
+		s.emit(Event{Kind: EventImage, Image: &ImageEvent{Action: ImageDeleteAll}})
+	}
 	s.primary = newGrid(s.cols, s.rows, defaultBlankCell())
 	s.alt = newGrid(s.cols, s.rows, defaultBlankCell())
 	s.dirty = make([]bool, s.rows)

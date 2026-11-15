@@ -8,8 +8,8 @@ A GPU-accelerated terminal emulator written in Go, targeting macOS first.
 > report set, rectangular and column editing, X11 color spaces, DECSCL
 > conformance, xterm window operations, selection and Cmd+C copy, reflow on
 > resize (including saved cursors), scrollback search, kitty/modifyOtherKeys
-> encoding, OSC 52 policy, notifications, bell and the unsafe-paste warning are
-> implemented. The headless esctest2 baseline is
+> encoding, OSC 52 policy, notifications, bell, the unsafe-paste warning and
+> inline images (iTerm2 OSC 1337 and kitty graphics) are implemented. The headless esctest2 baseline is
 > 526 passed, 41 known xterm bugs, 0 failed, and vttest screen features pass.
 > Remaining before release: recorded benchmarks and release packaging. See
 > [docs/ROADMAP.md](docs/ROADMAP.md).
@@ -18,7 +18,7 @@ A GPU-accelerated terminal emulator written in Go, targeting macOS first.
 
 - Complete modern protocol support: truecolor/256/16 colors, wide chars and
   emoji, styled underlines, OSC 4/7/8/10/11/12/52/133/1337, synchronized output,
-  mouse reporting, bracketed paste, focus events, scrollback.
+  mouse reporting, bracketed paste, focus events, scrollback and inline images.
 - A headless, reusable `vt` core that passes `vttest` and `esctest`.
 - A native-feeling macOS app; Linux next.
 - Smooth 120 Hz rendering with damage tracking.

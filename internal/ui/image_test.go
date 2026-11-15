@@ -1,0 +1,150 @@
+package ui
+
+import (
+	"bytes"
+	"encoding/base64"
+	"image"
+	"image/color"
+	"image/png"
+	"testing"
+
+	"github.com/kiltum/term/internal/render"
+	"github.com/kiltum/term/vt"
+)
+
+func TestHandleImageEventRGBA(t *testing.T) {
+	a := &appState{}
+	a.handleImageEvent(&vt.ImageEvent{
+		Action:        vt.ImagePut,
+		ID:            1,
+		Data:          []byte{255, 10, 20, 255, 0, 200, 30, 255, 5, 6, 240, 255, 9, 9, 9, 128},
+		Format:        "rgba",
+		Width:         2,
+		Height:        2,
+		DisplayWidth:  20,
+		DisplayHeight: 40,
+		Cols:          2,
+		Rows:          2,
+		Column:        3,
+		DocumentRow:   7,
+	})
+	if len(a.images) != 1 {
+		t.Fatalf("images = %d", len(a.images))
+	}
+	p := a.images[0]
+	if p.row != 7 || p.col != 3 || p.cols != 2 || p.rows != 2 || p.width != 20 || p.height != 40 {
+		t.Fatalf("placement = %#v", p)
+	}
+	if got := p.src.At(0, 0).(color.NRGBA); got.R != 255 || got.G != 10 || got.B != 20 {
+		t.Fatalf("pixel = %#v", got)
+	}
+	if !a.viewportDirty {
+		t.Fatal("placement did not request a repaint")
+	}
+
+	a.handleImageEvent(&vt.ImageEvent{Action: vt.ImageDelete, ID: 1})
+	if len(a.images) != 0 {
+		t.Fatalf("delete left %d images", len(a.images))
+	}
+}
+
+func TestHandleImageEventPNGAndReplace(t *testing.T) {
+	src := image.NewNRGBA(image.Rect(0, 0, 2, 2))
+	src.SetNRGBA(0, 0, color.NRGBA{R: 1, G: 2, B: 3, A: 255})
+	var encoded bytes.Buffer
+	if err := png.Encode(&encoded, src); err != nil {
+		t.Fatal(err)
+	}
+	a := &appState{}
+	ev := &vt.ImageEvent{
+		Action: vt.ImagePut, ID: 4, PlacementID: 9,
+		Data: encoded.Bytes(), Format: "auto",
+		Width: 2, Height: 2, DisplayWidth: 2, DisplayHeight: 2,
+		Cols: 1, Rows: 1,
+	}
+	a.handleImageEvent(ev)
+	a.handleImageEvent(ev)
+	if len(a.images) != 1 {
+		t.Fatalf("same image/placement stored twice: %d", len(a.images))
+	}
+	if _, ok := decodeInlineImage(ev); !ok {
+		t.Fatal("decode failed")
+	}
+}
+
+func TestDecodeInlineImageRGB(t *testing.T) {
+	src, ok := decodeInlineImage(&vt.ImageEvent{
+		Format: "rgb", Data: []byte{255, 0, 0, 0, 255, 0},
+		Width: 2, Height: 1,
+	})
+	if !ok {
+		t.Fatal("rgb decode failed")
+	}
+	if got := src.At(0, 0).(color.NRGBA); got.R != 255 || got.A != 255 {
+		t.Fatalf("red = %#v", got)
+	}
+	if got := src.At(1, 0).(color.NRGBA); got.G != 255 || got.A != 255 {
+		t.Fatalf("green = %#v", got)
+	}
+}
+
+func TestRenderImagesMapsEvictedRows(t *testing.T) {
+	a := &appState{images: []imagePlacement{{key: 1, row: 20, col: 2, cols: 3, rows: 4}}}
+	sc := vt.New(2, 3)
+	sc.SetScrollback(1)
+	// No scrollback growth: monotonic row 20 is retained row 20.
+	if got := a.renderImages(sc, 0); len(got) != 1 || got[0].Row != 20 {
+		t.Fatalf("no eviction = %#v", got)
+	}
+	// Scroll three times with a one-line scrollback: the first line is
+	// retained, later pushes evict it, so one monotonic row is lost.
+	sc.Write([]byte("\n\n\n\n"))
+	sb := sc.ScrollbackLen()
+	evicted := sc.ScrollbackTotal() - sb
+	if evicted == 0 {
+		t.Fatalf("test did not evict: total=%d retained=%d", sc.ScrollbackTotal(), sb)
+	}
+	if got := a.renderImages(sc, sb); len(got) != 1 || got[0].Row != 20-evicted {
+		t.Fatalf("evicted = %#v, want row %d", got, 20-evicted)
+	}
+}
+
+func TestImagePipelineRendersPixels(t *testing.T) {
+	// A 2x2 red PNG fed through the real OSC 1337 parser and UI decoder, then
+	// composited by the renderer.
+	src := image.NewNRGBA(image.Rect(0, 0, 2, 2))
+	for y := 0; y < 2; y++ {
+		for x := 0; x < 2; x++ {
+			src.SetNRGBA(x, y, color.NRGBA{R: 240, G: 10, B: 20, A: 255})
+		}
+	}
+	var encoded bytes.Buffer
+	if err := png.Encode(&encoded, src); err != nil {
+		t.Fatal(err)
+	}
+	screen := vt.New(8, 4)
+	r, err := render.New(16)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	cw, ch := r.CellSize()
+	screen.SetCellSize(cw, ch)
+	seq := "\x1b]1337;File=inline=1;width=2:" + base64.StdEncoding.EncodeToString(encoded.Bytes()) + "\a"
+	screen.Write([]byte(seq))
+	events := screen.DrainEvents()
+	if len(events) != 1 || events[0].Kind != vt.EventImage || events[0].Image == nil {
+		t.Fatalf("events = %#v", events)
+	}
+	a := &appState{}
+	a.handleImageEvent(events[0].Image)
+	if len(a.images) != 1 {
+		t.Fatalf("placements = %d", len(a.images))
+	}
+	r.Resize(8*cw, 4*ch)
+	r.Draw(screen, vt.Damage{Full: true}, render.View{Images: a.renderImages(screen, screen.ScrollbackLen())})
+	got := r.Image().RGBAAt(cw+cw/2, ch/2)
+	if got.R < 200 || got.G > 80 || got.B > 80 {
+		t.Fatalf("pipeline pixel = %#v, want red", got)
+	}
+}

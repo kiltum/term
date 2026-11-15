@@ -941,3 +941,32 @@ func TestRendererSearchDamageWhenMatchMoves(t *testing.T) {
 		t.Fatal("new match cell was not highlighted")
 	}
 }
+
+func TestRendererDrawsInlineImages(t *testing.T) {
+	s := vt.New(4, 2)
+	s.Write([]byte("\x1b[?25l"))
+	r, cw, ch := testRenderer(t, s, 16)
+	defer r.Close()
+
+	src := image.NewNRGBA(image.Rect(0, 0, 2, 2))
+	for y := 0; y < 2; y++ {
+		for x := 0; x < 2; x++ {
+			src.SetNRGBA(x, y, color.NRGBA{R: 250, G: 20, B: 30, A: 255})
+		}
+	}
+	view := View{Images: []Image{{
+		ID: 1, Row: 0, Col: 1, Width: cw, Height: ch, Src: src,
+	}}}
+	r.Draw(s, vt.Damage{Full: true}, view)
+
+	got := r.Image().RGBAAt(cw+cw/2, ch/2)
+	if got.R < 200 || got.G > 60 || got.B > 60 || got.A != 255 {
+		t.Fatalf("image pixel = %#v, want red", got)
+	}
+	// A later full frame without the image restores the cell background.
+	r.Draw(s, vt.Damage{Full: true}, View{})
+	got = r.Image().RGBAAt(cw+cw/2, ch/2)
+	if got.R > 100 && got.G < 60 {
+		t.Fatalf("image survived after removal: %#v", got)
+	}
+}

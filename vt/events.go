@@ -13,7 +13,55 @@ const (
 	EventNotification
 	EventClipboard
 	EventPrompt
+	EventImage
 )
+
+// ImageAction tells the application what to do with an image event.
+type ImageAction uint8
+
+const (
+	// ImagePut places an image at DocumentRow and Column.
+	ImagePut ImageAction = iota + 1
+	// ImageDelete removes one image id or placement. Zero fields widen it.
+	ImageDelete
+	// ImageDeleteAll removes every image placement in the session.
+	ImageDeleteAll
+)
+
+// ImageEvent carries one inline-image request. The core parses and validates
+// the protocol and computes the cell span; decoding to pixels is the
+// application's job.
+type ImageEvent struct {
+	Action ImageAction
+
+	// ID and PlacementID identify a kitty image and placement. Both are zero
+	// for iTerm2 images.
+	ID          uint32
+	PlacementID uint32
+
+	// Data is the encoded image file (PNG/JPEG/GIF) or raw pixel data. Format
+	// is "auto" (detect), "png", "rgb" or "rgba".
+	Data   []byte
+	Format string
+
+	// Width and Height are the source pixel dimensions.
+	Width, Height int
+	// DisplayWidth and DisplayHeight are the requested display size in pixels.
+	DisplayWidth, DisplayHeight int
+
+	// Cols and Rows are the cell span used for cursor movement and clipping.
+	Cols, Rows int
+	// Column is the starting cell column.
+	Column int
+	// DocumentRow is a monotonic document row: scrollback pushes plus the
+	// cursor row. Subtract the current evicted count to map it to the retained
+	// document used by selection and rendering.
+	DocumentRow int
+	// XOffset and YOffset are pixel offsets inside the first cell.
+	XOffset, YOffset int
+	// Z is the kitty z-index.
+	Z int
+}
 
 // Event is emitted by the core when a sequence requests an application-level
 // action. Drain them with Screen.DrainEvents.
@@ -38,6 +86,9 @@ type Event struct {
 	// -1 when the sequence did not include one.
 	PromptKind byte
 	ExitCode   int
+
+	// Image is set for EventImage.
+	Image *ImageEvent
 }
 
 // PromptMark is stored on a scrollback/screen line for shell integration.

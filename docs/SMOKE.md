@@ -88,6 +88,21 @@ in `vt`, `internal/*` and esctest2; this file is the interactive layer.
 - [ ] `Cmd+=` / `Cmd+-` change the font size and `Cmd+0` resets it; the grid
       resizes to the window and the shell sees the new dimensions.
 
+## Inline images
+
+- [ ] `tests/imgcat icon/terminal-icon-1024.png` shows the icon and leaves the
+      prompt below it; the image scrolls with its text and can be reached from
+      the scrollback.
+- [ ] `kitten icat icon/terminal-icon-1024.png` displays the standard icon
+      render; the shell remains usable afterwards.
+- [ ] `kitten icat --transfer-mode=stream icon/terminal-icon-1024.png` works
+      without local file/shared-memory access.
+- [ ] Resizing the window keeps the image visible and repaints it cleanly;
+      entering/leaving `vim` or resetting the terminal clears it without stale
+      pixels.
+- [ ] A malformed or oversized image sequence does not hang or crash the
+      terminal and does not corrupt surrounding text.
+
 ## Window operations and reflow
 
 - [ ] `printf '\e[?40h\e[?3h'` resizes to 132 columns and the OS window follows;

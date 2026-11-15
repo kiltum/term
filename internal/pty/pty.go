@@ -63,8 +63,33 @@ func Start(cfg Config) (*Process, error) {
 
 // Resize updates the PTY window size, which delivers SIGWINCH to the child.
 func (p *Process) Resize(cols, rows int) error {
+	return p.ResizePixels(cols, rows, 0, 0)
+}
+
+// ResizePixels updates the PTY window size including the pixel dimensions
+// reported by TIOCGWINSZ. Programs such as kitty's icat use the pixel fields to
+// size images; zero means the terminal did not report them.
+func (p *Process) ResizePixels(cols, rows, pixelW, pixelH int) error {
 	if cols < 1 || rows < 1 {
 		return nil
 	}
+	if unixPTY, ok := p.PTY.(gopty.UnixPty); ok {
+		return unixPTY.SetWinsize(&gopty.Winsize{
+			Row:    clampWinsize(rows),
+			Col:    clampWinsize(cols),
+			Xpixel: clampWinsize(pixelW),
+			Ypixel: clampWinsize(pixelH),
+		})
+	}
 	return p.PTY.Resize(cols, rows)
+}
+
+func clampWinsize(v int) uint16 {
+	if v < 0 {
+		return 0
+	}
+	if v > 65535 {
+		return 65535
+	}
+	return uint16(v)
 }

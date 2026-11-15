@@ -4,12 +4,12 @@
 
 | Level | What it proves | Where |
 |---|---|---|
-| Unit | parser tokens, screen operations, SGR/color math, OSC policy | `vt/**/*_test.go` |
+| Unit | parser tokens, screen operations, SGR/color math, OSC policy, image protocol parsing and caps | `vt/**/*_test.go` |
 | Golden screen | end-to-end behavior of byte scripts | `vt/testdata/golden/` |
 | Fuzz | no panics/hangs, chunk-boundary independence | `vt` fuzz targets |
 | Conformance | parity with xterm/vttest expectations | `vt/testdata/golden/conformance/` |
 | Integration | PTY, signals, resize, child lifecycle | `internal/session/session_test.go` |
-| Renderer | pixel colors, glyph presence, viewport, cursor blink | `internal/render/render_test.go` |
+| Renderer | pixel colors, glyph presence, viewport, cursor blink, inline-image compositing | `internal/render/render_test.go` |
 | Input | key/escape and mouse encoding | `internal/input/*_test.go` |
 | Config | defaults, overrides, validation, theme application | `internal/config/config_test.go` |
 | UI routing | Gio focus/filter delivery of EditEvent and keys | `internal/ui/ui_test.go` |

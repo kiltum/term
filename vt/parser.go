@@ -144,7 +144,7 @@ func (s *Screen) feed(b byte) {
 	case stDCS:
 		s.feedString(b, false, 1<<20, s.dcsDispatch)
 	case stAPC:
-		s.feedString(b, false, 1<<20, nil)
+		s.feedString(b, false, 1<<20, s.apcDispatch)
 	}
 }
 

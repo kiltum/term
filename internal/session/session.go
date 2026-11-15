@@ -34,8 +34,10 @@ type Session struct {
 	proc   *pty.Process
 	screen *vt.Screen
 
-	// mu guards screen. The parser and the UI both take it.
+	// mu guards screen and the pixel size reported to the child.
 	mu sync.Mutex
+	// pixelW and pixelH are the last reported TIOCGWINSZ pixel dimensions.
+	pixelW, pixelH int
 	// writeMu serializes writes to the PTY (user input and query replies).
 	writeMu sync.Mutex
 
@@ -138,6 +140,13 @@ func (s *Session) ScrollbackLen() int {
 
 // Resize updates both the screen model and the PTY.
 func (s *Session) Resize(cols, rows int) error {
+	return s.ResizePixels(cols, rows, 0, 0)
+}
+
+// ResizePixels resizes the screen and PTY and reports the pixel dimensions in
+// the child's window size. Pixel values of zero leave an existing pixel size
+// unspecified; the UI supplies them once it knows the cell metrics.
+func (s *Session) ResizePixels(cols, rows, pixelW, pixelH int) error {
 	if cols < 1 {
 		cols = 1
 	}
@@ -147,14 +156,23 @@ func (s *Session) Resize(cols, rows int) error {
 
 	s.mu.Lock()
 	curCols, curRows := s.screen.Size()
-	if curCols == cols && curRows == rows {
-		s.mu.Unlock()
-		return nil
+	prevW, prevH := s.pixelW, s.pixelH
+	if pixelW > 0 || pixelH > 0 {
+		s.pixelW, s.pixelH = pixelW, pixelH
+	} else {
+		pixelW, pixelH = s.pixelW, s.pixelH
 	}
-	s.screen.Resize(cols, rows)
+	sizeChanged := curCols != cols || curRows != rows
+	pixelsChanged := s.pixelW != prevW || s.pixelH != prevH
+	if sizeChanged {
+		s.screen.Resize(cols, rows)
+	}
 	s.mu.Unlock()
 
-	if err := s.proc.Resize(cols, rows); err != nil {
+	if !sizeChanged && !pixelsChanged {
+		return nil
+	}
+	if err := s.proc.ResizePixels(cols, rows, pixelW, pixelH); err != nil {
 		return err
 	}
 	s.notify()

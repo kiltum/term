@@ -1,0 +1,660 @@
+package vt
+
+import (
+	"bytes"
+	"compress/zlib"
+	"encoding/base64"
+	"image"
+	_ "image/gif"  // register GIF decoding for image.DecodeConfig
+	_ "image/jpeg" // register JPEG decoding for image.DecodeConfig
+	_ "image/png"  // register PNG decoding for image.DecodeConfig
+	"io"
+	"math"
+	"strconv"
+	"strings"
+)
+
+// Inline images are attacker-controlled. These caps are enforced before any
+// pixel buffer is created or any image is handed to the application.
+const (
+	maxImageBytes       = 32 << 20 // encoded or decoded file data
+	maxStoredImageBytes = 64 << 20 // all kitty transmitted images together
+	maxImagePixels      = 16 << 20 // source image area
+	maxImageDimension   = 16384
+	maxImageCols        = 1000
+	maxImageRows        = 500
+	// fallbackImageCellW/H keep image sizing useful before the UI has reported
+	// real cell metrics (for example in headless tests).
+	fallbackImageCellW = 8
+	fallbackImageCellH = 16
+)
+
+type storedImage struct {
+	data   []byte
+	format string
+	width  int
+	height int
+}
+
+type kittyTransfer struct {
+	active   bool
+	controls map[string]string
+	data     []byte
+}
+
+type itermTransfer struct {
+	active bool
+	params map[string]string
+	data   []byte
+}
+
+// clearImages drops every transmitted image and any partial transfer.
+func (s *Screen) clearImages() {
+	s.kittyImages = nil
+	s.imageStoreBytes = 0
+	s.kittyChunk = kittyTransfer{}
+	s.itermChunk = itermTransfer{}
+	s.imagePlaced = false
+}
+
+func (s *Screen) imageCellSize() (int, int) {
+	w, h := s.cellW, s.cellH
+	if w <= 0 {
+		w = fallbackImageCellW
+	}
+	if h <= 0 {
+		h = fallbackImageCellH
+	}
+	return w, h
+}
+
+func ceilDiv(a, b int) int {
+	if a <= 0 || b <= 0 {
+		return 0
+	}
+	return (a + b - 1) / b
+}
+
+func clampImagePixels(w, h int) (int, int) {
+	if w <= 0 || h <= 0 {
+		return 0, 0
+	}
+	scale := 1.0
+	if w > maxImageDimension {
+		scale = math.Min(scale, float64(maxImageDimension)/float64(w))
+	}
+	if h > maxImageDimension {
+		scale = math.Min(scale, float64(maxImageDimension)/float64(h))
+	}
+	if area := int64(w) * int64(h); area > maxImagePixels {
+		scale = math.Min(scale, math.Sqrt(float64(maxImagePixels)/float64(area)))
+	}
+	if scale >= 1 {
+		return w, h
+	}
+	outW := int(math.Round(float64(w) * scale))
+	outH := int(math.Round(float64(h) * scale))
+	if outW < 1 {
+		outW = 1
+	}
+	if outH < 1 {
+		outH = 1
+	}
+	return outW, outH
+}
+
+// imageDimensions returns the source dimensions for an embedded image. Raw
+// formats carry their dimensions in the control data; encoded formats are read
+// from the header without decoding the pixels.
+func imageDimensions(data []byte, format string, width, height int) (int, int, bool) {
+	if format == "rgb" || format == "rgba" {
+		bpp := 3
+		if format == "rgba" {
+			bpp = 4
+		}
+		if width <= 0 || height <= 0 || width > maxImageDimension || height > maxImageDimension ||
+			int64(width)*int64(height) > maxImagePixels {
+			return 0, 0, false
+		}
+		if len(data) != width*height*bpp {
+			return 0, 0, false
+		}
+		return width, height, true
+	}
+	cfg, _, err := image.DecodeConfig(bytes.NewReader(data))
+	if err != nil || cfg.Width <= 0 || cfg.Height <= 0 {
+		return 0, 0, false
+	}
+	if cfg.Width > maxImageDimension || cfg.Height > maxImageDimension ||
+		int64(cfg.Width)*int64(cfg.Height) > maxImagePixels {
+		return 0, 0, false
+	}
+	return cfg.Width, cfg.Height, true
+}
+
+// emitPlacedImage sends a placement to the application and advances the cursor
+// when the protocol asks for it. DocumentRow is monotonic across scrollback
+// growth and eviction; the UI subtracts the current evicted count.
+func (s *Screen) emitPlacedImage(data []byte, format string, srcW, srcH, dispW, dispH, cols, rows, xoff, yoff, z int, id, placement uint32, moveCursor bool) {
+	if cols < 1 || rows < 1 || srcW < 1 || srcH < 1 || dispW < 1 || dispH < 1 {
+		return
+	}
+	cols = min(cols, maxImageCols)
+	rows = min(rows, maxImageRows)
+	s.imagePlaced = true
+	copied := append([]byte(nil), data...)
+	s.emit(Event{Kind: EventImage, Image: &ImageEvent{
+		Action:        ImagePut,
+		ID:            id,
+		PlacementID:   placement,
+		Data:          copied,
+		Format:        format,
+		Width:         srcW,
+		Height:        srcH,
+		DisplayWidth:  dispW,
+		DisplayHeight: dispH,
+		Cols:          cols,
+		Rows:          rows,
+		Column:        s.cursor.x,
+		DocumentRow:   s.scrollback.total + s.cursor.y,
+		XOffset:       xoff,
+		YOffset:       yoff,
+		Z:             z,
+	}})
+	if moveCursor {
+		s.advanceImageCursor(rows)
+	}
+}
+
+// advanceImageCursor moves to the start of the line after an inline image.
+// Kitty and iTerm2 both advance past the placement by default.
+func (s *Screen) advanceImageCursor(rows int) {
+	if rows <= 0 {
+		return
+	}
+	s.cursor.x = s.left
+	s.cursor.pendingWrap = false
+	s.pending.valid = false
+	for i := 0; i < rows; i++ {
+		s.lineFeed()
+	}
+	s.markRow(s.cursor.y)
+}
+
+// emitImageDelete asks the application to drop one image or every image.
+func (s *Screen) emitImageDelete(id, placement uint32) {
+	s.emit(Event{Kind: EventImage, Image: &ImageEvent{
+		Action: ImageDelete, ID: id, PlacementID: placement,
+	}})
+}
+
+func (s *Screen) emitImageDeleteAll() {
+	s.emit(Event{Kind: EventImage, Image: &ImageEvent{Action: ImageDeleteAll}})
+}
+
+// --- iTerm2 OSC 1337 ------------------------------------------------------
+
+func (s *Screen) oscITerm(parts []string) {
+	body := oscJoin(parts, 1)
+	if body == "" {
+		return
+	}
+	switch {
+	case strings.HasPrefix(body, "FilePart="):
+		s.appendITermPart(body[len("FilePart="):])
+		return
+	case body == "FileEnd" || strings.HasPrefix(body, "FileEnd;"):
+		s.finishITerm()
+		return
+	}
+
+	paramsText, dataText := body, ""
+	if i := strings.IndexByte(body, ':'); i >= 0 {
+		paramsText, dataText = body[:i], body[i+1:]
+	}
+	tokens := strings.Split(paramsText, ";")
+	if len(tokens) == 0 {
+		return
+	}
+	switch {
+	case strings.HasPrefix(tokens[0], "File="):
+		params := parseITermParams(tokens, "File=")
+		if params["inline"] != "1" {
+			return
+		}
+		data, ok := decodeImageBase64(dataText)
+		if !ok {
+			return
+		}
+		s.placeITerm(params, data)
+	case strings.HasPrefix(tokens[0], "MultipartFile="):
+		params := parseITermParams(tokens, "MultipartFile=")
+		s.itermChunk = itermTransfer{active: params["inline"] == "1", params: params}
+	}
+}
+
+func parseITermParams(tokens []string, prefix string) map[string]string {
+	params := map[string]string{}
+	if len(tokens) == 0 {
+		return params
+	}
+	add := func(token string) {
+		if key, value, ok := strings.Cut(token, "="); ok {
+			params[strings.ToLower(strings.TrimSpace(key))] = strings.TrimSpace(value)
+		}
+	}
+	add(strings.TrimPrefix(tokens[0], prefix))
+	for _, token := range tokens[1:] {
+		add(token)
+	}
+	return params
+}
+
+func decodeImageBase64(text string) ([]byte, bool) {
+	if len(text) > maxImageBytes*4/3+8 {
+		return nil, false
+	}
+	decoded, err := base64.StdEncoding.DecodeString(text)
+	if err != nil {
+		// Some clients omit the final base64 padding on the last chunk.
+		decoded, err = base64.RawStdEncoding.DecodeString(text)
+	}
+	if err != nil || len(decoded) == 0 || len(decoded) > maxImageBytes {
+		return nil, false
+	}
+	return decoded, true
+}
+
+func (s *Screen) appendITermPart(text string) {
+	if !s.itermChunk.active {
+		return
+	}
+	data, ok := decodeImageBase64(text)
+	if !ok {
+		s.itermChunk = itermTransfer{}
+		return
+	}
+	if len(s.itermChunk.data)+len(data) > maxImageBytes {
+		s.itermChunk = itermTransfer{}
+		return
+	}
+	s.itermChunk.data = append(s.itermChunk.data, data...)
+}
+
+func (s *Screen) finishITerm() {
+	if !s.itermChunk.active {
+		s.itermChunk = itermTransfer{}
+		return
+	}
+	params := s.itermChunk.params
+	data := s.itermChunk.data
+	s.itermChunk = itermTransfer{}
+	if len(data) > 0 {
+		s.placeITerm(params, data)
+	}
+}
+
+func (s *Screen) placeITerm(params map[string]string, data []byte) {
+	srcW, srcH, ok := imageDimensions(data, "auto", 0, 0)
+	if !ok {
+		return
+	}
+	cellW, cellH := s.imageCellSize()
+	dispW, dispH := s.itermDisplaySize(srcW, srcH, params, cellW, cellH)
+	dispW, dispH = clampImagePixels(dispW, dispH)
+	cols := min(max(ceilDiv(dispW, cellW), 1), maxImageCols)
+	rows := min(max(ceilDiv(dispH, cellH), 1), maxImageRows)
+	s.emitPlacedImage(data, "auto", srcW, srcH, dispW, dispH, cols, rows, 0, 0, 0, 0, 0, true)
+}
+
+func (s *Screen) itermDisplaySize(srcW, srcH int, params map[string]string, cellW, cellH int) (int, int) {
+	preserve := params["preserveaspectratio"] != "0"
+	screenW := s.cols * cellW
+	screenH := s.rows * cellH
+	width, hasW := itermDimension(params["width"], cellW, screenW)
+	height, hasH := itermDimension(params["height"], cellH, screenH)
+	switch {
+	case hasW && hasH:
+		if preserve {
+			scale := math.Min(float64(width)/float64(srcW), float64(height)/float64(srcH))
+			return max(int(float64(srcW)*scale), 1), max(int(float64(srcH)*scale), 1)
+		}
+		return width, height
+	case hasW:
+		return max(width, 1), max(width*srcH/srcW, 1)
+	case hasH:
+		return max(height*srcW/srcH, 1), max(height, 1)
+	default:
+		return srcW, srcH
+	}
+}
+
+// itermDimension resolves N (cells), Npx, N% or auto. auto and malformed
+// values report "not specified".
+func itermDimension(spec string, cellPx, screenPx int) (int, bool) {
+	spec = strings.ToLower(strings.TrimSpace(spec))
+	if spec == "" || spec == "auto" {
+		return 0, false
+	}
+	multiplier := cellPx
+	value := spec
+	switch {
+	case strings.HasSuffix(value, "px"):
+		multiplier = 1
+		value = strings.TrimSuffix(value, "px")
+	case strings.HasSuffix(value, "%"):
+		multiplier = screenPx / 100
+		value = strings.TrimSuffix(value, "%")
+	}
+	n, err := strconv.Atoi(value)
+	if err != nil || n <= 0 {
+		return 0, false
+	}
+	return n * multiplier, true
+}
+
+// --- kitty graphics protocol ----------------------------------------------
+
+func (s *Screen) apcDispatch(payload []byte) {
+	if len(payload) < 1 || payload[0] != 'G' {
+		return
+	}
+	body := string(payload[1:])
+	controlsText, dataText, _ := strings.Cut(body, ";")
+	controls := parseKittyControls(controlsText)
+
+	if s.kittyChunk.active {
+		if !s.appendKittyChunk(controls, dataText) {
+			s.kittyChunk = kittyTransfer{}
+			return
+		}
+		if controls["m"] == "1" {
+			return
+		}
+		stored := s.kittyChunk
+		s.kittyChunk = kittyTransfer{}
+		s.processKitty(stored.controls, stored.data)
+		return
+	}
+	if controls["m"] == "1" {
+		chunk := kittyTransfer{active: true, controls: controls}
+		if !s.appendKittyChunkTo(&chunk, dataText) {
+			return
+		}
+		s.kittyChunk = chunk
+		return
+	}
+	data, ok := decodeImageBase64(dataText)
+	if !ok && dataText != "" {
+		s.kittyReply(controls, kittyInt(controls, "q", 0), "EBADF", nil)
+		return
+	}
+	s.processKitty(controls, data)
+}
+
+func parseKittyControls(text string) map[string]string {
+	controls := map[string]string{}
+	for _, field := range strings.Split(text, ",") {
+		if field == "" {
+			continue
+		}
+		if key, value, ok := strings.Cut(field, "="); ok {
+			controls[key] = value
+		}
+	}
+	return controls
+}
+
+func (s *Screen) appendKittyChunk(controls map[string]string, dataText string) bool {
+	if controls["m"] != "1" && controls["m"] != "0" && controls["m"] != "" {
+		return false
+	}
+	return s.appendKittyChunkTo(&s.kittyChunk, dataText)
+}
+
+func (s *Screen) appendKittyChunkTo(chunk *kittyTransfer, dataText string) bool {
+	data, ok := decodeImageBase64(dataText)
+	if !ok && dataText != "" {
+		return false
+	}
+	if len(chunk.data)+len(data) > maxImageBytes {
+		return false
+	}
+	chunk.data = append(chunk.data, data...)
+	return true
+}
+
+func (s *Screen) processKitty(controls map[string]string, data []byte) {
+	action := controls["a"]
+	if action == "" {
+		action = "t"
+	}
+	q := kittyInt(controls, "q", 0)
+	if action == "q" {
+		s.kittyQuery(controls, q)
+		return
+	}
+	if medium := controls["t"]; medium != "" && medium != "d" {
+		// File, shared-memory and temporary-file transfers would read local
+		// files on behalf of terminal output. Only inline streams are allowed.
+		s.kittyReply(controls, q, "EBADF", nil)
+		return
+	}
+	if controls["o"] != "" && controls["o"] != "z" {
+		s.kittyReply(controls, q, "EINVAL", nil)
+		return
+	}
+	if controls["o"] == "z" {
+		decompressed, ok := inflateImage(data)
+		if !ok {
+			s.kittyReply(controls, q, "EINVAL", nil)
+			return
+		}
+		data = decompressed
+	}
+
+	switch action {
+	case "d":
+		s.kittyDelete(controls, q)
+	case "p":
+		s.kittyPlaceStored(controls, q)
+	case "t", "T":
+		s.kittyTransmit(controls, data, action == "T", q)
+	default:
+		s.kittyReply(controls, q, "EINVAL", nil)
+	}
+}
+
+func inflateImage(data []byte) ([]byte, bool) {
+	zr, err := zlib.NewReader(bytes.NewReader(data))
+	if err != nil {
+		return nil, false
+	}
+	defer func() { _ = zr.Close() }()
+	out, err := io.ReadAll(io.LimitReader(zr, maxImageBytes+1))
+	if err != nil || len(out) == 0 || len(out) > maxImageBytes {
+		return nil, false
+	}
+	return out, true
+}
+
+func (s *Screen) kittyTransmit(controls map[string]string, data []byte, display bool, q int) {
+	format := kittyInt(controls, "f", 32)
+	var imageFormat string
+	switch format {
+	case 24:
+		imageFormat = "rgb"
+	case 32:
+		imageFormat = "rgba"
+	case 100:
+		imageFormat = "png"
+	default:
+		s.kittyReply(controls, q, "EINVAL", nil)
+		return
+	}
+	srcW := kittyInt(controls, "s", 0)
+	srcH := kittyInt(controls, "v", 0)
+	w, h, ok := imageDimensions(data, imageFormat, srcW, srcH)
+	if !ok {
+		s.kittyReply(controls, q, "EINVAL", nil)
+		return
+	}
+	id := kittyUint32(controls, "i")
+	if id != 0 {
+		if s.kittyImages == nil {
+			s.kittyImages = map[uint32]storedImage{}
+		}
+		old := s.kittyImages[id]
+		if s.imageStoreBytes-len(old.data)+len(data) > maxStoredImageBytes {
+			s.kittyReply(controls, q, "EINVAL", nil)
+			return
+		}
+		if len(old.data) != 0 {
+			s.imageStoreBytes -= len(old.data)
+			s.emitImageDelete(id, 0)
+		}
+		copied := append([]byte(nil), data...)
+		s.kittyImages[id] = storedImage{data: copied, format: imageFormat, width: w, height: h}
+		s.imageStoreBytes += len(copied)
+	}
+	if display {
+		s.kittyPlace(controls, data, imageFormat, w, h)
+	}
+	s.kittyReply(controls, q, "OK", nil)
+}
+
+func (s *Screen) kittyPlaceStored(controls map[string]string, q int) {
+	id := kittyUint32(controls, "i")
+	image, ok := s.kittyImages[id]
+	if !ok {
+		s.kittyReply(controls, q, "ENOENT", nil)
+		return
+	}
+	s.kittyPlace(controls, image.data, image.format, image.width, image.height)
+	s.kittyReply(controls, q, "OK", nil)
+}
+
+func (s *Screen) kittyPlace(controls map[string]string, data []byte, format string, srcW, srcH int) {
+	cellW, cellH := s.imageCellSize()
+	cols := kittyInt(controls, "c", 0)
+	rows := kittyInt(controls, "r", 0)
+	dispW, dispH, cols, rows := s.kittyDisplaySize(srcW, srcH, cols, rows, cellW, cellH)
+	dispW, dispH = clampImagePixels(dispW, dispH)
+	xoff := kittyInt(controls, "X", 0)
+	yoff := kittyInt(controls, "Y", 0)
+	z := kittyInt(controls, "z", 0)
+	placement := kittyUint32(controls, "p")
+	id := kittyUint32(controls, "i")
+	move := controls["C"] != "1"
+	s.emitPlacedImage(data, format, srcW, srcH, dispW, dispH, cols, rows, xoff, yoff, z, id, placement, move)
+}
+
+func (s *Screen) kittyDisplaySize(srcW, srcH, c, r, cellW, cellH int) (dispW, dispH, cols, rows int) {
+	if c > 0 && r > 0 {
+		cols, rows = min(c, maxImageCols), min(r, maxImageRows)
+		scale := math.Min(float64(cols*cellW)/float64(srcW), float64(rows*cellH)/float64(srcH))
+		return max(int(float64(srcW)*scale), 1), max(int(float64(srcH)*scale), 1), cols, rows
+	}
+	if c > 0 {
+		cols = min(c, maxImageCols)
+		dispW = cols * cellW
+		dispH = dispW * srcH / srcW
+		rows = min(max(ceilDiv(dispH, cellH), 1), maxImageRows)
+		return dispW, dispH, cols, rows
+	}
+	if r > 0 {
+		rows = min(r, maxImageRows)
+		dispH = rows * cellH
+		dispW = dispH * srcW / srcH
+		cols = min(max(ceilDiv(dispW, cellW), 1), maxImageCols)
+		return dispW, dispH, cols, rows
+	}
+	cols = min(max(ceilDiv(srcW, cellW), 1), maxImageCols)
+	rows = min(max(ceilDiv(srcH, cellH), 1), maxImageRows)
+	return srcW, srcH, cols, rows
+}
+
+func (s *Screen) kittyDelete(controls map[string]string, q int) {
+	switch controls["d"] {
+	case "", "a", "A":
+		s.clearImages()
+		s.emitImageDeleteAll()
+	case "i", "I":
+		id := kittyUint32(controls, "i")
+		if image, ok := s.kittyImages[id]; ok {
+			s.imageStoreBytes -= len(image.data)
+			delete(s.kittyImages, id)
+		}
+		s.emitImageDelete(id, 0)
+	case "p", "P":
+		s.emitImageDelete(kittyUint32(controls, "i"), kittyUint32(controls, "p"))
+	}
+	s.kittyReply(controls, q, "OK", nil)
+}
+
+func (s *Screen) kittyQuery(controls map[string]string, q int) {
+	if e := controls["e"]; e != "" {
+		var extra []string
+		if kittySupportsAction(e) {
+			extra = append(extra, "e="+e)
+			if controls["C"] == "1" {
+				extra = append(extra, "C=1")
+			}
+		}
+		s.kittyReply(controls, q, "OK", extra)
+		return
+	}
+	if medium := controls["t"]; medium != "" && medium != "d" {
+		s.kittyReply(controls, q, "EBADF", nil)
+		return
+	}
+	s.kittyReply(controls, q, "OK", nil)
+}
+
+func kittySupportsAction(action string) bool {
+	switch action {
+	case "t", "T", "p", "d":
+		return true
+	default:
+		return false
+	}
+}
+
+func (s *Screen) kittyReply(controls map[string]string, q int, message string, extra []string) {
+	if q == 2 || (q == 1 && message == "OK") {
+		return
+	}
+	fields := make([]string, 0, 3+len(extra))
+	if id := kittyInt(controls, "i", 0); id != 0 {
+		fields = append(fields, "i="+strconv.Itoa(id))
+	}
+	if placement := kittyInt(controls, "p", 0); placement != 0 {
+		fields = append(fields, "p="+strconv.Itoa(placement))
+	}
+	fields = append(fields, extra...)
+	s.replyf("\x1b_G%s;%s\x1b\\", strings.Join(fields, ","), message)
+}
+
+func kittyUint32(controls map[string]string, key string) uint32 {
+	value, ok := controls[key]
+	if !ok || value == "" {
+		return 0
+	}
+	n, err := strconv.ParseUint(value, 10, 32)
+	if err != nil {
+		return 0
+	}
+	return uint32(n)
+}
+
+func kittyInt(controls map[string]string, key string, def int) int {
+	value, ok := controls[key]
+	if !ok || value == "" {
+		return def
+	}
+	n, err := strconv.Atoi(value)
+	if err != nil {
+		return def
+	}
+	return n
+}

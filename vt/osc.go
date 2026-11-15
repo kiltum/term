@@ -264,7 +264,7 @@ func (s *Screen) oscDispatch(payload []byte) {
 		s.emit(Event{Kind: EventNotification, Title: title, Body: body})
 
 	case 1337:
-		// iTerm2 proprietary sequences are v2; accept and ignore.
+		s.oscITerm(parts)
 	}
 }
 

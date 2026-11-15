@@ -11,8 +11,10 @@ import (
 	"image/color"
 	"image/draw"
 	"math"
+	"sort"
 	"sync"
 
+	xdraw "golang.org/x/image/draw"
 	"golang.org/x/image/font"
 	"golang.org/x/image/font/gofont/gomono"
 	"golang.org/x/image/font/opentype"
@@ -90,6 +92,37 @@ type View struct {
 	// built-in accent; a non-zero alpha selects this color while retaining the
 	// fixed translucent blend.
 	SelectionColor color.NRGBA
+	// Images are inline image placements. Row is in absolute document
+	// coordinates (row 0 is the oldest retained scrollback line). Images are
+	// drawn over cell contents, below the cursor.
+	Images []Image
+}
+
+// Image is one inline image placement in document coordinates.
+type Image struct {
+	// ID is unique for the lifetime of the placement; it keys the scaled-image
+	// cache. Zero disables caching.
+	ID uint32
+	// Row is the absolute document row of the image's top edge.
+	Row int
+	// Col is the starting cell column.
+	Col int
+	// Cols and Rows are the cell span, used when Width or Height is zero.
+	Cols, Rows int
+	// Width and Height are the display size in pixels.
+	Width, Height int
+	// X and Y are pixel offsets inside the starting cell.
+	X, Y int
+	// Src is the decoded source image.
+	Src image.Image
+	// Z orders overlapping placements; lower values draw first.
+	Z int
+}
+
+type scaledImageKey struct {
+	id     uint32
+	width  int
+	height int
 }
 
 // Renderer owns a software frame buffer and a glyph cache.
@@ -130,8 +163,9 @@ type Renderer struct {
 	searchHits  map[int][]selection.Range
 	currentHits map[int][]selection.Range
 
-	glyphs   map[glyphKey]*image.Alpha
-	uniforms map[color.NRGBA]*image.Uniform
+	glyphs     map[glyphKey]*image.Alpha
+	uniforms   map[color.NRGBA]*image.Uniform
+	imageCache map[scaledImageKey]*image.RGBA
 }
 
 // Options selects the font and cell metrics for a Renderer.
@@ -238,6 +272,7 @@ func NewWithOptions(opts Options) (*Renderer, error) {
 		lastCursorY: -1,
 		glyphs:      make(map[glyphKey]*image.Alpha),
 		uniforms:    make(map[color.NRGBA]*image.Uniform),
+		imageCache:  make(map[scaledImageKey]*image.RGBA),
 	}, nil
 }
 
@@ -510,6 +545,7 @@ func (r *Renderer) Draw(s *vt.Screen, d vt.Damage, view View) {
 		}
 	}
 
+	r.drawImages(view.Images, first, bounds)
 	if cursorDrawn {
 		r.drawCursor(s, cursorDef)
 		r.lastCursorY = cur.Y
@@ -699,6 +735,76 @@ func (r *Renderer) uniform(c color.NRGBA) *image.Uniform {
 	u := image.NewUniform(c)
 	r.uniforms[c] = u
 	return u
+}
+
+// drawImages composites inline images over the cells. The caller marks a full
+// frame when placements change; damaged-row frames redraw the visible image
+// pixels so a partially repainted row cannot punch a hole through an image.
+func (r *Renderer) drawImages(images []Image, first int, bounds image.Rectangle) {
+	if len(images) == 0 {
+		return
+	}
+	ordered := append([]Image(nil), images...)
+	sort.SliceStable(ordered, func(i, j int) bool {
+		if ordered[i].Z != ordered[j].Z {
+			return ordered[i].Z < ordered[j].Z
+		}
+		return ordered[i].ID < ordered[j].ID
+	})
+	for _, im := range ordered {
+		if im.Src == nil {
+			continue
+		}
+		width, height := im.Width, im.Height
+		if width <= 0 {
+			width = im.Cols * r.cellW
+		}
+		if height <= 0 {
+			height = im.Rows * r.cellH
+		}
+		if width <= 0 || height <= 0 {
+			continue
+		}
+		y := (im.Row - first) * r.cellH
+		if y >= bounds.Max.Y || y+height <= bounds.Min.Y {
+			continue
+		}
+		dst := image.Rect(
+			im.Col*r.cellW+im.X,
+			y+im.Y,
+			im.Col*r.cellW+im.X+width,
+			y+im.Y+height,
+		)
+		scaled := r.scaledImage(im, width, height)
+		draw.Draw(r.img, dst, scaled, scaled.Bounds().Min, draw.Over)
+	}
+}
+
+// scaledImage returns the placement at its display size, caching the result
+// across frames and damage repaints.
+func (r *Renderer) scaledImage(im Image, width, height int) *image.RGBA {
+	srcBounds := im.Src.Bounds()
+	if srcBounds.Dx() == width && srcBounds.Dy() == height {
+		if rgba, ok := im.Src.(*image.RGBA); ok {
+			return rgba
+		}
+	}
+	if im.ID != 0 {
+		key := scaledImageKey{id: im.ID, width: width, height: height}
+		if cached := r.imageCache[key]; cached != nil {
+			return cached
+		}
+		if len(r.imageCache) > 32 {
+			clear(r.imageCache)
+		}
+		dst := image.NewRGBA(image.Rect(0, 0, width, height))
+		xdraw.ApproxBiLinear.Scale(dst, dst.Bounds(), im.Src, srcBounds, draw.Src, nil)
+		r.imageCache[key] = dst
+		return dst
+	}
+	dst := image.NewRGBA(image.Rect(0, 0, width, height))
+	xdraw.ApproxBiLinear.Scale(dst, dst.Bounds(), im.Src, srcBounds, draw.Src, nil)
+	return dst
 }
 
 func (r *Renderer) drawCursor(s *vt.Screen, def vt.Color) {
