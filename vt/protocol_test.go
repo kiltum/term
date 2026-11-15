@@ -1,0 +1,406 @@
+package vt
+
+import (
+	"strings"
+	"testing"
+)
+
+func TestSGRBasicAttributes(t *testing.T) {
+	tm := newTerm(5, 1)
+	tm.write("\x1b[1;3;4;7;9;53mX")
+	c := tm.s.CellAt(0, 0)
+	for _, attr := range []Attr{AttrBold, AttrItalic, AttrUnderline, AttrReverse, AttrStrike, AttrOverline} {
+		if c.Attr&attr == 0 {
+			t.Errorf("missing attribute %d in %+v", attr, c)
+		}
+	}
+	if c.Underline != UnderlineSingle {
+		t.Fatalf("underline = %d", c.Underline)
+	}
+}
+
+func TestSGRUnderlineStyles(t *testing.T) {
+	tm := newTerm(5, 1)
+	tm.write("\x1b[4:3mA\x1b[4:0mB\x1b[21mC")
+	tests := []struct {
+		x    int
+		want UnderlineStyle
+	}{
+		{0, UnderlineCurly},
+		{1, UnderlineNone},
+		{2, UnderlineDouble},
+	}
+	for _, tc := range tests {
+		if got := tm.s.CellAt(tc.x, 0).Underline; got != tc.want {
+			t.Errorf("cell %d underline = %d, want %d", tc.x, got, tc.want)
+		}
+	}
+}
+
+func TestSGRExtendedColorsSemicolon(t *testing.T) {
+	tm := newTerm(5, 1)
+	tm.write("\x1b[1;38;5;196;48;2;1;2;3;4:3;58;5;9mX")
+	c := tm.s.CellAt(0, 0)
+	if c.Attr&AttrBold == 0 || c.Attr&AttrUnderline == 0 {
+		t.Fatalf("attributes = %+v", c.Attr)
+	}
+	if c.FG != IndexedColor(196) {
+		t.Errorf("fg = %+v", c.FG)
+	}
+	if c.BG != RGBColor(1, 2, 3) {
+		t.Errorf("bg = %+v", c.BG)
+	}
+	if c.UL != IndexedColor(9) {
+		t.Errorf("underline color = %+v", c.UL)
+	}
+	if c.Underline != UnderlineCurly {
+		t.Errorf("underline = %d", c.Underline)
+	}
+}
+
+func TestSGRExtendedColorsColon(t *testing.T) {
+	tm := newTerm(5, 1)
+	tm.write("\x1b[38:2::1:2:3mA\x1b[38:5:200mB")
+	if got := tm.s.CellAt(0, 0).FG; got != RGBColor(1, 2, 3) {
+		t.Errorf("colon truecolor = %+v", got)
+	}
+	if got := tm.s.CellAt(1, 0).FG; got != IndexedColor(200) {
+		t.Errorf("colon indexed = %+v", got)
+	}
+}
+
+func TestSGRClampsComponents(t *testing.T) {
+	tm := newTerm(5, 1)
+	tm.write("\x1b[38;2;300;0;0mX")
+	if got := tm.s.CellAt(0, 0).FG; got != RGBColor(255, 0, 0) {
+		t.Fatalf("fg = %+v", got)
+	}
+}
+
+func TestSGRReset(t *testing.T) {
+	tm := newTerm(5, 1)
+	tm.write("\x1b[31mR\x1b[0mN")
+	if got := tm.s.CellAt(0, 0).FG; got != IndexedColor(1) {
+		t.Errorf("red fg = %+v", got)
+	}
+	if got := tm.s.CellAt(1, 0); got.FG != DefaultColor() || got.Attr != 0 {
+		t.Errorf("reset cell = %+v", got)
+	}
+}
+
+func TestSGRBrightColors(t *testing.T) {
+	tm := newTerm(5, 1)
+	tm.write("\x1b[91;104mX")
+	c := tm.s.CellAt(0, 0)
+	if c.FG != IndexedColor(9) || c.BG != IndexedColor(12) {
+		t.Fatalf("cell = %+v", c)
+	}
+}
+
+func TestModesAndDECRQM(t *testing.T) {
+	tm := newTerm(10, 2)
+	tm.write("\x1b[?2004h\x1b[?2026h\x1b[?1000h\x1b[?1006h")
+	m := tm.s.Modes()
+	if !m.BracketedPaste || !m.SynchronizedOutput {
+		t.Fatalf("modes = %+v", m)
+	}
+	if m.MouseMode != MouseVT200 || m.MouseEncoding != MouseEncodingSGR {
+		t.Fatalf("mouse = %d/%d", m.MouseMode, m.MouseEncoding)
+	}
+
+	tm.write("\x1b[?2004$p")
+	if got, want := string(tm.replies), "\x1b[?2004;1$y"; got != want {
+		t.Fatalf("DECRQM set = %q, want %q", got, want)
+	}
+
+	tm.write("\x1b[?2004l\x1b[?2004$p")
+	if got := string(tm.replies); !strings.Contains(got, "\x1b[?2004;2$y") {
+		t.Fatalf("DECRQM reset = %q", got)
+	}
+}
+
+func TestDECRQMAnsiMode(t *testing.T) {
+	tm := newTerm(10, 2)
+	tm.write("\x1b[4$p")
+	if got, want := string(tm.replies), "\x1b[4;2$y"; got != want {
+		t.Fatalf("DECRQM = %q, want %q", got, want)
+	}
+	tm.write("\x1b[4h\x1b[4$p")
+	if got := string(tm.replies); !strings.Contains(got, "\x1b[4;1$y") {
+		t.Fatalf("DECRQM insert = %q", got)
+	}
+}
+
+func TestDeviceAttributes(t *testing.T) {
+	tm := newTerm(10, 2)
+	tm.write("\x1b[c")
+	tm.write("\x1b[>c")
+	tm.write("\x1b[=c")
+	want := "\x1b[?62;6;22c\x1b[>1;100;0c\x1b[=1;0;0c"
+	if got := string(tm.replies); got != want {
+		t.Fatalf("DA replies = %q, want %q", got, want)
+	}
+}
+
+func TestDSR(t *testing.T) {
+	tm := newTerm(10, 4)
+	tm.write("\x1b[5n")
+	if got, want := string(tm.replies), "\x1b[0n"; got != want {
+		t.Fatalf("DSR 5 = %q", got)
+	}
+	tm.write("\x1b[3;4H\x1b[6n")
+	if got := string(tm.replies); !strings.Contains(got, "\x1b[3;4R") {
+		t.Fatalf("DSR 6 = %q", got)
+	}
+	tm.write("\x1b[?6n")
+	if !strings.Contains(string(tm.replies), "\x1b[3;4R") {
+		t.Fatalf("DECDSR = %q", tm.replies)
+	}
+}
+
+func TestXTVersion(t *testing.T) {
+	tm := newTerm(10, 2)
+	tm.write("\x1b[>q")
+	if got, want := string(tm.replies), "\x1bP>|term(0.1.0)\x1b\\"; got != want {
+		t.Fatalf("XTVERSION = %q, want %q", got, want)
+	}
+}
+
+func TestWindowSizeReports(t *testing.T) {
+	tm := newTerm(10, 4)
+	tm.s.SetCellSize(8, 16)
+	tm.write("\x1b[18t")
+	if got, want := string(tm.replies), "\x1b[8;4;10t"; got != want {
+		t.Fatalf("18t = %q, want %q", got, want)
+	}
+	tm.write("\x1b[14t")
+	if got := string(tm.replies); !strings.Contains(got, "\x1b[4;64;80t") {
+		t.Fatalf("14t = %q", got)
+	}
+	tm.write("\x1b[16t")
+	if got := string(tm.replies); !strings.Contains(got, "\x1b[6;16;8t") {
+		t.Fatalf("16t = %q", got)
+	}
+}
+
+func TestKittyKeyboardFlags(t *testing.T) {
+	tm := newTerm(10, 2)
+	tm.write("\x1b[>2u")
+	if got := tm.s.Modes().KittyKeyboardFlags; got != 2 {
+		t.Fatalf("flags = %d", got)
+	}
+	tm.write("\x1b[?u")
+	if got, want := string(tm.replies), "\x1b[?2u"; got != want {
+		t.Fatalf("query = %q, want %q", got, want)
+	}
+	tm.write("\x1b[<1u")
+	if got := tm.s.Modes().KittyKeyboardFlags; got != 0 {
+		t.Fatalf("flags after pop = %d", got)
+	}
+}
+
+func TestModifyOtherKeys(t *testing.T) {
+	tm := newTerm(10, 2)
+	tm.write("\x1b[>4;2m")
+	if got := tm.s.Modes().ModifyOtherKeys; got != 2 {
+		t.Fatalf("level = %d", got)
+	}
+	tm.write("\x1b[>4;0m")
+	if got := tm.s.Modes().ModifyOtherKeys; got != 0 {
+		t.Fatalf("level = %d", got)
+	}
+}
+
+func TestDECSCUSR(t *testing.T) {
+	tm := newTerm(10, 2)
+	tm.write("\x1b[4 q")
+	c := tm.s.Cursor()
+	if c.Style != CursorUnderline || c.Blink {
+		t.Fatalf("cursor = %+v", c)
+	}
+	tm.write("\x1b[5 q")
+	c = tm.s.Cursor()
+	if c.Style != CursorBar || !c.Blink {
+		t.Fatalf("cursor = %+v", c)
+	}
+}
+
+func TestOSCTitle(t *testing.T) {
+	tm := newTerm(10, 2)
+	tm.write("\x1b]2;hello\x07")
+	if got := tm.s.Title(); got != "hello" {
+		t.Fatalf("title = %q", got)
+	}
+	events := tm.s.DrainEvents()
+	if len(events) != 1 || events[0].Kind != EventTitle || events[0].Text != "hello" {
+		t.Fatalf("events = %+v", events)
+	}
+
+	tm.write("\x1b]1;icon\x07")
+	if got := tm.s.IconTitle(); got != "icon" {
+		t.Fatalf("icon title = %q", got)
+	}
+}
+
+func TestOSCPalette(t *testing.T) {
+	tm := newTerm(10, 2)
+	tm.write("\x1b]4;1;rgb:00/ff/00\x07")
+	if got := tm.s.PaletteColor(1); got != RGBColor(0, 255, 0) {
+		t.Fatalf("palette 1 = %+v", got)
+	}
+	tm.write("\x1b]4;1;?\x07")
+	if got, want := string(tm.replies), "\x1b]4;1;rgb:0000/ffff/0000\x1b\\"; got != want {
+		t.Fatalf("palette query = %q, want %q", got, want)
+	}
+	tm.write("\x1b]104;1\x07")
+	if got := tm.s.PaletteColor(1); got != RGBColor(0xcd, 0, 0) {
+		t.Fatalf("palette after reset = %+v", got)
+	}
+}
+
+func TestOSCDefaultColors(t *testing.T) {
+	tm := newTerm(10, 2)
+	tm.write("\x1b]10;?\x07")
+	if got, want := string(tm.replies), "\x1b]10;rgb:e5e5/e5e5/e5e5\x1b\\"; got != want {
+		t.Fatalf("OSC 10 query = %q, want %q", got, want)
+	}
+	tm.write("\x1b]10;rgb:ffff/0000/0000\x07\x1b]11;rgb:0000/0000/ffff\x07")
+	fg, bg, _ := tm.s.DefaultColors()
+	if fg != RGBColor(255, 0, 0) || bg != RGBColor(0, 0, 255) {
+		t.Fatalf("defaults = %+v / %+v", fg, bg)
+	}
+	tm.write("\x1b]110\x07\x1b]111\x07")
+	fg, bg, _ = tm.s.DefaultColors()
+	if fg != RGBColor(0xe5, 0xe5, 0xe5) || bg != RGBColor(0x1a, 0x1a, 0x1a) {
+		t.Fatalf("defaults after reset = %+v / %+v", fg, bg)
+	}
+}
+
+func TestOSCClipboard(t *testing.T) {
+	tm := newTerm(10, 2)
+	tm.write("\x1b]52;c;aGk=\x07")
+	events := tm.s.DrainEvents()
+	if len(events) != 1 || events[0].Kind != EventClipboard {
+		t.Fatalf("events = %+v", events)
+	}
+	if events[0].Selection != "c" || events[0].Data != "aGk=" || events[0].Query {
+		t.Fatalf("clipboard event = %+v", events[0])
+	}
+	if len(tm.replies) != 0 {
+		t.Fatalf("unexpected reply %q", tm.replies)
+	}
+
+	tm.write("\x1b]52;c;?\x07")
+	events = tm.s.DrainEvents()
+	if len(events) != 1 || !events[0].Query {
+		t.Fatalf("query event = %+v", events)
+	}
+	if len(tm.replies) != 0 {
+		t.Fatalf("OSC 52 query must not be answered: %q", tm.replies)
+	}
+}
+
+func TestOSCHyperlink(t *testing.T) {
+	tm := newTerm(10, 2)
+	tm.write("\x1b]8;;https://example.com\x07X")
+	c := tm.s.CellAt(0, 0)
+	if c.Link == 0 {
+		t.Fatal("cell has no hyperlink")
+	}
+	link, ok := tm.s.Hyperlink(c.Link)
+	if !ok || link.URI != "https://example.com" {
+		t.Fatalf("link = %+v ok=%t", link, ok)
+	}
+	tm.write("\x1b]8;;\x07Y")
+	if got := tm.s.CellAt(1, 0).Link; got != 0 {
+		t.Fatalf("closed link still set: %d", got)
+	}
+}
+
+func TestOSCShellIntegration(t *testing.T) {
+	tm := newTerm(10, 3)
+	tm.write("\x1b]133;A\x07")
+	if got := tm.s.RowPrompt(0); got&PromptStart == 0 {
+		t.Fatalf("prompt mark = %d", got)
+	}
+	events := tm.s.DrainEvents()
+	if len(events) != 1 || events[0].PromptKind != 'A' {
+		t.Fatalf("events = %+v", events)
+	}
+
+	tm.write("\x1b]133;D;7\x07")
+	if got := tm.s.grid().lines[0].ExitCode; got != 7 {
+		t.Fatalf("exit code = %d", got)
+	}
+	events = tm.s.DrainEvents()
+	if len(events) != 1 || events[0].PromptKind != 'D' || events[0].ExitCode != 7 {
+		t.Fatalf("events = %+v", events)
+	}
+}
+
+func TestOSCCWDAndNotification(t *testing.T) {
+	tm := newTerm(10, 2)
+	tm.write("\x1b]7;file://localhost/tmp\x07")
+	if got := tm.s.CWD(); got != "file://localhost/tmp" {
+		t.Fatalf("cwd = %q", got)
+	}
+	events := tm.s.DrainEvents()
+	if len(events) != 1 || events[0].Kind != EventCWD {
+		t.Fatalf("cwd events = %+v", events)
+	}
+
+	tm.write("\x1b]9;hello\x07")
+	events = tm.s.DrainEvents()
+	if len(events) != 1 || events[0].Kind != EventNotification || events[0].Body != "hello" {
+		t.Fatalf("notify events = %+v", events)
+	}
+
+	tm.write("\x1b]777;notify;Title;Body\x07")
+	events = tm.s.DrainEvents()
+	if len(events) != 1 || events[0].Title != "Title" || events[0].Body != "Body" {
+		t.Fatalf("777 events = %+v", events)
+	}
+}
+
+func TestDECRQSS(t *testing.T) {
+	tm := newTerm(10, 5)
+	tm.write("\x1bP$qm\x1b\\")
+	if got, want := string(tm.replies), "\x1bP1$r0m\x1b\\"; got != want {
+		t.Fatalf("DECRQSS SGR = %q, want %q", got, want)
+	}
+
+	tm.write("\x1b[1;31m\x1bP$qm\x1b\\")
+	if got := string(tm.replies); !strings.HasSuffix(got, "0;1;38;5;1m\x1b\\") {
+		t.Fatalf("DECRQSS SGR after set = %q", got)
+	}
+
+	tm.write("\x1bP$qr\x1b\\")
+	if !strings.Contains(string(tm.replies), "\x1bP1$r1;5r\x1b\\") {
+		t.Fatalf("DECRQSS margins = %q", tm.replies)
+	}
+
+	tm.write("\x1bP$qZ\x1b\\")
+	if got := string(tm.replies); !strings.Contains(got, "\x1bP0$r\x1b\\") {
+		t.Fatalf("DECRQSS unknown = %q", got)
+	}
+}
+
+func TestXTGETTCAP(t *testing.T) {
+	tm := newTerm(10, 2)
+	tm.write("\x1bP+q544e\x1b\\")
+	if got, want := string(tm.replies), "\x1bP1+r544e=7465726d\x1b\\"; got != want {
+		t.Fatalf("XTGETTCAP = %q, want %q", got, want)
+	}
+	tm.write("\x1bP+q7a7a\x1b\\")
+	if got := string(tm.replies); !strings.Contains(got, "\x1bP0+r\x1b\\") {
+		t.Fatalf("XTGETTCAP unknown = %q", got)
+	}
+}
+
+func TestSGRColonColorWithoutColorSpace(t *testing.T) {
+	tm := newTerm(5, 1)
+	tm.write("\x1b[38:2:1:2:3mX")
+	if got := tm.s.CellAt(0, 0).FG; got != RGBColor(1, 2, 3) {
+		t.Fatalf("fg = %+v", got)
+	}
+}

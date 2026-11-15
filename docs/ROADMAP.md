@@ -1,0 +1,81 @@
+# Roadmap
+
+Each milestone ends with a demoable state and a test suite that covers it.
+Checklist items land with their `docs/PROTOCOL.md` row and tests.
+
+## M0 — Foundations
+
+- [x] Repository scaffolding: module, docs, CI, lint, Makefile
+- [x] Architecture, testing, security docs and ADRs
+- [ ] Pin tool versions via `go get -tool` (golangci-lint, gofumpt)
+- [ ] CI green on macOS and Linux
+
+## M1 — VT core (headless) — complete
+
+- [x] DEC ANSI tokenizer state machine (CSI/OSC/DCS/APC), chunk-invariant
+- [x] Screen model: cells, wide/continuation cells, grapheme clusters
+- [x] C0/ESC/CSI cursor and editing commands
+- [x] SGR: 16/256/truecolor, colon forms, underline styles, underline color
+- [x] Modes: DECSET/DECRST, alt screen, DECSTBM, origin/insert/wrap
+- [x] OSC dispatcher with policy events: title, palette, colors, cwd,
+  hyperlinks, clipboard, notifications, shell integration
+- [x] Terminal responses: DA1/DA2/DA3, DSR, DECRQM, DECRQSS, XTGETTCAP, XTVERSION
+- [x] Scrollback ring buffer and damage tracking
+- [x] Golden harness + `FuzzParser` + chunk-invariance fuzz
+- [x] Headless conformance fixtures; parser benchmark ≥ 20 MB/s
+
+Measured on an M4 (arm64): ASCII 112 MB/s, SGR 196 MB/s, OSC 141 MB/s,
+UTF-8 21 MB/s; zero allocations on the ASCII/SGR/control hot paths.
+
+**Exit:** met. `make test`, `make conformance`, `make fuzz-short` and
+`make bench` are live, and every protocol behavior has a named test.
+
+## M2 — Minimal app
+
+- [ ] `internal/pty` with `github.com/aymanbagabas/go-pty`
+- [ ] `internal/session` reader loop, write-back, resize
+- [ ] Gio window and event loop, keyboard input, IME skeleton
+- [ ] Font loading and monochrome glyph atlas (no fallback yet)
+- [ ] Render: backgrounds, glyphs, block cursor, selection stub
+- [ ] Window title from OSC 0/2, child exit handling
+
+**Exit:** `make run` opens a window running the user's shell; `vim` and `htop`
+are usable at a basic level.
+
+## M3 — v1 protocol completeness
+
+- [ ] Truecolor, 256-color and 16-color rendering with themes
+- [ ] Wide chars, emoji, combining marks, mode 2027
+- [ ] Styled underlines (single/double/curly/dotted/dashed) and underline color
+- [ ] Mouse reporting (SGR 1006 preferred, legacy modes), wheel, motion
+- [ ] Bracketed paste, focus events, unsafe-paste warning
+- [ ] Synchronized output (DECSET 2026) with safety timeout
+- [ ] Scrollback viewport, selection copy, resize + reflow
+- [ ] Full OSC set from `docs/PROTOCOL.md` with security policy
+- [ ] Kitty keyboard protocol and modifyOtherKeys
+- [ ] Cursor styles (DECSCUSR), cursor blink, bell/notification
+- [ ] vttest and esctest2 pass; benchmarks recorded
+
+**Exit:** v1 release candidate. A single pane with modern protocol support and
+no known protocol gaps in the matrix.
+
+## M4 — Post-v1
+
+- [ ] Tabs and splits, window management, keybinding engine with profiles
+- [ ] Search in scrollback; copy mode (vi-style)
+- [ ] Font fallback, ligatures, Nerd Font glyphs, color emoji
+- [ ] Images: kitty graphics, sixel, iTerm2 inline images
+- [ ] Title stack, pointer shapes (OSC 22), OSC 50 fonts
+- [ ] Config reload, themes import (iTerm2 `.itermcolors`, Ghostty themes)
+- [ ] Accessibility: VoiceOver, high contrast, reduced motion
+- [ ] Linux port; packaging and notarized releases
+
+## Performance budgets
+
+| Metric | Target |
+|---|---|
+| Cold start | < 100 ms |
+| Input latency p99 | < 10 ms |
+| Frame rate | 120 Hz capable, idle = no redraw |
+| Parser | ≥ 20 MB/s |
+| RSS with 10k scrollback | < 200 MB |

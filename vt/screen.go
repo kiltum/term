@@ -1,0 +1,1270 @@
+package vt
+
+import (
+	"fmt"
+	"unicode"
+	"unicode/utf8"
+)
+
+// DefaultScrollback is the number of lines retained by default.
+const DefaultScrollback = 10000
+
+// Line is one row of a grid or of the scrollback.
+//
+// Cells is owned by the screen. Callers may read it but must not modify it.
+type Line struct {
+	Cells    []Cell
+	Wrapped  bool
+	Prompt   PromptMark
+	ExitCode int
+}
+
+type grid struct {
+	lines []Line
+	cols  int
+	rows  int
+}
+
+func newLine(cols int, blank Cell) Line {
+	cells := make([]Cell, cols)
+	for i := range cells {
+		cells[i] = blank
+	}
+	return Line{Cells: cells}
+}
+
+func newGrid(cols, rows int, blank Cell) grid {
+	g := grid{cols: cols, rows: rows, lines: make([]Line, rows)}
+	for i := range g.lines {
+		g.lines[i] = newLine(cols, blank)
+	}
+	return g
+}
+
+// scrollback is a ring buffer of lines that have scrolled off the primary grid.
+type scrollback struct {
+	lines []Line
+	start int
+	max   int
+}
+
+func (r *scrollback) push(l Line) {
+	if r.max <= 0 {
+		return
+	}
+	if len(r.lines) < r.max {
+		r.lines = append(r.lines, l)
+		return
+	}
+	r.lines[r.start] = l
+	r.start = (r.start + 1) % r.max
+}
+
+func (r *scrollback) len() int { return len(r.lines) }
+
+func (r *scrollback) at(i int) *Line {
+	if i < 0 || i >= len(r.lines) {
+		return nil
+	}
+	return &r.lines[(r.start+i)%len(r.lines)]
+}
+
+func (r *scrollback) clear() {
+	r.lines = nil
+	r.start = 0
+}
+
+func (r *scrollback) resize(maxLines int) {
+	if maxLines < 0 {
+		maxLines = 0
+	}
+	if maxLines == r.max {
+		return
+	}
+	old := make([]Line, r.len())
+	for i := range old {
+		old[i] = *r.at(i)
+	}
+	if maxLines < len(old) {
+		old = old[len(old)-maxLines:]
+	}
+	r.lines = old
+	r.start = 0
+	r.max = maxLines
+}
+
+// Damage describes rows that changed since the last frame.
+type Damage struct {
+	Full bool
+	Rows []int
+}
+
+// CursorStyle is stored separately because Cursor is a value returned to the
+// renderer.
+type cursorState struct {
+	x, y        int
+	pendingWrap bool
+}
+
+type savedState struct {
+	cursor  cursorState
+	pen     Pen
+	charset int
+	origin  bool
+}
+
+type pendingCluster struct {
+	valid   bool
+	x, y    int
+	r       rune
+	cluster string
+	width   uint8
+}
+
+// Screen is a headless terminal: a parser plus a screen model.
+//
+// It is not safe for concurrent use. Feed output from one goroutine with
+// Write; the renderer should copy what it needs under the caller's lock.
+type Screen struct {
+	cols, rows int
+
+	primary  grid
+	alt      grid
+	usingAlt bool
+
+	scrollback scrollback
+
+	cursor      cursorState
+	saved       savedState
+	cursorStyle CursorStyle
+
+	pen   Pen
+	modes Modes
+
+	palette       Palette
+	defaultFG     Color
+	defaultBG     Color
+	defaultCursor Color
+
+	tabs []bool
+
+	// Scroll margins, inclusive.
+	top, bottom int
+	left, right int
+
+	charsets [4]byte
+	charset  int // active G set: 0 = G0, 1 = G1
+
+	clusters    *clusterTable
+	links       *linkTable
+	currentLink uint32
+
+	pending pendingCluster
+
+	parser parser
+
+	utf8buf [utf8.UTFMax]byte
+	utf8n   int
+
+	replies []byte
+	events  []Event
+
+	dirty     []bool
+	fullDirty bool
+
+	title, iconTitle, cwd string
+
+	lastPrinted rune
+	lastCluster string
+
+	cellW, cellH int
+	kittyStack   []int
+}
+
+// New creates a screen of the given size. The minimum is 1x1.
+func New(cols, rows int) *Screen {
+	if cols < 1 {
+		cols = 1
+	}
+	if rows < 1 {
+		rows = 1
+	}
+	s := &Screen{
+		cols:          cols,
+		rows:          rows,
+		palette:       DefaultPalette(),
+		defaultFG:     RGBColor(0xe5, 0xe5, 0xe5),
+		defaultBG:     RGBColor(0x1a, 0x1a, 0x1a),
+		defaultCursor: RGBColor(0xe5, 0xe5, 0xe5),
+		clusters:      newClusterTable(),
+		links:         newLinkTable(),
+	}
+	s.charsets = [4]byte{'B', 'B', 'B', 'B'}
+	s.scrollback.max = DefaultScrollback
+	s.resetState()
+	s.primary = newGrid(cols, rows, s.blankCell())
+	s.alt = newGrid(cols, rows, s.blankCell())
+	s.dirty = make([]bool, rows)
+	s.fullDirty = true
+	return s
+}
+
+// Size returns the visible grid dimensions.
+func (s *Screen) Size() (cols, rows int) { return s.cols, s.rows }
+
+// Cursor returns the cursor state.
+func (s *Screen) Cursor() Cursor {
+	return Cursor{
+		X:       s.cursor.x,
+		Y:       s.cursor.y,
+		Visible: s.modes.CursorVisible,
+		Style:   s.cursorStyle,
+		Blink:   s.modes.CursorBlink,
+	}
+}
+
+// Modes returns a copy of the current mode state.
+func (s *Screen) Modes() Modes { return s.modes }
+
+// Title returns the last title set by OSC 0/2.
+func (s *Screen) Title() string { return s.title }
+
+// IconTitle returns the last title set by OSC 0/1.
+func (s *Screen) IconTitle() string { return s.iconTitle }
+
+// CWD returns the last URI set by OSC 7.
+func (s *Screen) CWD() string { return s.cwd }
+
+// PaletteColor returns a palette entry.
+func (s *Screen) PaletteColor(i uint8) Color { return s.palette[i] }
+
+// DefaultColors returns the current default foreground, background and cursor
+// colors (OSC 10/11/12).
+func (s *Screen) DefaultColors() (fg, bg, cursor Color) {
+	return s.defaultFG, s.defaultBG, s.defaultCursor
+}
+
+// Hyperlink resolves an OSC 8 link id stored on a cell.
+func (s *Screen) Hyperlink(id uint32) (Hyperlink, bool) { return s.links.get(id) }
+
+// CellText returns the text of a cell, resolving grapheme clusters.
+func (s *Screen) CellText(c Cell) string {
+	if c.Width == 0 {
+		return ""
+	}
+	if c.Cluster != 0 {
+		if text := s.clusters.get(c.Cluster); text != "" {
+			return text
+		}
+	}
+	if c.Rune == 0 {
+		return " "
+	}
+	return string(c.Rune)
+}
+
+// CellAt returns the cell at x,y on the visible screen.
+func (s *Screen) CellAt(x, y int) Cell {
+	g := s.grid()
+	if x < 0 || x >= g.cols || y < 0 || y >= g.rows {
+		return Cell{}
+	}
+	return g.lines[y].Cells[x]
+}
+
+// Row returns row y of the visible screen. The slice is read-only.
+func (s *Screen) Row(y int) []Cell {
+	g := s.grid()
+	if y < 0 || y >= g.rows {
+		return nil
+	}
+	return g.lines[y].Cells
+}
+
+// RowWrapped reports whether row y wrapped into the next line.
+func (s *Screen) RowWrapped(y int) bool {
+	g := s.grid()
+	if y < 0 || y >= g.rows {
+		return false
+	}
+	return g.lines[y].Wrapped
+}
+
+// RowPrompt returns the shell-integration marks stored on row y.
+func (s *Screen) RowPrompt(y int) PromptMark {
+	g := s.grid()
+	if y < 0 || y >= g.rows {
+		return 0
+	}
+	return g.lines[y].Prompt
+}
+
+// ScrollbackLen returns the number of retained scrollback lines.
+func (s *Screen) ScrollbackLen() int { return s.scrollback.len() }
+
+// ScrollbackRow returns scrollback line i (0 = oldest). Read-only.
+func (s *Screen) ScrollbackRow(i int) []Cell {
+	l := s.scrollback.at(i)
+	if l == nil {
+		return nil
+	}
+	return l.Cells
+}
+
+// TakeDamage returns changed rows and resets the damage set.
+func (s *Screen) TakeDamage() Damage {
+	d := Damage{Full: s.fullDirty}
+	if !d.Full {
+		d.Rows = make([]int, 0, len(s.dirty))
+		for y, dirty := range s.dirty {
+			if dirty {
+				d.Rows = append(d.Rows, y)
+			}
+		}
+	}
+	s.fullDirty = false
+	clear(s.dirty)
+	return d
+}
+
+// DrainEvents returns and clears pending application-level events.
+func (s *Screen) DrainEvents() []Event {
+	if len(s.events) == 0 {
+		return nil
+	}
+	e := s.events
+	s.events = nil
+	return e
+}
+
+// SetScrollback changes the scrollback limit and trims the oldest lines.
+func (s *Screen) SetScrollback(maxLines int) { s.scrollback.resize(maxLines) }
+
+// SetCellSize records the cell size in pixels, used by window reports.
+func (s *Screen) SetCellSize(pxW, pxH int) {
+	s.cellW, s.cellH = pxW, pxH
+}
+
+// SetDefaultColors overrides the theme default colors.
+func (s *Screen) SetDefaultColors(fg, bg, cursor Color) {
+	s.defaultFG = fg
+	s.defaultBG = bg
+	s.defaultCursor = cursor
+	s.fullDirty = true
+}
+
+// Reset performs a full terminal reset (RIS).
+func (s *Screen) Reset() { s.reset() }
+
+func (s *Screen) grid() *grid {
+	if s.usingAlt {
+		return &s.alt
+	}
+	return &s.primary
+}
+
+func (s *Screen) resetState() {
+	s.modes = Modes{
+		AutoWrap:           true,
+		Autorepeat:         true,
+		CursorVisible:      true,
+		GraphemeClustering: true,
+		MouseEncoding:      MouseEncodingX10,
+	}
+	s.pen.Reset()
+	s.cursor = cursorState{}
+	s.saved = savedState{}
+	s.cursorStyle = CursorBlock
+	s.top, s.bottom = 0, s.rows-1
+	s.left, s.right = 0, s.cols-1
+	s.resetTabs()
+	s.pending.valid = false
+	s.parser.reset()
+	s.utf8n = 0
+	s.currentLink = 0
+	s.kittyStack = s.kittyStack[:0]
+	s.lastPrinted = 0
+	s.lastCluster = ""
+}
+
+func (s *Screen) reset() {
+	s.scrollback.clear()
+	s.palette = DefaultPalette()
+	s.defaultFG = RGBColor(0xe5, 0xe5, 0xe5)
+	s.defaultBG = RGBColor(0x1a, 0x1a, 0x1a)
+	s.defaultCursor = RGBColor(0xe5, 0xe5, 0xe5)
+	s.title, s.iconTitle, s.cwd = "", "", ""
+	s.charsets = [4]byte{'B', 'B', 'B', 'B'}
+	s.charset = 0
+	s.usingAlt = false
+	s.resetState()
+	s.primary = newGrid(s.cols, s.rows, s.blankCell())
+	s.alt = newGrid(s.cols, s.rows, s.blankCell())
+	s.dirty = make([]bool, s.rows)
+	s.fullDirty = true
+}
+
+// softReset implements DECSTR: reset modes and attributes, keep contents.
+func (s *Screen) softReset() {
+	mouse := s.modes.MouseMode
+	enc := s.modes.MouseEncoding
+	s.modes = Modes{
+		AutoWrap:           true,
+		Autorepeat:         true,
+		CursorVisible:      true,
+		GraphemeClustering: true,
+		MouseMode:          mouse,
+		MouseEncoding:      enc,
+	}
+	s.pen.Reset()
+	s.top, s.bottom = 0, s.rows-1
+	s.left, s.right = 0, s.cols-1
+	s.cursorStyle = CursorBlock
+	s.pending.valid = false
+	s.currentLink = 0
+	s.resetTabs()
+	s.markAllDirty()
+}
+
+func (s *Screen) blankCell() Cell {
+	return Cell{Rune: ' ', Width: 1, BG: s.pen.BG}
+}
+
+func (s *Screen) resetTabs() {
+	s.tabs = make([]bool, s.cols)
+	for x := 8; x < s.cols; x += 8 {
+		s.tabs[x] = true
+	}
+}
+
+func (s *Screen) markRow(y int) {
+	if y >= 0 && y < len(s.dirty) {
+		s.dirty[y] = true
+	}
+}
+
+func (s *Screen) markRows(from, to int) {
+	if from < 0 {
+		from = 0
+	}
+	if to >= len(s.dirty) {
+		to = len(s.dirty) - 1
+	}
+	for y := from; y <= to; y++ {
+		s.dirty[y] = true
+	}
+}
+
+func (s *Screen) markAllDirty() { s.fullDirty = true }
+
+func (s *Screen) replyf(format string, args ...any) {
+	s.replies = fmt.Appendf(s.replies, format, args...)
+}
+
+func (s *Screen) emit(e Event) { s.events = append(s.events, e) }
+
+// --- cursor ---------------------------------------------------------------
+
+func (s *Screen) clampCursor() {
+	if s.cursor.x < 0 {
+		s.cursor.x = 0
+	}
+	if s.cursor.x >= s.cols {
+		s.cursor.x = s.cols - 1
+	}
+	if s.cursor.y < 0 {
+		s.cursor.y = 0
+	}
+	if s.cursor.y >= s.rows {
+		s.cursor.y = s.rows - 1
+	}
+}
+
+func (s *Screen) setCursor(x, y int) {
+	oldX, oldY := s.cursor.x, s.cursor.y
+	s.cursor.x, s.cursor.y = x, y
+	s.clampCursor()
+	s.cursor.pendingWrap = false
+	s.pending.valid = false
+	if oldX != s.cursor.x || oldY != s.cursor.y {
+		s.markRow(oldY)
+		s.markRow(s.cursor.y)
+	}
+}
+
+// moveCursor moves by a delta and clamps to the screen.
+func (s *Screen) moveCursor(dx, dy int) {
+	s.setCursor(s.cursor.x+dx, s.cursor.y+dy)
+}
+
+func (s *Screen) cursorHome() {
+	if s.modes.Origin {
+		s.setCursor(s.left, s.top)
+		return
+	}
+	s.setCursor(0, 0)
+}
+
+func (s *Screen) saveCursor() {
+	s.saved = savedState{
+		cursor:  s.cursor,
+		pen:     s.pen,
+		charset: s.charset,
+		origin:  s.modes.Origin,
+	}
+}
+
+func (s *Screen) restoreCursor() {
+	oldY := s.cursor.y
+	s.cursor = s.saved.cursor
+	s.cursor.pendingWrap = false
+	s.pen = s.saved.pen
+	s.charset = s.saved.charset
+	s.modes.Origin = s.saved.origin
+	s.clampCursor()
+	s.pending.valid = false
+	s.markRow(oldY)
+	s.markRow(s.cursor.y)
+}
+
+// --- tabs -----------------------------------------------------------------
+
+func (s *Screen) tabForward(n int) {
+	if n < 1 {
+		n = 1
+	}
+	for i := 0; i < n; i++ {
+		x := s.cursor.x + 1
+		for x < s.cols && !s.tabs[x] {
+			x++
+		}
+		if x >= s.cols {
+			x = s.cols - 1
+		}
+		s.cursor.x = x
+	}
+	s.cursor.pendingWrap = false
+	s.pending.valid = false
+	s.markRow(s.cursor.y)
+}
+
+func (s *Screen) tabBackward(n int) {
+	if n < 1 {
+		n = 1
+	}
+	for i := 0; i < n; i++ {
+		x := s.cursor.x - 1
+		for x > 0 && !s.tabs[x] {
+			x--
+		}
+		if x < 0 {
+			x = 0
+		}
+		s.cursor.x = x
+	}
+	s.cursor.pendingWrap = false
+	s.pending.valid = false
+	s.markRow(s.cursor.y)
+}
+
+func (s *Screen) setTabStop() {
+	if s.cursor.x >= 0 && s.cursor.x < len(s.tabs) {
+		s.tabs[s.cursor.x] = true
+	}
+}
+
+func (s *Screen) clearTabStops(mode int) {
+	switch mode {
+	case 0:
+		if s.cursor.x >= 0 && s.cursor.x < len(s.tabs) {
+			s.tabs[s.cursor.x] = false
+		}
+	case 3:
+		clear(s.tabs)
+	}
+}
+
+// --- vertical movement ----------------------------------------------------
+
+func (s *Screen) markLineWrapped(y int) {
+	g := s.grid()
+	if y >= 0 && y < g.rows {
+		g.lines[y].Wrapped = true
+		s.markRow(y)
+	}
+}
+
+func (s *Screen) lineFeed() {
+	s.pending.valid = false
+	if s.cursor.y == s.bottom {
+		s.scrollUp(1)
+	} else if s.cursor.y < s.rows-1 {
+		s.cursor.y++
+		s.markRow(s.cursor.y)
+	}
+	if s.modes.NewLineMode {
+		s.cursor.x = s.left
+		s.cursor.pendingWrap = false
+	}
+}
+
+func (s *Screen) reverseIndex() {
+	s.pending.valid = false
+	if s.cursor.y == s.top {
+		s.scrollDown(1)
+	} else if s.cursor.y > 0 {
+		s.cursor.y--
+		s.markRow(s.cursor.y)
+	}
+}
+
+func (s *Screen) scrollUp(n int) {
+	g := s.grid()
+	top, bottom := s.top, s.bottom
+	if top < 0 {
+		top = 0
+	}
+	if bottom >= g.rows {
+		bottom = g.rows - 1
+	}
+	if top > bottom {
+		return
+	}
+	if n < 1 {
+		n = 1
+	}
+	if n > bottom-top+1 {
+		n = bottom - top + 1
+	}
+	fullScreen := top == 0 && bottom == g.rows-1
+	for i := 0; i < n; i++ {
+		if fullScreen && !s.usingAlt {
+			s.scrollback.push(g.lines[top])
+		}
+		copy(g.lines[top:bottom], g.lines[top+1:bottom+1])
+		g.lines[bottom] = newLine(g.cols, s.blankCell())
+	}
+	s.markRows(top, bottom)
+}
+
+func (s *Screen) scrollDown(n int) {
+	g := s.grid()
+	top, bottom := s.top, s.bottom
+	if top < 0 {
+		top = 0
+	}
+	if bottom >= g.rows {
+		bottom = g.rows - 1
+	}
+	if top > bottom {
+		return
+	}
+	if n < 1 {
+		n = 1
+	}
+	if n > bottom-top+1 {
+		n = bottom - top + 1
+	}
+	for i := 0; i < n; i++ {
+		copy(g.lines[top+1:bottom+1], g.lines[top:bottom])
+		g.lines[top] = newLine(g.cols, s.blankCell())
+	}
+	s.markRows(top, bottom)
+}
+
+func (s *Screen) insertLines(n int) {
+	y := s.cursor.y
+	if y < s.top || y > s.bottom {
+		return
+	}
+	if n < 1 {
+		n = 1
+	}
+	if n > s.bottom-y+1 {
+		n = s.bottom - y + 1
+	}
+	g := s.grid()
+	copy(g.lines[y+n:s.bottom+1], g.lines[y:s.bottom+1-n])
+	for i := 0; i < n; i++ {
+		g.lines[y+i] = newLine(g.cols, s.blankCell())
+	}
+	s.markRows(y, s.bottom)
+	s.cursor.x = s.left
+	s.cursor.pendingWrap = false
+	s.pending.valid = false
+}
+
+func (s *Screen) deleteLines(n int) {
+	y := s.cursor.y
+	if y < s.top || y > s.bottom {
+		return
+	}
+	if n < 1 {
+		n = 1
+	}
+	if n > s.bottom-y+1 {
+		n = s.bottom - y + 1
+	}
+	g := s.grid()
+	copy(g.lines[y:s.bottom+1-n], g.lines[y+n:s.bottom+1])
+	for i := s.bottom - n + 1; i <= s.bottom; i++ {
+		g.lines[i] = newLine(g.cols, s.blankCell())
+	}
+	s.markRows(y, s.bottom)
+	s.cursor.x = s.left
+	s.cursor.pendingWrap = false
+	s.pending.valid = false
+}
+
+// --- horizontal editing ---------------------------------------------------
+
+func (s *Screen) insertChars(n int) {
+	y := s.cursor.y
+	x := s.cursor.x
+	if y < 0 || y >= s.rows || x < 0 || x > s.right {
+		return
+	}
+	if n < 1 {
+		n = 1
+	}
+	if n > s.right-x+1 {
+		n = s.right - x + 1
+	}
+	g := s.grid()
+	line := &g.lines[y]
+	copy(line.Cells[x+n:s.right+1], line.Cells[x:s.right+1-n])
+	for i := x; i < x+n; i++ {
+		line.Cells[i] = s.blankCell()
+	}
+	fixWideLine(line.Cells, s.blankCell())
+	s.markRow(y)
+}
+
+func (s *Screen) deleteChars(n int) {
+	y := s.cursor.y
+	x := s.cursor.x
+	if y < 0 || y >= s.rows || x < 0 || x > s.right {
+		return
+	}
+	if n < 1 {
+		n = 1
+	}
+	if n > s.right-x+1 {
+		n = s.right - x + 1
+	}
+	g := s.grid()
+	line := &g.lines[y]
+	copy(line.Cells[x:s.right+1-n], line.Cells[x+n:s.right+1])
+	for i := s.right - n + 1; i <= s.right; i++ {
+		line.Cells[i] = s.blankCell()
+	}
+	fixWideLine(line.Cells, s.blankCell())
+	s.markRow(y)
+}
+
+func (s *Screen) eraseChars(n int) {
+	y := s.cursor.y
+	x := s.cursor.x
+	if y < 0 || y >= s.rows || x < 0 || x > s.right {
+		return
+	}
+	if n < 1 {
+		n = 1
+	}
+	if n > s.right-x+1 {
+		n = s.right - x + 1
+	}
+	g := s.grid()
+	line := &g.lines[y]
+	for i := x; i < x+n; i++ {
+		line.Cells[i] = s.blankCell()
+	}
+	fixWideLine(line.Cells, s.blankCell())
+	s.markRow(y)
+}
+
+func fixWideLine(cells []Cell, blank Cell) {
+	for i := 0; i < len(cells); i++ {
+		switch cells[i].Width {
+		case 2:
+			if i+1 < len(cells) && cells[i+1].Width == 0 {
+				i++
+				continue
+			}
+			cells[i] = blank
+		case 0:
+			if i == 0 || cells[i-1].Width != 2 {
+				cells[i] = blank
+			}
+		}
+	}
+}
+
+// --- erase ----------------------------------------------------------------
+
+func (s *Screen) eraseDisplay(mode int) {
+	g := s.grid()
+	blank := s.blankCell()
+	x, y := s.cursor.x, s.cursor.y
+	switch mode {
+	case 0:
+		s.eraseCellsInLine(y, x, g.cols-1)
+		for yy := y + 1; yy < g.rows; yy++ {
+			s.clearLine(&g.lines[yy], blank)
+		}
+		s.markRows(y, g.rows-1)
+	case 1:
+		for yy := 0; yy < y; yy++ {
+			s.clearLine(&g.lines[yy], blank)
+		}
+		s.eraseCellsInLine(y, 0, x)
+		s.markRows(0, y)
+	case 2:
+		for yy := 0; yy < g.rows; yy++ {
+			s.clearLine(&g.lines[yy], blank)
+		}
+		s.markAllDirty()
+	case 3:
+		if !s.usingAlt {
+			s.scrollback.clear()
+		}
+	}
+	s.pending.valid = false
+}
+
+func (s *Screen) eraseLine(mode int) {
+	g := s.grid()
+	y := s.cursor.y
+	switch mode {
+	case 0:
+		s.eraseCellsInLine(y, s.cursor.x, g.cols-1)
+	case 1:
+		s.eraseCellsInLine(y, 0, s.cursor.x)
+	case 2:
+		s.clearLine(&g.lines[y], s.blankCell())
+	}
+	s.markRow(y)
+	s.pending.valid = false
+}
+
+// clearLine blanks a line in place so repeated erases do not allocate.
+func (s *Screen) clearLine(line *Line, blank Cell) {
+	for i := range line.Cells {
+		line.Cells[i] = blank
+	}
+	line.Wrapped = false
+	line.Prompt = 0
+	line.ExitCode = 0
+}
+
+func (s *Screen) eraseCellsInLine(y, from, to int) {
+	g := s.grid()
+	if y < 0 || y >= g.rows {
+		return
+	}
+	if from < 0 {
+		from = 0
+	}
+	if to >= g.cols {
+		to = g.cols - 1
+	}
+	if from > to {
+		return
+	}
+	line := &g.lines[y]
+	blank := s.blankCell()
+	for x := from; x <= to; x++ {
+		line.Cells[x] = blank
+	}
+	fixWideLine(line.Cells, blank)
+}
+
+// --- printing -------------------------------------------------------------
+
+func (s *Screen) printASCII(b byte) {
+	r := rune(b)
+	if set := s.charsets[s.charset]; set == '0' && b >= 0x5f && b <= 0x7e {
+		r = decGraphics[b-0x5f]
+	}
+	s.placeText(r, "", 1)
+}
+
+func (s *Screen) printRune(r rune) {
+	if r == 0 {
+		return
+	}
+	if r <= 0x7f {
+		s.printASCII(byte(r))
+		return
+	}
+	if s.pending.valid && r > 0x7f && s.canExtendCluster(r) {
+		if s.tryExtendCluster(r) {
+			return
+		}
+	}
+	w := runeWidth(r)
+	if w == 0 {
+		return
+	}
+	s.placeText(r, "", w)
+}
+
+// canExtendCluster is a cheap pre-check that avoids building candidate
+// clusters for ordinary text (the common CJK case). tryExtendCluster still
+// makes the final decision with the grapheme rules.
+func (s *Screen) canExtendCluster(r rune) bool {
+	if canExtendRune(r) {
+		return true
+	}
+	last := s.pendingLastRune()
+	if last == 0x200d { // after ZWJ: emoji sequences continue
+		return true
+	}
+	// A mark can end a cluster that a following base still joins (Indic
+	// conjuncts); the grapheme check will reject false positives.
+	return unicode.IsMark(last)
+}
+
+func canExtendRune(r rune) bool {
+	switch {
+	case unicode.IsMark(r):
+		return true
+	case r == 0x200c || r == 0x200d: // ZWNJ, ZWJ
+		return true
+	case r >= 0xfe00 && r <= 0xfe0f: // variation selectors
+		return true
+	case r >= 0xe0100 && r <= 0xe01ef: // variation selectors supplement
+		return true
+	case r >= 0x1f3fb && r <= 0x1f3ff: // emoji modifiers
+		return true
+	case r >= 0x1f1e6 && r <= 0x1f1ff: // regional indicators
+		return true
+	case r >= 0xe0020 && r <= 0xe007f: // emoji tag sequences
+		return true
+	case r >= 0x1100 && r <= 0x11ff: // Hangul jamo
+		return true
+	case r >= 0xa960 && r <= 0xa97f:
+		return true
+	case r >= 0xd7b0 && r <= 0xd7ff:
+		return true
+	}
+	return false
+}
+
+func (s *Screen) pendingLastRune() rune {
+	if s.pending.cluster != "" {
+		r, _ := utf8.DecodeLastRuneInString(s.pending.cluster)
+		return r
+	}
+	return s.pending.r
+}
+
+func (s *Screen) tryExtendCluster(r rune) bool {
+	base := s.pending.cluster
+	if base == "" {
+		base = string(s.pending.r)
+	}
+	candidate := base + string(r)
+	if !isSingleCluster(candidate) {
+		return false
+	}
+	newW := clusterWidth(candidate)
+	if newW == 0 {
+		newW = s.pending.width
+	}
+
+	g := s.grid()
+	if s.pending.y < 0 || s.pending.y >= g.rows {
+		return false
+	}
+	line := &g.lines[s.pending.y]
+	x := s.pending.x
+	if x < 0 || x >= g.cols || line.Cells[x].Width == 0 {
+		return false
+	}
+	if newW == 2 && x+1 >= g.cols {
+		newW = 1
+	}
+
+	line.Cells[x].Rune = firstRune(candidate)
+	line.Cells[x].Cluster = s.clusters.intern(candidate)
+	oldW := s.pending.width
+	line.Cells[x].Width = newW
+
+	if newW > oldW {
+		for i := int(oldW); i < int(newW); i++ {
+			if x+i < g.cols {
+				line.Cells[x+i] = Cell{Width: 0, BG: line.Cells[x].BG, Link: line.Cells[x].Link}
+			}
+		}
+		s.cursor.x += int(newW - oldW)
+		if s.cursor.x > s.right {
+			s.cursor.x = s.right
+			s.cursor.pendingWrap = true
+		}
+	} else if newW < oldW {
+		for i := int(newW); i < int(oldW); i++ {
+			if x+i < g.cols {
+				line.Cells[x+i] = s.blankCell()
+			}
+		}
+		if s.cursor.x > x+int(newW) {
+			s.cursor.x = x + int(newW)
+		}
+	}
+
+	s.pending.cluster = candidate
+	s.pending.r = firstRune(candidate)
+	s.pending.width = newW
+	s.markRow(s.pending.y)
+	return true
+}
+
+func (s *Screen) placeText(r rune, cluster string, w uint8) {
+	if w == 0 {
+		return
+	}
+	if s.cursor.pendingWrap {
+		s.cursor.pendingWrap = false
+		if s.modes.AutoWrap {
+			s.markLineWrapped(s.cursor.y)
+			s.cursor.x = s.left
+			s.lineFeed()
+		} else {
+			s.cursor.x = s.right
+		}
+	}
+	if w == 2 && s.cursor.x >= s.right {
+		if s.modes.AutoWrap {
+			s.markLineWrapped(s.cursor.y)
+			s.cursor.x = s.left
+			s.lineFeed()
+		} else {
+			w = 1
+		}
+	}
+	if s.modes.Insert {
+		s.insertChars(int(w))
+	}
+
+	g := s.grid()
+	y := s.cursor.y
+	if y < 0 || y >= g.rows {
+		return
+	}
+	line := &g.lines[y]
+	x := s.cursor.x
+	if x < 0 {
+		x = 0
+	}
+	if x >= g.cols {
+		x = g.cols - 1
+	}
+
+	// Overwriting either half of a wide cell must clear the other half.
+	if x > 0 && line.Cells[x].Width == 0 {
+		line.Cells[x-1] = s.blankCell()
+	}
+	if line.Cells[x].Width == 2 && x+1 < g.cols {
+		line.Cells[x+1] = s.blankCell()
+	}
+
+	var clusterID uint32
+	if cluster != "" {
+		clusterID = s.clusters.intern(cluster)
+	}
+	cell := Cell{
+		Rune:      r,
+		Width:     w,
+		Attr:      s.pen.Attr,
+		Underline: s.pen.Underline,
+		FG:        s.pen.FG,
+		BG:        s.pen.BG,
+		UL:        s.pen.UL,
+		Cluster:   clusterID,
+		Link:      s.currentLink,
+	}
+	if w == 2 && x+1 < g.cols {
+		line.Cells[x] = cell
+		line.Cells[x+1] = Cell{Width: 0, BG: cell.BG, Link: cell.Link}
+	} else {
+		line.Cells[x] = cell
+	}
+
+	s.markRow(y)
+	s.cursor.x = x + int(w)
+	if s.cursor.x > s.right {
+		s.cursor.x = s.right
+		s.cursor.pendingWrap = true
+	}
+	s.pending = pendingCluster{valid: true, x: x, y: y, r: r, cluster: cluster, width: w}
+	s.lastPrinted = r
+	s.lastCluster = cluster
+}
+
+func (s *Screen) repeatLast(n int) {
+	if n < 1 {
+		n = 1
+	}
+	text := s.lastCluster
+	r := s.lastPrinted
+	if r == 0 {
+		return
+	}
+	w := clusterWidth(text)
+	if text == "" {
+		w = runeWidth(r)
+	}
+	for i := 0; i < n; i++ {
+		if w == 0 {
+			return
+		}
+		s.placeText(r, text, w)
+	}
+}
+
+// --- margins and alt screen ----------------------------------------------
+
+func (s *Screen) setMargins(top, bottom int) {
+	if top < 0 {
+		top = 0
+	}
+	if bottom >= s.rows {
+		bottom = s.rows - 1
+	}
+	if top >= bottom {
+		return
+	}
+	s.top, s.bottom = top, bottom
+	s.cursorHome()
+	s.markAllDirty()
+}
+
+func (s *Screen) resetMargins() {
+	s.top, s.bottom = 0, s.rows-1
+	s.left, s.right = 0, s.cols-1
+}
+
+func (s *Screen) setLeftRightMargins(left, right int) {
+	if left < 0 {
+		left = 0
+	}
+	if right >= s.cols {
+		right = s.cols - 1
+	}
+	if left >= right {
+		return
+	}
+	s.left, s.right = left, right
+	s.cursorHome()
+	s.markAllDirty()
+}
+
+func (s *Screen) setAltScreen(on bool) {
+	if s.usingAlt == on {
+		return
+	}
+	s.usingAlt = on
+	s.modes.AlternateScreen = on
+	s.pending.valid = false
+	s.markAllDirty()
+}
+
+func (s *Screen) clearAltScreen() {
+	s.alt = newGrid(s.cols, s.rows, s.blankCell())
+	s.markAllDirty()
+}
+
+// --- resize ---------------------------------------------------------------
+
+// Resize changes the visible grid. M1 does not reflow wrapped lines; that is a
+// post-v1 feature. Scrollback lines are padded or truncated to the new width.
+func (s *Screen) Resize(cols, rows int) {
+	if cols < 1 {
+		cols = 1
+	}
+	if rows < 1 {
+		rows = 1
+	}
+	if cols == s.cols && rows == s.rows {
+		return
+	}
+	s.cols, s.rows = cols, rows
+	s.resizeGrid(&s.primary, cols, rows)
+	s.resizeGrid(&s.alt, cols, rows)
+	for i := 0; i < s.scrollback.len(); i++ {
+		line := s.scrollback.at(i)
+		line.Cells = resizeCells(line.Cells, cols, s.blankCell())
+		fixWideLine(line.Cells, s.blankCell())
+	}
+	s.dirty = make([]bool, rows)
+	s.fullDirty = true
+	s.resetTabs()
+	s.top, s.bottom = 0, rows-1
+	s.left, s.right = 0, cols-1
+	s.clampCursor()
+	s.pending.valid = false
+}
+
+func (s *Screen) resizeGrid(g *grid, cols, rows int) {
+	for len(g.lines) < rows {
+		g.lines = append(g.lines, newLine(cols, s.blankCell()))
+	}
+	if len(g.lines) > rows {
+		g.lines = g.lines[:rows]
+	}
+	for i := range g.lines {
+		g.lines[i].Cells = resizeCells(g.lines[i].Cells, cols, s.blankCell())
+		fixWideLine(g.lines[i].Cells, s.blankCell())
+	}
+	g.cols, g.rows = cols, rows
+}
+
+func resizeCells(cells []Cell, cols int, blank Cell) []Cell {
+	if len(cells) < cols {
+		for len(cells) < cols {
+			cells = append(cells, blank)
+		}
+		return cells
+	}
+	if len(cells) > cols {
+		return cells[:cols]
+	}
+	return cells
+}
+
+// --- DEC graphics ---------------------------------------------------------
+
+var decGraphics = [32]rune{
+	' ', '◆', '▒', '␉', '␌', '␍', '␊', '°',
+	'±', '␤', '␋', '┘', '┐', '┌', '└', '┼',
+	'⎺', '⎻', '─', '⎼', '⎽', '├', '┤', '┴',
+	'┬', '│', '≤', '≥', 'π', '≠', '£', '·',
+}
+
+// --- helpers used by tests and the renderer -------------------------------
+
+// TextRange returns the text of row y from column from to to, exclusive.
+func (s *Screen) TextRange(y, from, to int) string {
+	cells := s.Row(y)
+	if cells == nil {
+		return ""
+	}
+	if from < 0 {
+		from = 0
+	}
+	if to > len(cells) {
+		to = len(cells)
+	}
+	if from >= to {
+		return ""
+	}
+	out := make([]byte, 0, to-from)
+	for _, c := range cells[from:to] {
+		if c.Width == 0 {
+			continue
+		}
+		out = append(out, s.CellText(c)...)
+	}
+	return string(out)
+}

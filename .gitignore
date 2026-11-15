@@ -1,0 +1,21 @@
+# Build output
+/bin/
+/dist/
+
+# Test and coverage artifacts
+*.test
+*.out
+coverage.*
+
+# Go workspace files (generated locally)
+go.work
+go.work.sum
+
+# Local tooling and editor state
+.DS_Store
+.idea/
+.vscode/
+*.local.toml
+
+# Claude Code local overrides; shared project settings stay tracked
+.claude/settings.local.json
