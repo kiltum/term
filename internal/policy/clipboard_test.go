@@ -54,14 +54,34 @@ func TestDecodeClipboardEncodedTooLarge(t *testing.T) {
 	}
 }
 
-func TestDecodeClipboardDecodedTooLarge(t *testing.T) {
-	// This encodes to MaxClipboardEncodedLen exactly but decodes one byte over
-	// the cap, exercising the post-decode check.
-	data := base64.StdEncoding.EncodeToString(make([]byte, MaxClipboardBytes+1))
-	if len(data) > MaxClipboardEncodedLen {
-		t.Fatalf("encoded length %d exceeds MaxClipboardEncodedLen %d", len(data), MaxClipboardEncodedLen)
+func TestDecodeClipboardCaps(t *testing.T) {
+	// The constants mirror vt's cap on the encoded payload: 4/3 expansion
+	// means a full encoded payload decodes to three quarters as many bytes.
+	if MaxClipboardEncodedLen != MaxClipboardEncodedBytes {
+		t.Fatalf("MaxClipboardEncodedLen = %d, want MaxClipboardEncodedBytes %d", MaxClipboardEncodedLen, MaxClipboardEncodedBytes)
 	}
-	if _, err := DecodeClipboard(data); !errors.Is(err, ErrClipboardTooLarge) {
+	if MaxClipboardBytes != MaxClipboardEncodedBytes/4*3 {
+		t.Fatalf("MaxClipboardBytes = %d, want %d", MaxClipboardBytes, MaxClipboardEncodedBytes/4*3)
+	}
+
+	// The largest accepted decoded payload encodes to exactly the encoded cap.
+	data := base64.StdEncoding.EncodeToString(make([]byte, MaxClipboardBytes))
+	if len(data) != MaxClipboardEncodedLen {
+		t.Fatalf("encoded length %d != MaxClipboardEncodedLen %d", len(data), MaxClipboardEncodedLen)
+	}
+	got, err := DecodeClipboard(data)
+	if err != nil {
+		t.Fatalf("decode at cap: %v", err)
+	}
+	if len(got) != MaxClipboardBytes {
+		t.Fatalf("decoded length = %d, want %d", len(got), MaxClipboardBytes)
+	}
+
+	// One byte over the encoded cap is rejected before decoding. With the
+	// encoded cap in place a well-formed payload can never exceed the decoded
+	// cap, so that post-decode branch is defense in depth only.
+	over := strings.Repeat("A", MaxClipboardEncodedLen+1)
+	if _, err := DecodeClipboard(over); !errors.Is(err, ErrClipboardTooLarge) {
 		t.Fatalf("err = %v, want ErrClipboardTooLarge", err)
 	}
 }

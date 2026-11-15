@@ -6,13 +6,17 @@ import (
 	"strings"
 )
 
-// parseKitty reads a kitty .conf or extensionless theme file:
+// parseKitty reads a kitty .conf or extensionless theme file. Both the
+// kitty-native whitespace form and the common "key = value" spelling are
+// accepted:
 //
-//	background = #262626
-//	foreground = "#bcbcbc"
-//	palette = 3=#87875f
-//	color0 = #1c1c1c
+//	background #262626
+//	foreground "#bcbcbc"
+//	cursor #bcbcbc
+//	color0 #1c1c1c
+//	palette 3=#87875f
 //
+// The "=" form works too (background = #262626, palette = 3=#87875f).
 // Unknown keys are ignored.
 func parseKitty(data []byte, name string) (Theme, error) {
 	b := newBuilder(name)
@@ -23,13 +27,11 @@ func parseKitty(data []byte, name string) (Theme, error) {
 		if line == "" || strings.HasPrefix(line, "#") {
 			continue
 		}
-		eq := strings.IndexByte(line, '=')
-		if eq < 0 {
+		key, value, ok := splitKittyDirective(line)
+		if !ok {
 			// Kitty directives without a value are not colors; ignore them.
 			continue
 		}
-		key := strings.TrimSpace(line[:eq])
-		value := strings.TrimSpace(line[eq+1:])
 		value = stripInlineComment(value)
 		value = unquote(strings.TrimSpace(value))
 		lowerKey := strings.ToLower(key)
@@ -76,6 +78,58 @@ func parseKitty(data []byte, name string) (Theme, error) {
 		return Theme{}, fmt.Errorf("no kitty theme color keys found")
 	}
 	return b.theme, nil
+}
+
+// splitKittyDirective splits one kitty option line into its key and value.
+// Real kitty configs use whitespace ("background #000000"), while theme files
+// in the wild also use "key = value"; both are accepted.
+//
+// The "=" inside a palette value is preserved: "palette 3=#87875f" splits into
+// "palette" and "3=#87875f", and "palette = 3=#87875f" drops the separator.
+func splitKittyDirective(line string) (key, value string, ok bool) {
+	space := -1
+	for i := 0; i < len(line); i++ {
+		if line[i] == ' ' || line[i] == '\t' {
+			space = i
+			break
+		}
+	}
+	eq := strings.IndexByte(line, '=')
+	switch {
+	case eq >= 0 && (space < 0 || eq < space):
+		key = strings.TrimSpace(line[:eq])
+		value = strings.TrimSpace(line[eq+1:])
+	case space >= 0:
+		key = strings.TrimSpace(line[:space])
+		value = strings.TrimSpace(line[space+1:])
+		// Tolerate "key = value": the separator may follow whitespace.
+		if strings.HasPrefix(value, "=") {
+			value = strings.TrimSpace(value[1:])
+		}
+	default:
+		return "", "", false
+	}
+	if key == "" || value == "" {
+		return "", "", false
+	}
+	return key, value, true
+}
+
+// kittyColorKey reports whether key names a kitty color option this package
+// understands. It is used to recognize whitespace-separated kitty themes when
+// sniffing an extensionless file.
+func kittyColorKey(key string) bool {
+	lower := strings.ToLower(key)
+	switch lower {
+	case "background", "foreground", "cursor", "cursor-color", "cursor_color",
+		"selection-background", "selection_background", "selection-bg", "palette":
+		return true
+	}
+	if strings.HasPrefix(lower, "color") {
+		_, err := strconv.Atoi(lower[len("color"):])
+		return err == nil
+	}
+	return false
 }
 
 // splitPaletteEntry parses the value of a kitty "palette" directive.

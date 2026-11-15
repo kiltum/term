@@ -97,6 +97,31 @@ func TestSGRBrightColors(t *testing.T) {
 	}
 }
 
+func TestSGRResetPreservesProtection(t *testing.T) {
+	// DECSCA protection survives both the parameterized and the empty SGR
+	// reset forms, so text printed after the reset is still protected from
+	// selective erase.
+	tm := newTerm(8, 2)
+	tm.write("\x1b[1\"q") // DECSCA: protect
+	tm.write("ab")
+	tm.write("\x1b[0m") // SGR 0 must not end the protected area
+	tm.write("cd")
+	tm.write("\x1b[?2J") // DECSED
+	if got := tm.line(0); got != "abcd" {
+		t.Fatalf("DECSCA protection lost across SGR 0: row = %q, want abcd", got)
+	}
+
+	tm = newTerm(8, 2)
+	tm.write("\x1bV") // SPA
+	tm.write("xy")
+	tm.write("\x1b[m") // empty SGR form
+	tm.write("z")
+	tm.write("\x1b[?2J")
+	if got := tm.line(0); got != "xyz" {
+		t.Fatalf("SPA protection lost across empty SGR: row = %q, want xyz", got)
+	}
+}
+
 func TestModesAndDECRQM(t *testing.T) {
 	tm := newTerm(10, 2)
 	tm.write("\x1b[?2004h\x1b[?2026h\x1b[?1000h\x1b[?1006h")
@@ -317,6 +342,115 @@ func TestOSCHyperlink(t *testing.T) {
 	}
 }
 
+func TestOSCHyperlinkSchemePolicy(t *testing.T) {
+	allowed := []string{
+		"http://example.com",
+		"https://example.com",
+		"mailto:user@example.com",
+		"HTTPS://example.com",
+	}
+	for _, uri := range allowed {
+		tm := newTerm(10, 1)
+		tm.write("\x1b]8;;" + uri + "\x07X")
+		c := tm.s.CellAt(0, 0)
+		if c.Link == 0 {
+			t.Errorf("allowed URI %q was dropped", uri)
+			continue
+		}
+		link, ok := tm.s.Hyperlink(c.Link)
+		if !ok || link.URI != uri {
+			t.Errorf("link for %q = %+v ok=%t", uri, link, ok)
+		}
+	}
+
+	disallowed := []string{
+		"file:///etc/passwd",
+		"javascript:alert(1)",
+		"ftp://example.com",
+		"example.com", // no scheme
+		"custom:thing",
+	}
+	for _, uri := range disallowed {
+		tm := newTerm(10, 1)
+		tm.write("\x1b]8;;" + uri + "\x07X")
+		if got := tm.s.CellAt(0, 0).Link; got != 0 {
+			t.Errorf("disallowed URI %q was stored as link %d", uri, got)
+		}
+	}
+
+	// A disallowed URI closes an already-open link; it must not leave the
+	// previous target in effect.
+	tm := newTerm(10, 1)
+	tm.write("\x1b]8;;https://ok.example\x07A")
+	tm.write("\x1b]8;;file:///tmp/x\x07B")
+	if tm.s.CellAt(0, 0).Link == 0 {
+		t.Fatal("allowed link was not set")
+	}
+	if got := tm.s.CellAt(1, 0).Link; got != 0 {
+		t.Fatalf("disallowed URI left link %d in effect", got)
+	}
+}
+
+func TestOSCHyperlinkURICap(t *testing.T) {
+	const scheme = "https://e.com/"
+	tm := newTerm(10, 1)
+	tooLong := scheme + strings.Repeat("a", maxLinkURIBytes-len(scheme)+1)
+	tm.write("\x1b]8;;" + tooLong + "\x07X")
+	if got := tm.s.CellAt(0, 0).Link; got != 0 {
+		t.Fatalf("over-cap URI (%d bytes) was stored as link %d", len(tooLong), got)
+	}
+
+	tm = newTerm(10, 1)
+	atCap := scheme + strings.Repeat("a", maxLinkURIBytes-len(scheme))
+	if len(atCap) != maxLinkURIBytes {
+		t.Fatalf("test URI length = %d", len(atCap))
+	}
+	tm.write("\x1b]8;;" + atCap + "\x07X")
+	if got := tm.s.CellAt(0, 0).Link; got == 0 {
+		t.Fatal("URI at the cap was rejected")
+	}
+}
+
+func TestOSCHyperlinkSanitizesComponents(t *testing.T) {
+	tm := newTerm(10, 1)
+	// C0, DEL and a bidirectional override inside the URI are stripped before
+	// storing; the params component is cleaned the same way.
+	tm.write("\x1b]8;id=\x01x;https://exa\x00mple.com/\u202e\x7f\x07X")
+	c := tm.s.CellAt(0, 0)
+	if c.Link == 0 {
+		t.Fatal("link was not stored")
+	}
+	link, ok := tm.s.Hyperlink(c.Link)
+	if !ok {
+		t.Fatal("link id did not resolve")
+	}
+	if want := "https://example.com/"; link.URI != want {
+		t.Errorf("URI = %q, want %q", link.URI, want)
+	}
+	if want := "id=x"; link.Params != want {
+		t.Errorf("params = %q, want %q", link.Params, want)
+	}
+}
+
+func TestOSCSanitizeStripsBidiControls(t *testing.T) {
+	tm := newTerm(10, 2)
+	payload := "a\x00b\x01c\x7fd\u061ce\u200ef\u200fg\u202ah\u202bi\u202cj\u202dk\u202el\u2066m\xc2\x80n"
+	tm.write("\x1b]2;" + payload + "\x07")
+	if got, want := tm.s.Title(), "abcdefghijklmn"; got != want {
+		t.Fatalf("sanitized title = %q, want %q", got, want)
+	}
+	tm.s.DrainEvents()
+
+	tm.write("\x1b]9;x\u202ey\x7fz\x07")
+	events := tm.s.DrainEvents()
+	if len(events) != 1 || events[0].Kind != EventNotification {
+		t.Fatalf("events = %+v", events)
+	}
+	if got, want := events[0].Body, "xyz"; got != want {
+		t.Fatalf("sanitized notification = %q, want %q", got, want)
+	}
+}
+
 func TestOSCShellIntegration(t *testing.T) {
 	tm := newTerm(10, 3)
 	tm.write("\x1b]133;A\x07")
@@ -470,5 +604,17 @@ func TestOSC104EmptyResetsAll(t *testing.T) {
 	tm.write("\x1b]4;3;?\x07")
 	if got, want := string(tm.replies), "\x1b]4;3;rgb:cdcd/cdcd/0000\x1b\\"; got != want {
 		t.Fatalf("OSC 104 reset = %q, want %q", got, want)
+	}
+}
+
+func TestOSC7SanitizedAndBounded(t *testing.T) {
+	tm := newTerm(10, 2)
+	tm.write("\x1b]7;file://host/\x01tmp/\u202e\x07")
+	events := tm.s.DrainEvents()
+	if len(events) != 1 || events[0].Kind != EventCWD {
+		t.Fatalf("events = %+v", events)
+	}
+	if got, want := tm.s.CWD(), "file://host/tmp/"; got != want || events[0].Text != want {
+		t.Fatalf("cwd = %q event=%q, want %q", got, events[0].Text, want)
 	}
 }

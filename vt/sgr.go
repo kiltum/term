@@ -10,13 +10,13 @@ package vt
 // or damage bookkeeping belongs here.
 func (s *Screen) sgr(params [][]int) {
 	if len(params) == 0 {
-		s.pen.Reset()
+		s.sgrReset()
 		return
 	}
 	for i := 0; i < len(params); i++ {
 		switch code := param(params, i, 0); {
 		case code == 0:
-			s.pen.Reset()
+			s.sgrReset()
 
 		case code == 1:
 			s.pen.Attr |= AttrBold
@@ -98,6 +98,15 @@ func (s *Screen) sgr(params [][]int) {
 			// Unknown codes are ignored.
 		}
 	}
+}
+
+// sgrReset returns the pen to its default graphic rendition. The protection
+// bits are not SGR state: SPA/EPA and DECSCA set them, and SGR 0 (or an empty
+// SGR) must leave them in effect so following text stays protected.
+func (s *Screen) sgrReset() {
+	keep := s.pen.Attr & (AttrProtected | AttrDecProtected)
+	s.pen.Reset()
+	s.pen.Attr = keep
 }
 
 // sgrExtendedColor parses an extended color at params[i]: one of 38 (foreground),

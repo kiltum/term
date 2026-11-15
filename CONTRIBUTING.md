@@ -2,12 +2,14 @@
 
 ## Setup
 
-Go 1.27+ and `make`. `make tools` installs golangci-lint and gofumpt.
+Go 1.27.3+ and `make`. `make tools` installs the pinned golangci-lint,
+gofumpt and goimports versions.
 
 ## Before you open a PR
 
 - `make fmt lint test` passes.
-- Protocol changes include a `docs/PROTOCOL.md` row and a golden test.
+- Protocol changes include a `docs/PROTOCOL.md` row, a registered test in
+  `vt/protocol_coverage_test.go`, and a golden test where screen state matters.
 - Parser changes include a fuzz seed if they touch tokenization.
 - Hot-path changes include benchmark numbers.
 - New decisions are recorded in `docs/adr/`.
@@ -19,8 +21,8 @@ Conventional Commits: `feat(vt): add OSC 52 clipboard`,
 
 ## Scope
 
-v1 is a single-pane terminal with full protocol support. Tabs, splits, search
-and copy mode are post-v1; discuss before starting them.
+v1 is a single-pane terminal with full protocol support. Tabs, splits and
+vi-style copy mode are post-v1; discuss before starting them.
 
 ## Code style
 

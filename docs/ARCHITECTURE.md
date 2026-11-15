@@ -9,7 +9,9 @@
 3. **Reversible choices.** Renderer, config format and platform glue sit behind
    interfaces so they can be replaced without touching the core.
 4. **Protocol is the product.** The sequence matrix in `docs/PROTOCOL.md` is the
-   contract; tests are named after its rows.
+   contract. `TestProtocolCoverage` parses it and requires every v1 ID to be
+   registered against an existing test, so the matrix and the test suite cannot
+   drift apart.
 
 ## Layers
 
@@ -42,8 +44,9 @@ Data flow:
 - **Output:** PTY → `session` reader → `vt.Screen.Write` → (a) updated grid and
   damage, (b) response bytes → PTY.
 - **Input:** window event → `internal/input` (mode-aware encoding) → PTY.
-- **Frames:** UI tick → `Screen.SnapshotDamage` → row copy under lock →
-  shaping + atlas + draw outside the lock.
+- **Frames:** UI tick → damage/rows under `s.mu` → shaping + draw. The current
+  software renderer draws while the session lock is held; copying frame rows
+  into a snapshot for lock-free drawing is planned for the tabs/splits work.
 
 ## Package responsibilities
 
@@ -204,8 +207,9 @@ func (s *Session) readLoop() {
 ```
 
 - Exactly one goroutine calls `screen.Write`.
-- The UI may read snapshots under `s.mu`; it never holds the lock while
-  shaping or drawing.
+- The UI reads the screen and draws the current frame under `s.mu`. This keeps
+  v1 simple; lock-free snapshot rendering is planned before the multi-pane
+  refactor.
 - PTY writes (input and replies) are serialized by one writer mutex so escape
   responses cannot interleave with keystrokes.
 - Resize is ordered: update `vt` dimensions, then the PTY window size (which
@@ -382,6 +386,10 @@ affecting surrounding text.
   wheel and drag are reported. With mouse reporting off, the wheel scrolls the
   scrollback viewport; Shift+drag selects instead of reporting while it is on,
   and Shift+wheel always scrolls the viewport.
+- OSC 8 links are scheme-allowlisted and sanitized in the core, underlined by
+  the renderer, and opened only after a Command/Ctrl-click confirmation that
+  shows the full URI; the macOS backend re-checks the scheme before calling
+  `/usr/bin/open`.
 - Focus events (DECSET 1004) are sent on key focus changes.
 - Bracketed paste wraps clipboard data; Cmd+V reads the clipboard through Gio's
   asynchronous transfer API. A paste containing newlines or control characters

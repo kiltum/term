@@ -216,6 +216,13 @@ func (f *fakeSystem) Beep() error {
 	return f.err
 }
 
+func (f *fakeSystem) OpenURL(url string) error {
+	f.mu.Lock()
+	f.messages = append(f.messages, "open "+url)
+	f.mu.Unlock()
+	return f.err
+}
+
 func testApp() *appState {
 	return &appState{
 		opts: Options{

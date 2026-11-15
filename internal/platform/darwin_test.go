@@ -300,3 +300,26 @@ func TestDefaultDarwin(t *testing.T) {
 		t.Fatalf("Default = %T, want *darwinSystem", sys)
 	}
 }
+
+func TestOpenURLUsesArgvAndSchemePolicy(t *testing.T) {
+	r := &recordingRunner{}
+	sys := &darwinSystem{run: r.run}
+	if err := sys.OpenURL("https://example.com/a?b=c"); err != nil {
+		t.Fatal(err)
+	}
+	if r.name != openPath || len(r.args) != 1 || r.args[0] != "https://example.com/a?b=c" {
+		t.Fatalf("open invoked %q %q", r.name, r.args)
+	}
+	if !r.hasLimit {
+		t.Fatal("open has no timeout")
+	}
+	r.calls = 0
+	for _, bad := range []string{"file:///etc/passwd", "javascript:alert(1)", "ftp://example.com", "not a url"} {
+		if err := sys.OpenURL(bad); err == nil {
+			t.Fatalf("opened %q", bad)
+		}
+	}
+	if r.calls != 0 {
+		t.Fatalf("open ran for a rejected URL")
+	}
+}

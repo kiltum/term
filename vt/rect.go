@@ -60,10 +60,10 @@ func (s *Screen) eraseRect(params [][]int, selective bool) {
 			}
 			cells[x] = blank
 		}
-		fixWideLine(cells, blank)
+		repairWideLine(cells, blank)
 		s.markRow(y)
 	}
-	s.pending.valid = false
+	s.invalidatePending()
 }
 
 // fillRect implements DECFRA: fill a rectangle with a character.
@@ -88,7 +88,7 @@ func (s *Screen) fillRect(params [][]int) {
 		fixWideLine(cells, s.eraseCell())
 		s.markRow(y)
 	}
-	s.pending.valid = false
+	s.invalidatePending()
 }
 
 // eraseSelective blanks cells in from..to that are not DECSCA-protected.
@@ -114,7 +114,7 @@ func (s *Screen) eraseSelective(y, from, to int) {
 		}
 		cells[x] = blank
 	}
-	fixWideLine(cells, blank)
+	repairWideLine(cells, blank)
 	s.markRow(y)
 }
 
@@ -139,10 +139,10 @@ func (s *Screen) eraseDisplaySelective(mode int) {
 		}
 	case 3:
 		if !s.usingAlt {
-			s.scrollback.clear()
+			s.clearScrollback()
 		}
 	}
-	s.pending.valid = false
+	s.invalidatePending()
 }
 
 // eraseLineSelective implements DECSEL.
@@ -156,7 +156,7 @@ func (s *Screen) eraseLineSelective(mode int) {
 	case 2:
 		s.eraseSelective(y, 0, s.cols-1)
 	}
-	s.pending.valid = false
+	s.invalidatePending()
 }
 
 // copyRect implements DECCRA. Parameters are source top/left/bottom/right,
@@ -211,7 +211,7 @@ func (s *Screen) copyRect(params [][]int) {
 		fixWideLine(cells, blank)
 		s.markRow(dy)
 	}
-	s.pending.valid = false
+	s.invalidatePending()
 }
 
 // columnRegion returns the row range and horizontal bounds affected by
@@ -257,7 +257,7 @@ func (s *Screen) insertColumns(n int) {
 		fixWideLine(cells, blank)
 		s.markRow(y)
 	}
-	s.pending.valid = false
+	s.invalidatePending()
 }
 
 // deleteColumns implements DECDC.
@@ -284,7 +284,7 @@ func (s *Screen) deleteColumns(n int) {
 		fixWideLine(cells, blank)
 		s.markRow(y)
 	}
-	s.pending.valid = false
+	s.invalidatePending()
 }
 
 // horizontalRegion returns the columns affected by DECBI/DECFI and whether the
@@ -299,6 +299,7 @@ func (s *Screen) horizontalRegion() (left, right int) {
 // scrollColumnsRight shifts the content between the margins one column to the
 // right, inserting a blank column at the left margin.
 func (s *Screen) scrollColumnsRight() {
+	s.invalidatePending()
 	left, right := s.horizontalRegion()
 	blank := s.eraseCell()
 	g := s.grid()
@@ -314,6 +315,7 @@ func (s *Screen) scrollColumnsRight() {
 // scrollColumnsLeft shifts the content between the margins one column to the
 // left, inserting a blank column at the right margin.
 func (s *Screen) scrollColumnsLeft() {
+	s.invalidatePending()
 	left, right := s.horizontalRegion()
 	blank := s.eraseCell()
 	g := s.grid()
@@ -328,7 +330,7 @@ func (s *Screen) scrollColumnsLeft() {
 
 // backIndex implements DECBI (ESC 6).
 func (s *Screen) backIndex() {
-	s.pending.valid = false
+	s.invalidatePending()
 	left, _ := s.horizontalRegion()
 	switch {
 	case s.cursor.x > left:
@@ -348,7 +350,7 @@ func (s *Screen) backIndex() {
 
 // forwardIndex implements DECFI (ESC 9).
 func (s *Screen) forwardIndex() {
-	s.pending.valid = false
+	s.invalidatePending()
 	_, right := s.horizontalRegion()
 	switch {
 	case s.cursor.x < right:

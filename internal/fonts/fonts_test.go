@@ -213,3 +213,15 @@ func TestResolveFamilyRejectsIndex(t *testing.T) {
 		t.Fatal("expected an error for a family lookup with an index")
 	}
 }
+
+func TestResolveFamilyIgnoredWhenFileSet(t *testing.T) {
+	path := writeFont(t, t.TempDir(), "gomono.ttf")
+	// A family name does not disable the file+index path; the file wins.
+	face, err := Resolve("Some Other Family", path, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := familyOf(t, face); got != "Go Mono" {
+		t.Fatalf("family = %q, want Go Mono", got)
+	}
+}

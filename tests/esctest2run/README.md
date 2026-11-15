@@ -1,11 +1,17 @@
 # esctest2 runner
 
-`tests/esctest2run` executes iTerm2's esctest2 suite against the headless VT
-core. It starts `esctest.py` on a real PTY; the core parses the suite's escape
-sequences and writes query replies back, so the same protocol path as the GUI is
-exercised without a window.
+`tests/esctest2run` executes esctest2 against the headless VT core. It starts
+`esctest.py` on a real PTY; the core parses the suite's escape sequences and
+writes query replies back, so the same protocol path as the GUI is exercised
+without a window.
 
-The third-party checkout lives at `tests/esctest2` (not tracked by this module).
+esctest2 is Thomas Dickey's suite (<https://github.com/ThomasDickey/esctest2>),
+pinned as a git submodule at `tests/esctest2` in `.gitmodules`. It is not part
+of the Go module. Acquire it with:
+
+```sh
+git submodule update --init tests/esctest2
+```
 
 ```sh
 # from the repository root

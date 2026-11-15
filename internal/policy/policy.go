@@ -46,9 +46,16 @@ const (
 	PolicyDeny  = "deny"
 )
 
-// MaxClipboardBytes bounds the decoded size of an OSC 52 clipboard write.
-// It matches the vt core's oscMaxClipboard cap on the encoded payload.
-const MaxClipboardBytes = 100 << 10 // 100 KiB
+// MaxClipboardEncodedBytes matches the vt core's oscMaxClipboard cap on the
+// encoded OSC 52 payload (100 KiB). The core drops larger payloads before it
+// emits an event, so policy never sees one; the constant is kept here to make
+// the relationship explicit and to let direct callers enforce the same bound.
+const MaxClipboardEncodedBytes = 100 << 10 // 100 KiB of base64 text
+
+// MaxClipboardBytes bounds the decoded size of an OSC 52 clipboard write. It
+// is the largest text that a payload within MaxClipboardEncodedBytes can carry
+// once base64 expands it by 4/3.
+const MaxClipboardBytes = MaxClipboardEncodedBytes / 4 * 3
 
 // Decide maps the configured OSC 52 write policy and the decoded payload size
 // to an Action.
@@ -56,8 +63,10 @@ const MaxClipboardBytes = 100 << 10 // 100 KiB
 // payloadBytes is the number of decoded bytes that would be placed on the
 // clipboard; use the length of the text returned by DecodeClipboard when
 // starting from the raw event. Oversized (or negative) payloads are always
-// denied, regardless of policy. An unknown policy string is denied so a
-// malformed config never silently widens access.
+// denied, regardless of policy. Because the core already enforces the encoded
+// cap, the oversize branch is defense in depth for callers that build events
+// directly. An unknown policy string is denied so a malformed config never
+// silently widens access.
 func Decide(clipboardPolicy string, payloadBytes int) Action {
 	if payloadBytes < 0 || payloadBytes > MaxClipboardBytes {
 		return ActionDeny

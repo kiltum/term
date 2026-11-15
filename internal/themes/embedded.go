@@ -1,6 +1,7 @@
 package themes
 
 import (
+	"errors"
 	"fmt"
 	"io/fs"
 	"sort"
@@ -8,6 +9,24 @@ import (
 
 	themefiles "github.com/kiltum/term/themes"
 )
+
+// ErrUnknownTheme reports that a theme name is not in the built-in catalogue.
+// LoadBuiltin wraps it so callers can fall back to a theme file, while a
+// corrupt embedded theme surfaces a different error that should not be masked.
+var ErrUnknownTheme = errors.New("themes: unknown theme")
+
+// isCatalogueFile reports whether an embedded file is a theme. Documentation,
+// build files and the upstream license live in the same directory.
+func isCatalogueFile(name string) bool {
+	if strings.HasPrefix(name, ".") {
+		return false
+	}
+	switch strings.ToLower(name) {
+	case "license", "license.md", "license.txt", "copying", "notice":
+		return false
+	}
+	return !strings.HasSuffix(name, ".go") && !strings.HasSuffix(name, ".md")
+}
 
 // embeddedEntry identifies one theme file in the embedded collection.
 type embeddedEntry struct {
@@ -34,8 +53,8 @@ func init() {
 			continue
 		}
 		name := entry.Name()
-		// embed.go and PROVENANCE.md live beside the themes.
-		if strings.HasSuffix(name, ".go") || strings.HasSuffix(name, ".md") {
+		// embed.go, PROVENANCE.md and LICENSE live beside the themes.
+		if !isCatalogueFile(name) {
 			continue
 		}
 		canonical := name
@@ -74,13 +93,17 @@ func init() {
 // Names are case-insensitive and surrounding whitespace is ignored. The
 // returned Theme.Name is the canonical spelling from the catalogue.
 func LoadBuiltin(name string) (Theme, error) {
-	key := strings.ToLower(strings.TrimSpace(name))
+	clean, err := CleanName(name)
+	if err != nil {
+		return Theme{}, err
+	}
+	key := strings.ToLower(clean)
 	if theme, ok := builtins[key]; ok {
 		return theme, nil
 	}
 	entry, ok := embeddedIndex[key]
 	if !ok {
-		return Theme{}, fmt.Errorf("themes: unknown theme %q", name)
+		return Theme{}, fmt.Errorf("%w %q", ErrUnknownTheme, name)
 	}
 	data, err := themefiles.Files.ReadFile(entry.path)
 	if err != nil {

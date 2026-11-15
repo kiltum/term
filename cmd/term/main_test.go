@@ -1,6 +1,8 @@
 package main
 
 import (
+	"errors"
+	"os/exec"
 	"reflect"
 	"testing"
 
@@ -11,24 +13,61 @@ import (
 func TestShellCommand(t *testing.T) {
 	t.Setenv("SHELL", "/bin/zsh")
 
-	prog, args := shellCommand("echo hi", config.Shell{})
+	prog, args := shellCommand("echo hi", nil, config.Shell{})
 	if prog != "/bin/sh" || !reflect.DeepEqual(args, []string{"-c", "echo hi"}) {
 		t.Fatalf("-e = %q %v", prog, args)
 	}
 
-	prog, args = shellCommand("", config.Shell{})
+	// Remaining argv after -e runs directly with its arguments.
+	prog, args = shellCommand("vim", []string{"file.txt", "-R"}, config.Shell{})
+	if prog != "vim" || !reflect.DeepEqual(args, []string{"file.txt", "-R"}) {
+		t.Fatalf("-e argv = %q %v", prog, args)
+	}
+
+	prog, args = shellCommand("", nil, config.Shell{})
 	if prog != "/bin/zsh" || !reflect.DeepEqual(args, []string{"-l"}) {
 		t.Fatalf("default shell = %q %v", prog, args)
 	}
 
-	prog, args = shellCommand("", config.Shell{Program: "/bin/fish", Args: []string{"-C", "echo"}})
+	prog, args = shellCommand("", nil, config.Shell{Program: "/bin/fish", Args: []string{"-C", "echo"}})
 	if prog != "/bin/fish" || !reflect.DeepEqual(args, []string{"-C", "echo"}) {
 		t.Fatalf("configured shell = %q %v", prog, args)
 	}
 
-	prog, args = shellCommand("", config.Shell{Args: []string{"-i"}})
+	prog, args = shellCommand("", nil, config.Shell{Args: []string{"-i"}})
 	if prog != "/bin/zsh" || !reflect.DeepEqual(args, []string{"-i"}) {
 		t.Fatalf("default shell with args = %q %v", prog, args)
+	}
+}
+
+// TestShellCommandArgsDoNotAlias ensures the caller's flag.Args() slice is
+// copied, since the returned argv is owned by the session configuration.
+func TestShellCommandArgsDoNotAlias(t *testing.T) {
+	rest := []string{"file.txt"}
+	_, args := shellCommand("vim", rest, config.Shell{})
+	args[0] = "mutated"
+	if rest[0] != "file.txt" {
+		t.Fatalf("returned argv aliases the caller's slice: %v", rest)
+	}
+}
+
+func TestWindowFailure(t *testing.T) {
+	if windowFailure(nil, true) || windowFailure(nil, false) {
+		t.Fatal("a clean exit must not fail the process")
+	}
+	exitErr := exec.Command("/bin/sh", "-c", "exit 1").Run()
+	var wantExit *exec.ExitError
+	if !errors.As(exitErr, &wantExit) {
+		t.Fatalf("setup: expected an *exec.ExitError, got %v", exitErr)
+	}
+	if !windowFailure(exitErr, true) {
+		t.Fatal("-e exit status was ignored")
+	}
+	if windowFailure(exitErr, false) {
+		t.Fatal("an interactive shell's exit status failed the process")
+	}
+	if !windowFailure(errors.New("startup"), false) {
+		t.Fatal("a startup error was ignored")
 	}
 }
 

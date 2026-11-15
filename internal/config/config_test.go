@@ -178,6 +178,46 @@ func TestDefaultPathNonEmpty(t *testing.T) {
 	}
 }
 
+func TestFontIndexNeedsFile(t *testing.T) {
+	// An index without a file is meaningless.
+	if _, err := Parse([]byte("font-index = 2\n")); err == nil {
+		t.Fatal("font-index without font-file was accepted")
+	}
+	// A family alone does not satisfy the file requirement either.
+	if _, err := Parse([]byte("font-family = \"Menlo\"\nfont-index = 2\n")); err == nil {
+		t.Fatal("font-index with only font-family was accepted")
+	}
+	// family+file+index is valid: the file overrides the family.
+	cfg, err := Parse([]byte("font-family = \"Menlo\"\nfont-file = \"/tmp/custom.ttf\"\nfont-index = 2\n"))
+	if err != nil {
+		t.Fatalf("family+file+index rejected: %v", err)
+	}
+	if cfg.FontFamily != "Menlo" || cfg.FontFile != "/tmp/custom.ttf" || cfg.FontIndex != 2 {
+		t.Fatalf("font config = %+v", cfg)
+	}
+}
+
+func TestInvalidThemeNames(t *testing.T) {
+	for _, data := range []string{
+		"[theme]\nname = \"../secret\"\n",
+		"[theme]\nname = \"sub/dir\"\n",
+		"[theme]\nname = `sub\\dir`\n",
+		"[theme]\nname = \"..\"\n",
+	} {
+		if _, err := Parse([]byte(data)); err == nil {
+			t.Errorf("accepted invalid theme name %q", data)
+		}
+	}
+	// Surrounding whitespace is harmless and the canonical name wins.
+	cfg, err := Parse([]byte("[theme]\nname = \"  apprentice  \"\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Theme.Name != "apprentice" {
+		t.Fatalf("theme.name = %q", cfg.Theme.Name)
+	}
+}
+
 func TestThemeSelectionColor(t *testing.T) {
 	cfg := Default()
 	if got := cfg.Theme.SelectionColor(); got != vt.RGBColor(0x3b, 0x82, 0xf6) {

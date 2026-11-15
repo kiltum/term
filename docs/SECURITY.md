@@ -11,7 +11,7 @@ untrusted input.
 |---|---|---|
 | OSC 52 clipboard write | Exfiltration, clipboard poisoning | Ask, with payload size cap; configurable `ask`/`allow`/`deny` |
 | OSC 52 clipboard read (`?`) | Silent exfiltration | **Deny**, not configurable in v1 |
-| OSC 8 hyperlinks | Phishing via misleading display text | Allow only `http`, `https`, `mailto`; `file:` asks; others dropped; never auto-open |
+| OSC 8 hyperlinks | Phishing via misleading display text | Parsed and stored; never opened in v1. Scheme allowlist, visible underline and activation are planned (see below) |
 | OSC 9 / 777 notifications | Spam, spoofed system notices | Rate-limited, sanitized, labeled with the session name |
 | OSC 1337 / kitty graphics | Memory exhaustion, decompression bombs, local file reads | Dimension and byte caps; inline transfers only; file/shared-memory transfers refused; rejected images discarded |
 | OSC 50 font change | UI spoofing / font bugs | v2; requires explicit opt-in |
@@ -19,7 +19,7 @@ untrusted input.
 | DCS DECUDK | Keystroke injection | **Disabled** |
 | PM (`ESC ^`) | Smuggling | Consumed and discarded |
 | Paste | Accidental command execution | Bracketed paste; multiline/control-char paste warns |
-| URL opening | Command execution via unusual schemes | Scheme allowlist + confirmation dialog |
+| URL opening | Command execution via unusual schemes | Not implemented in v1; links are never opened |
 | Config | Code execution | TOML data only; no scripting in v1 |
 
 ## Sequence handling
@@ -41,15 +41,18 @@ untrusted input.
 
 ## Hyperlinks
 
-- Parse and store OSC 8 URIs only if the scheme is allowlisted.
-- Render hyperlink contents with a visible underline; never let display text
-  masquerade as a different destination without user inspection.
-- On activation, show the full URI (scheme and host at minimum) in a
-  confirmation or status UI.
-- `file:` URIs require confirmation and are opened with the default handler,
-  never executed.
-- Strip control characters and bidirectional overrides from displayed URIs;
-  show them escaped if present.
+OSC 8 parameters and URIs are parsed, capped, sanitized and stored on affected
+cells. Only `http`, `https` and `mailto` are accepted; `file:` and every other
+scheme are dropped, so display text cannot smuggle a local-file or script URL
+into the link table. URI and parameter bytes are capped (2 KiB each) and total
+table bytes are bounded; control and bidirectional formatting characters are
+stripped at ingest.
+
+Link cells are underlined by the renderer. A platform-shortcut click
+(Command-click on macOS, Ctrl-click elsewhere) resolves the link under the
+pointer and shows the full URI in a confirmation dialog before calling the
+system handler. Nothing is auto-opened, and the platform backend re-checks the
+scheme. The link reference survives reflow and copy.
 
 ## Images and graphics protocols
 
@@ -93,8 +96,9 @@ untrusted input.
   notification is identifiable. Text is passed as a separate argv value, never
   interpolated into the AppleScript source.
 - OSC 52 confirmation prompts use the same argv passthrough: the untrusted
-  clipboard excerpt is never part of the script source. Decoded payloads over
-  100 KiB are denied without prompting.
+  clipboard excerpt is never part of the script source. Encoded OSC 52 payloads
+  over 100 KiB are dropped before decoding (about 75 KiB of decoded data)
+  without prompting.
 
 ## Shell integration
 

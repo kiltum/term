@@ -2,13 +2,46 @@
 package session
 
 import (
+	"errors"
+	"log/slog"
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/kiltum/term/internal/pty"
 	"github.com/kiltum/term/vt"
+)
+
+// The PTY writer is a single goroutine consuming a bounded queue. Input and
+// terminal responses are enqueued without ever blocking the caller (the Gio
+// frame goroutine and the session reader). When the queue is full, writes are
+// dropped and the caller gets ErrWriteQueueFull; the reader never stalls on a
+// reply, so draining output cannot deadlock against a child that is not
+// reading its input.
+const (
+	writeQueueSize    = 256
+	maxWriteQueueSize = 4 << 20
+	// exitDrainTimeout bounds how long Done waits for the reader after the
+	// child exits, so a descendant that still holds the PTY slave open cannot
+	// keep the session (and its window) alive.
+	exitDrainTimeout = 250 * time.Millisecond
+)
+
+// Default cell metrics used until the UI reports the real font size. They keep
+// early pixel reports (XTWINOPS 14/16, image sizing) from answering zero.
+const (
+	defaultCellW = 8
+	defaultCellH = 16
+)
+
+var (
+	// ErrWriteQueueFull is returned when the bounded PTY write queue is full.
+	// The write was dropped. This is a backpressure signal, not a fatal error.
+	ErrWriteQueueFull = errors.New("session: write queue full")
+	// ErrClosed is returned for writes after Close.
+	ErrClosed = errors.New("session: closed")
 )
 
 // Config describes a terminal session.
@@ -38,16 +71,21 @@ type Session struct {
 	mu sync.Mutex
 	// pixelW and pixelH are the last reported TIOCGWINSZ pixel dimensions.
 	pixelW, pixelH int
-	// writeMu serializes writes to the PTY (user input and query replies).
-	writeMu sync.Mutex
 
-	damage chan struct{}
-	done   chan struct{}
+	// writeCh is the serialized PTY write queue. writePending bounds its bytes.
+	// Only writeLoop touches the PTY, so input and replies never interleave.
+	writeCh      chan []byte
+	writerStop   chan struct{}
+	writerDone   chan struct{}
+	writePending atomic.Int64
+
+	damage     chan struct{}
+	done       chan struct{}
+	readerDone chan struct{}
+	closing    chan struct{}
 
 	closeOnce sync.Once
 	doneOnce  sync.Once
-	waitOnce  sync.Once
-	waitErr   error
 
 	errMu sync.Mutex
 	err   error
@@ -76,37 +114,92 @@ func Start(cfg Config) (*Session, error) {
 	}
 
 	s := &Session{
-		proc:   proc,
-		screen: vt.New(cfg.Cols, cfg.Rows),
-		damage: make(chan struct{}, 1),
-		done:   make(chan struct{}),
+		proc:       proc,
+		screen:     vt.New(cfg.Cols, cfg.Rows),
+		writeCh:    make(chan []byte, writeQueueSize),
+		writerStop: make(chan struct{}),
+		writerDone: make(chan struct{}),
+		damage:     make(chan struct{}, 1),
+		done:       make(chan struct{}),
+		readerDone: make(chan struct{}),
+		closing:    make(chan struct{}),
 	}
 	if cfg.Scrollback > 0 {
 		s.screen.SetScrollback(cfg.Scrollback)
 	}
+	// Seed plausible cell metrics before any output is read. The UI replaces
+	// them on its first frame, but an application that queries CSI 14/16 t or
+	// sizes images before then must not see zeros.
+	s.screen.SetCellSize(defaultCellW, defaultCellH)
+	s.pixelW, s.pixelH = cfg.Cols*defaultCellW, cfg.Rows*defaultCellH
+	if err := s.proc.ResizePixels(cfg.Cols, cfg.Rows, s.pixelW, s.pixelH); err != nil {
+		slog.Debug("session: initial pixel size", "err", err)
+	}
 	if cfg.Init != nil {
 		if err := cfg.Init(s.screen); err != nil {
 			_ = s.proc.PTY.Close()
-			if s.proc.Cmd.Process != nil {
-				_ = s.proc.Cmd.Process.Kill()
-			}
+			_ = s.proc.KillGroup()
 			_ = s.proc.Cmd.Wait()
 			return nil, err
 		}
 	}
+	go s.writeLoop()
+	go s.waitLoop()
 	go s.readLoop()
 	return s, nil
 }
 
-// Write sends input to the child.
+// Write enqueues input for the child. It never blocks on the PTY: when the
+// bounded queue is full the input is dropped and ErrWriteQueueFull returned.
 func (s *Session) Write(p []byte) error {
 	if len(p) == 0 {
 		return nil
 	}
-	s.writeMu.Lock()
-	defer s.writeMu.Unlock()
-	_, err := s.proc.PTY.Write(p)
-	return err
+	buf := append([]byte(nil), p...)
+	return s.enqueue(buf)
+}
+
+// enqueue adds an already-owned byte slice to the writer queue without
+// blocking. Replies from the read loop use it too, which keeps the reader from
+// deadlocking when the child stops consuming input.
+func (s *Session) enqueue(p []byte) error {
+	select {
+	case <-s.writerStop:
+		return ErrClosed
+	default:
+	}
+	n := int64(len(p))
+	if s.writePending.Add(n) > maxWriteQueueSize {
+		s.writePending.Add(-n)
+		return ErrWriteQueueFull
+	}
+	select {
+	case s.writeCh <- p:
+		return nil
+	default:
+		s.writePending.Add(-n)
+		return ErrWriteQueueFull
+	}
+}
+
+// writeLoop is the only goroutine that writes to the PTY, serializing user
+// input and terminal query responses. It exits when Close signals it.
+func (s *Session) writeLoop() {
+	defer close(s.writerDone)
+	for {
+		select {
+		case <-s.writerStop:
+			return
+		case p := <-s.writeCh:
+			_, err := s.proc.PTY.Write(p)
+			s.writePending.Add(-int64(len(p)))
+			if err != nil {
+				// A PTY write error means the child side is gone. Keep draining
+				// the queue so producers do not accumulate backpressure.
+				slog.Debug("session: pty write", "err", err)
+			}
+		}
+	}
 }
 
 // WithScreen calls fn with the screen under the session lock. fn must not
@@ -192,21 +285,30 @@ func (s *Session) Err() error {
 	return s.err
 }
 
-// Close terminates the child and waits for the reader to finish.
+// Close terminates the child and its process group and waits for the reader
+// and writer to finish.
 func (s *Session) Close() {
 	s.closeOnce.Do(func() {
+		close(s.closing)
+		close(s.writerStop)
+		// Closing the PTY unblocks a writer parked in Write and the reader
+		// parked in Read; killing the group also takes down descendants that
+		// inherited the slave.
 		_ = s.proc.PTY.Close()
-		if s.proc.Cmd.Process != nil {
-			_ = s.proc.Cmd.Process.Kill()
-		}
+		_ = s.proc.KillGroup()
 	})
 	select {
 	case <-s.done:
 	case <-time.After(2 * time.Second):
 	}
+	select {
+	case <-s.writerDone:
+	case <-time.After(time.Second):
+	}
 }
 
 func (s *Session) readLoop() {
+	defer close(s.readerDone)
 	buf := make([]byte, 32<<10)
 	for {
 		n, err := s.proc.PTY.Read(buf)
@@ -215,32 +317,46 @@ func (s *Session) readLoop() {
 			reply := append([]byte(nil), s.screen.Write(buf[:n])...)
 			s.mu.Unlock()
 			if len(reply) > 0 {
-				// Reply bytes are terminal responses to queries; send them back.
-				_ = s.Write(reply)
+				// Never block the reader on a reply: a child that is not
+				// reading its input would otherwise deadlock the session.
+				if qerr := s.enqueue(reply); qerr != nil {
+					slog.Debug("session: reply dropped", "err", qerr)
+				}
 			}
 			s.notify()
 		}
 		if err != nil {
-			s.wait()
-			s.finish(s.waitErr)
 			return
 		}
 	}
 }
 
-func (s *Session) wait() {
-	s.waitOnce.Do(func() {
-		s.waitErr = s.proc.Cmd.Wait()
-	})
-}
-
-func (s *Session) finish(err error) {
+// waitLoop reaps the child independently of the reader. Done is therefore
+// closed on child exit even when the reader is stuck (for example, a descendant
+// still holding the PTY slave on platforms that do not revoke it).
+func (s *Session) waitLoop() {
+	err := s.proc.Cmd.Wait()
 	s.errMu.Lock()
 	s.err = err
 	s.errMu.Unlock()
 
+	// Give the reader a brief chance to drain the final output. Close skips the
+	// grace period because it has already torn the PTY down.
+	waitForDrain(s.readerDone, s.closing, exitDrainTimeout)
+
 	s.doneOnce.Do(func() { close(s.done) })
 	s.notify()
+}
+
+// waitForDrain waits for the reader to finish after the child exits, but never
+// longer than timeout. closing returns immediately because Close has already
+// closed the PTY and killed the process group.
+func waitForDrain(readerDone, closing <-chan struct{}, timeout time.Duration) {
+	select {
+	case <-readerDone:
+	case <-closing:
+	case <-time.After(timeout):
+	}
 }
 
 func (s *Session) notify() {

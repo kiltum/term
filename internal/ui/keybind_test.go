@@ -39,6 +39,30 @@ func TestBindingSpec(t *testing.T) {
 	}
 }
 
+// TestBindingSpecPlatformShortcut pins the platform shortcut modifier. On
+// macOS ModShortcut is Command and must map to Super; on Linux it is Ctrl and
+// must stay Ctrl alone (the old code also added Super, making Ctrl chords
+// unreachable).
+func TestBindingSpecPlatformShortcut(t *testing.T) {
+	k, mods, ok := bindingSpec(key.Event{Name: "K", Modifiers: key.ModShortcut})
+	if !ok || k != "k" {
+		t.Fatalf("bindingSpec = (%q, %v, %v)", k, mods, ok)
+	}
+	if key.ModShortcut == key.ModCtrl {
+		if mods != keybind.ModCtrl {
+			t.Fatalf("ModShortcut on this platform is Ctrl but mapped to %v, want ModCtrl", mods)
+		}
+	} else if mods != keybind.ModSuper {
+		t.Fatalf("ModShortcut mapped to %v, want ModSuper", mods)
+	}
+
+	// A bare Ctrl chord is Ctrl on every platform.
+	_, mods, ok = bindingSpec(key.Event{Name: "K", Modifiers: key.ModCtrl})
+	if !ok || mods != keybind.ModCtrl {
+		t.Fatalf("bare Ctrl mapped to %v (ok=%v), want ModCtrl", mods, ok)
+	}
+}
+
 func TestLookupBindingDefaultsAndOverrides(t *testing.T) {
 	bindings, err := keybind.ParseTable(keybind.Defaults())
 	if err != nil {

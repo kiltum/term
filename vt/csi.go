@@ -838,7 +838,12 @@ func (s *Screen) setMode(private bool, mode int, on bool) {
 		}
 		if !s.extraModes[95] { // DECNCSM: keep screen contents
 			s.eraseDisplay(2)
-			s.scrollback.clear()
+			// DECCOLM without DECNCSM clears the document. Keep
+			// ScrollbackTotal monotonic for selections and image anchors, but
+			// drop every image because the cells it covered are gone.
+			s.clearImages()
+			s.emitImageDeleteAll()
+			s.scrollback.clearRetained()
 		}
 		s.resetMargins()
 		s.cursorHome()

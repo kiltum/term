@@ -1,9 +1,12 @@
 # Protocol support matrix
 
-This file is the contract for protocol support. Every row has an **ID**; the
-test for that behavior is named `TestProtocol_<ID>` (for example
-`TestProtocol_OSC52Clipboard`). A row moves to `v1` only when that test exists
-and passes.
+This file is the contract for protocol support. Every row has an **ID**, and
+`TestProtocolCoverage` in `vt/protocol_coverage_test.go` parses this file and
+enforces the contract: every `v1` ID must be registered in
+`protocolTestRegistry` against at least one existing Go test. Tests may be
+grouped, so several IDs can map to the same test and a test does not need to be
+named `TestProtocol_<ID>`. A row moves to `v1` only when the registry entry and
+the named test exist and pass.
 
 Status legend:
 
@@ -142,6 +145,12 @@ Status legend:
 All of the following are **v1** unless noted. Colon sub-parameters are accepted
 where xterm defines them (`38:2::r:g:b`, `38:5:n`, `4:3`).
 
+SGR is a single CSI command, so the contract row and coverage registry entry
+are the `CSI-SGR` row above; it is mapped to the grouped `TestSGR*` suite and
+`TestDECRQSS`. This parameter table intentionally has no per-parameter ID/status
+columns: adding them would duplicate the same registry entry without adding a
+machine-checked test. Rows marked v2 are not implemented yet.
+
 | Seq | Meaning | Notes |
 |---|---|---|
 | `0` | Reset | Clears attributes and colors |
@@ -183,9 +192,9 @@ where xterm defines them (`38:2::r:g:b`, `38:5:n`, `4:3`).
 | DECAWM | 7 | Auto-wrap | | v1 |
 | DECARM | 8 | Autorepeat | Accepted, no effect | v1 |
 | DECSTBM-69 | 69 | DECLRMM | Enables DECSLRM | v1 |
-| DECCOLM | 3 | 132-column mode | Involves resize; policy decision | v2 |
+| DECCOLM | 3 | 132-column mode | Gated by mode 40 (Allow80To132); resizes between 80 and 132 columns | v1 |
 | DECCKM-X10 | 9 | X10 mouse | Press-only reporting | v1 |
-| DECNKM | 66 | Application keypad | Affects key encoding | v2 |
+| DECNKM | 66 | Application keypad | Mode state is tracked and reported; keypad key encoding is v2 | v2 |
 | DECTCEM | 25 | Cursor visible | | v1 |
 | DECCKM-BLINK | 12 | Cursor blink | | v1 |
 | ALT47 | 47 | Alternate screen | No cursor save | v1 |
@@ -223,12 +232,13 @@ where xterm defines them (`38:2::r:g:b`, `38:5:n`, `4:3`).
 | OSC1 | `OSC 1;t ST` | Icon title | Sanitized | v1 |
 | OSC2 | `OSC 2;t ST` | Window title | Sanitized | v1 |
 | OSC4 | `OSC 4;i;spec ST` | Palette set/query | `?` queries; indices 256+ are special colors; accepts `#`, `rgb:`, `rgbi:` and the CIE/TekHVC color spaces | v1 |
+| OSC5 | `OSC 5;i;spec ST` | Special color set/query | xterm special-color table; `?` queries | v1 |
 | OSC7 | `OSC 7;uri ST` | Current working directory | Display/integration only | v1 |
-| OSC8 | `OSC 8;params;uri ST` | Hyperlinks | Scheme allowlist | v1 |
+| OSC8 | `OSC 8;params;uri ST` | Hyperlinks | `http`/`https`/`mailto` only; sanitized + capped; underlined; Command/Ctrl-click confirms the full URI | v1 |
 | OSC9 | `OSC 9;text ST` | Notification | Rate-limited, sanitized | v1 |
 | OSC10 | `OSC 10;spec ST` | Foreground color set/query | Repeated specs set fg, bg, cursor; X11 color spaces | v1 |
 | OSC11 | `OSC 11;spec ST` | Background color set/query | Repeated specs advance to the cursor color | v1 |
-| OSC 12 | `OSC 12;spec ST` | Cursor color set/query | | v1 |
+| OSC12 | `OSC 12;spec ST` | Cursor color set/query | | v1 |
 | OSC22 | `OSC 22;shape ST` | Pointer shape | | v2 |
 | OSC50 | `OSC 50;font ST` | Font change | Security-sensitive | v2 |
 | OSC52 | `OSC 52;c;data ST` | Clipboard | Ask on write; deny reads | v1 |
@@ -240,7 +250,7 @@ where xterm defines them (`38:2::r:g:b`, `38:5:n`, `4:3`).
 | OSC133 | `OSC 133;X ST` | Shell integration | A/B/C/D prompt marks | v1 |
 | OSC1337-IMG | `OSC 1337;File=...` / `MultipartFile` | iTerm2 inline images | Inline PNG/JPEG/GIF; cell/px/% sizing; 32 MiB image cap | v1 |
 | OSC1337 | other `OSC 1337;...` | iTerm2 proprietary | Ignored | out |
-| OSC777 | `OSC 777;notify;...` | Desktop notifications | | v2 |
+| OSC777 | `OSC 777;notify;...` | Desktop notifications | `notify` subcommand; rate-limited, sanitized | v1 |
 
 ## DCS, APC and PM
 
@@ -331,7 +341,12 @@ without a key event still pass through as text.
 
 ## Testing contract
 
-1. The test name is `TestProtocol_` plus the ID with non-alphanumerics removed.
-2. A row is `v1` only when its test exists; a missing test is a release blocker.
-3. New behavior discovered in the wild gets a new row before or with the code.
-4. Golden fixtures live in `vt/testdata/golden/conformance/`.
+1. `TestProtocolCoverage` parses this file and requires every `v1` ID to be in
+   the registry in `vt/protocol_coverage_test.go`, mapped to existing tests. It
+   also rejects registry entries for `v2`, `out` or unknown IDs.
+2. A row is `v1` only when its registry entry and every named test exist; a
+   missing or unregistered row is a release blocker. Grouped tests are fine.
+3. New behavior discovered in the wild gets a new row and a registry entry
+   before or with the code.
+4. Golden fixtures live in `vt/testdata/golden/conformance/`; see
+   `vt/testdata/golden/conformance/PROVENANCE.md`.

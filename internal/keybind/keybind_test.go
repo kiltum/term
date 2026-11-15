@@ -54,8 +54,6 @@ func TestParseKey(t *testing.T) {
 		{"backspace", "backspace", 0},
 		{"delete", "delete", 0},
 		{"del", "delete", 0},
-		{"insert", "insert", 0},
-		{"ins", "insert", 0},
 		{"home", "home", 0},
 		{"end", "end", 0},
 		{"pageup", "page-up", 0},
@@ -84,8 +82,7 @@ func TestParseKey(t *testing.T) {
 		{"f1", "f1", 0},
 		{"F5", "f5", 0},
 		{"f12", "f12", 0},
-		{"f24", "f24", 0},
-		{"cmd+f24", "f24", ModSuper},
+		{"cmd+f12", "f12", ModSuper},
 	}
 	for _, tt := range tests {
 		key, mods, err := ParseKey(tt.spec)
@@ -123,7 +120,11 @@ func TestParseKeyErrors(t *testing.T) {
 		{"hyper+x", "unknown key"},
 		{"foo", "unknown key"},
 		{"page up", "unknown key"},
+		{"insert", "unknown key"},
+		{"ins", "unknown key"},
 		{"f0", "unknown key"},
+		{"f13", "unknown key"},
+		{"f24", "unknown key"},
 		{"f25", "unknown key"},
 		{"f01", "unknown key"},
 
@@ -148,7 +149,7 @@ func TestParseKeyErrors(t *testing.T) {
 
 // TestParseKeyFKeyBounds pins the exact accepted range for function keys.
 func TestParseKeyFKeyBounds(t *testing.T) {
-	for i := 1; i <= 24; i++ {
+	for i := 1; i <= 12; i++ {
 		spec := "f" + itoa(i)
 		key, _, err := ParseKey(spec)
 		if err != nil {
@@ -158,7 +159,7 @@ func TestParseKeyFKeyBounds(t *testing.T) {
 			t.Errorf("ParseKey(%q) = %q, want %q", spec, key, spec)
 		}
 	}
-	for _, spec := range []string{"f0", "f25", "f99", "f1x", "f-1"} {
+	for _, spec := range []string{"f0", "f13", "f24", "f25", "f99", "f1x", "f-1"} {
 		if _, _, err := ParseKey(spec); err == nil {
 			t.Errorf("ParseKey(%q) succeeded, want error", spec)
 		}

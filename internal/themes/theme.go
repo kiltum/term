@@ -8,6 +8,7 @@
 package themes
 
 import (
+	"bytes"
 	"fmt"
 	"io"
 	"os"
@@ -71,9 +72,27 @@ var builtins = map[string]Theme{
 // are case-insensitive and surrounding whitespace is ignored. The embedded
 // collection is selected by its Ghostty theme names, for example "Rose Pine
 // Moon"; "default" and "apprentice" remain hand-written.
+//
+// Builtin discards the error; use LoadBuiltin when the reason matters (for
+// example to distinguish an unknown name from a corrupt embedded theme).
 func Builtin(name string) (Theme, bool) {
 	theme, err := LoadBuiltin(name)
 	return theme, err == nil
+}
+
+// CleanName trims a theme name and rejects names that could escape a theme
+// directory. The catalogue lookup itself is map-based, but callers also use
+// names to find files, so "." and ".." components and path separators are not
+// valid theme names.
+func CleanName(name string) (string, error) {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return "", fmt.Errorf("empty theme name")
+	}
+	if strings.ContainsAny(name, "/\\") || name == "." || name == ".." || strings.Contains(name, "..") {
+		return "", fmt.Errorf("invalid theme name %q: must not contain path separators or %q", name, "..")
+	}
+	return name, nil
 }
 
 // Names returns the sorted names of every selectable theme: the hand-written
@@ -95,13 +114,32 @@ func Names() []string {
 }
 
 // LoadFile reads a theme file, detects its format by extension and content,
-// and returns the imported theme.
+// and returns the imported theme. The path must name a regular file; theme
+// files are data and may not be directories, devices or FIFOs.
 func LoadFile(path string) (Theme, error) {
+	// Stat before opening: opening a FIFO would block, and a directory or
+	// device is never a theme file.
+	info, err := os.Stat(path)
+	if err != nil {
+		return Theme{}, fmt.Errorf("themes: open %s: %w", path, err)
+	}
+	if !info.Mode().IsRegular() {
+		return Theme{}, fmt.Errorf("themes: %s: not a regular file", path)
+	}
+
 	f, err := os.Open(path)
 	if err != nil {
 		return Theme{}, fmt.Errorf("themes: open %s: %w", path, err)
 	}
 	defer func() { _ = f.Close() }()
+
+	// Re-check the opened file in case the path was replaced between Stat and
+	// Open.
+	if opened, err := f.Stat(); err != nil {
+		return Theme{}, fmt.Errorf("themes: stat %s: %w", path, err)
+	} else if !opened.Mode().IsRegular() {
+		return Theme{}, fmt.Errorf("themes: %s: not a regular file", path)
+	}
 
 	data, err := io.ReadAll(io.LimitReader(f, maxFileSize+1))
 	if err != nil {
@@ -124,6 +162,9 @@ func LoadFile(path string) (Theme, error) {
 // parseContent dispatches on the file extension and falls back to content
 // sniffing for unknown extensions.
 func parseContent(path string, data []byte) (Theme, error) {
+	if bytes.HasPrefix(data, []byte("bplist00")) {
+		return Theme{}, fmt.Errorf("unsupported theme format: binary property list (export the theme as XML)")
+	}
 	name := themeName(path)
 	switch strings.ToLower(filepath.Ext(path)) {
 	case ".conf":
@@ -142,15 +183,15 @@ func parseContent(path string, data []byte) (Theme, error) {
 
 // themeName derives a theme name from a file path.
 func themeName(path string) string {
-	base := filepath.Base(path)
+	base := strings.TrimSpace(filepath.Base(path))
 	lower := strings.ToLower(base)
 	for _, ext := range []string{".itermcolors", ".terminal", ".toml", ".yaml", ".yml", ".conf"} {
 		if strings.HasSuffix(lower, ext) {
-			return base[:len(base)-len(ext)]
+			return strings.TrimSpace(base[:len(base)-len(ext)])
 		}
 	}
 	if ext := filepath.Ext(base); ext != "" && ext != base {
-		return base[:len(base)-len(ext)]
+		return strings.TrimSpace(base[:len(base)-len(ext)])
 	}
 	return base
 }
@@ -166,6 +207,7 @@ func newBuilder(name string) *builder {
 }
 
 func (b *builder) setName(name string) {
+	name = strings.TrimSpace(name)
 	if name != "" {
 		b.theme.Name = name
 	}

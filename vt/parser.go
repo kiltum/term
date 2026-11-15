@@ -27,6 +27,21 @@ const (
 	stAPC
 )
 
+// CSI resource limits. Terminal output is untrusted, so a sequence may not
+// make the parser allocate without bound. Values beyond these limits are
+// consumed and discarded; the sequence still dispatches with the parameters
+// that fit.
+const (
+	// maxCSIParams is the maximum number of semicolon-separated groups kept.
+	maxCSIParams = 32
+	// maxCSISubparams is the maximum number of colon-separated values kept per
+	// group.
+	maxCSISubparams = 16
+	// maxCSIParamValue caps digit accumulation so absurd parameters cannot
+	// overflow and are not needlessly huge.
+	maxCSIParamValue = 1 << 20
+)
+
 type parser struct {
 	state parserState
 
@@ -40,6 +55,9 @@ type parser struct {
 	prefix    byte
 	started   bool
 	trailing  bool
+	// csiOverflow records that a parameter group or sub-parameter was dropped
+	// because a cap was reached. It is cleared by resetCSI.
+	csiOverflow bool
 
 	inter []byte
 
@@ -69,6 +87,7 @@ func (p *parser) resetCSI() {
 	p.prefix = 0
 	p.started = false
 	p.trailing = false
+	p.csiOverflow = false
 	p.inter = p.inter[:0]
 }
 
@@ -82,24 +101,47 @@ func (p *parser) beginGroup() {
 	p.groupPool = append(p.groupPool, p.curGroup)
 }
 
-func (p *parser) endValue() {
-	p.curGroup = append(p.curGroup, p.curVal)
+// appendValue stores the current value in the current group. Once the
+// sub-parameter cap is reached the value is dropped and the overflow flag is
+// set; parsing continues to the final byte.
+func (p *parser) appendValue() {
+	if len(p.curGroup) < maxCSISubparams {
+		p.curGroup = append(p.curGroup, p.curVal)
+	} else {
+		p.csiOverflow = true
+	}
 	p.curVal = -1
+}
+
+func (p *parser) endValue() {
+	p.appendValue()
 	p.trailing = true
 }
 
 func (p *parser) endGroup() {
-	p.params = append(p.params, p.curGroup)
-	p.groupN++
-	p.beginGroup()
+	if len(p.params) < maxCSIParams {
+		p.params = append(p.params, p.curGroup)
+		p.groupN++
+		p.beginGroup()
+		return
+	}
+	// The group cap is reached. Reuse the current (unstored) group as scratch
+	// so further input is consumed without allocating or corrupting stored
+	// parameters.
+	p.csiOverflow = true
+	p.curGroup = p.curGroup[:0]
 }
 
 func (p *parser) finishParams() {
 	if p.curVal >= 0 || p.trailing {
-		p.curGroup = append(p.curGroup, p.curVal)
+		p.appendValue()
 	}
 	if len(p.curGroup) > 0 {
-		p.params = append(p.params, p.curGroup)
+		if len(p.params) < maxCSIParams {
+			p.params = append(p.params, p.curGroup)
+		} else {
+			p.csiOverflow = true
+		}
 	}
 	p.curVal = -1
 	p.trailing = false
@@ -331,8 +373,11 @@ func (s *Screen) feedCSI(b byte) {
 			if p.curVal < 0 {
 				p.curVal = 0
 			}
-			if p.curVal < 1<<20 {
+			if p.curVal < maxCSIParamValue {
 				p.curVal = p.curVal*10 + int(b-'0')
+				if p.curVal > maxCSIParamValue {
+					p.curVal = maxCSIParamValue
+				}
 			}
 			p.started = true
 			p.trailing = false

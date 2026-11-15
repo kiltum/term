@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode"
 
@@ -112,8 +113,12 @@ type appState struct {
 
 	scrollOffset   int
 	lastScrollback int
-	viewportDirty  bool
-	wheelAccum     float32
+	// lastScrollTotal and lastFirstDoc track document identity so the viewport
+	// can stay anchored without a full repaint when output arrives.
+	lastScrollTotal int
+	lastFirstDoc    int
+	viewportDirty   bool
+	wheelAccum      float32
 
 	lastMouseButton input.MouseButton
 	rows            int
@@ -128,8 +133,12 @@ type appState struct {
 	// Confirmation dialogs run off the event loop; at most one is open.
 	confirmCh   chan confirmResult
 	confirmBusy bool
-	// unsupportedLogged suppresses repeated "effect unavailable" warnings.
-	unsupportedLogged bool
+	// unsupportedLogged suppresses repeated "effect unavailable" warnings. It
+	// is written by effect goroutines, so it is atomic.
+	unsupportedLogged atomic.Bool
+	// closed is closed when the window's event loop exits, so background
+	// dialogs and effects stop touching appState afterwards.
+	closed chan struct{}
 
 	pendingClipboard    string
 	hasPendingClipboard bool
@@ -137,6 +146,8 @@ type appState struct {
 	hasClipboardWrite   bool
 	pendingPaste        string
 	hasPendingPaste     bool
+	pendingOpenURL      string
+	hasPendingOpenURL   bool
 
 	// Selection in absolute document coordinates.
 	sel          selection.Selection
@@ -189,6 +200,7 @@ type confirmKind uint8
 const (
 	confirmClipboard confirmKind = iota
 	confirmPaste
+	confirmOpenURL
 )
 
 type confirmResult struct {
@@ -228,6 +240,10 @@ func closeAllWindows() {
 		go w.Perform(system.ActionClose)
 	}
 }
+
+// CloseAllWindows asks every live terminal window to close. Each window's Run
+// defer closes its session, so cleanup completes before the process exits.
+func CloseAllWindows() { closeAllWindows() }
 
 // Run opens the terminal window and blocks until it is closed.
 func Run(sess *session.Session, opts Options) error {
@@ -278,7 +294,9 @@ func Run(sess *session.Session, opts Options) error {
 		confirmCh:      make(chan confirmResult, 1),
 		promptText:     platform.PromptText,
 		searchPromptCh: make(chan searchPrompt, 1),
+		closed:         make(chan struct{}),
 	}
+	defer close(a.closed)
 	filters := inputFilters(a.tag)
 
 	stop := make(chan struct{})
@@ -297,6 +315,10 @@ func Run(sess *session.Session, opts Options) error {
 		pixelH    int
 		lastTitle = opts.Title
 		closing   bool
+		// sessionErr is the child's exit status captured before Close, so a
+		// user-initiated close is not reported as a kill failure.
+		sessionErr    error
+		sessionExited bool
 	)
 	defer func() {
 		if rnd != nil {
@@ -307,7 +329,13 @@ func Run(sess *session.Session, opts Options) error {
 	for {
 		switch e := w.Event().(type) {
 		case app.DestroyEvent:
-			return e.Err
+			if e.Err != nil {
+				return e.Err
+			}
+			if sessionExited {
+				return sessionErr
+			}
+			return nil
 
 		case app.FrameEvent:
 			slog.Debug("frame", "size", e.Size)
@@ -397,13 +425,16 @@ func Run(sess *session.Session, opts Options) error {
 			// Keep the PTY's TIOCGWINSZ pixel fields in sync with the grid and
 			// cell metrics. kitty's icat uses them to size images; leaving
 			// them zero makes it report that the terminal cannot report pixels.
+			// Only update the cached values after a successful ioctl so a
+			// transient failure is retried on the next frame.
 			coreCols, coreRows := sess.Size()
 			nextPixelW, nextPixelH := coreCols*a.cellW, coreRows*a.cellH
 			if nextPixelW != pixelW || nextPixelH != pixelH {
 				if err := sess.ResizePixels(coreCols, coreRows, nextPixelW, nextPixelH); err != nil {
 					slog.Debug("resize pixels", "err", err)
+				} else {
+					pixelW, pixelH = nextPixelW, nextPixelH
 				}
-				pixelW, pixelH = nextPixelW, nextPixelH
 			}
 
 			a.processEvents(gtx, filters)
@@ -427,26 +458,32 @@ func Run(sess *session.Session, opts Options) error {
 				// device-pixel cell metrics.
 				sc.SetCellSize(rnd.CellSize())
 				sb := sc.ScrollbackLen()
+				total := sc.ScrollbackTotal()
 				if a.scrollOffset > 0 {
-					// Keep the viewport anchored when new lines arrive.
-					a.scrollOffset += sb - a.lastScrollback
-					if a.scrollOffset < 0 {
-						a.scrollOffset = 0
+					// Keep the viewport anchored to the same text as output
+					// arrives. Growth of the retained buffer and eviction from
+					// a full ring both move the text, so account for both.
+					var evicted int
+					a.scrollOffset, evicted = anchorOffset(a.scrollOffset, a.lastScrollback, a.lastScrollTotal, sb, total)
+					if first := sb - a.scrollOffset; evicted != 0 || first != a.lastFirstDoc {
+						// Eviction shifts document row identity and a manual
+						// scroll moves the window, so repaint fully. Ordinary
+						// growth with a compensating offset leaves the visible
+						// rows untouched and can use screen damage.
+						a.viewportDirty = true
 					}
-					if a.scrollOffset > sb {
-						a.scrollOffset = sb
-					}
-					a.viewportDirty = true
 				}
-				a.lastScrollback = sb
-				if a.scrollOffset > sb {
-					a.scrollOffset = sb
-				}
+				a.lastScrollback, a.lastScrollTotal = sb, total
+				a.lastFirstDoc = sb - a.scrollOffset
 
 				d := sc.TakeDamage()
 				if a.viewportDirty {
 					d.Full = true
 					a.viewportDirty = false
+				} else if a.scrollOffset > 0 {
+					// Screen damage rows are live-grid rows; map them to the
+					// viewport rows they occupy while scrolled back.
+					d.Rows = viewportDamageRows(d.Rows, a.scrollOffset)
 				}
 				if t := sc.Title(); t != "" {
 					title = t
@@ -508,7 +545,10 @@ func Run(sess *session.Session, opts Options) error {
 				select {
 				case <-sess.Done():
 					closing = true
-					slog.Debug("scheduling window close")
+					sessionExited = true
+					// Capture before the deferred Close kills the child.
+					sessionErr = sess.Err()
+					slog.Debug("scheduling window close", "err", sessionErr)
 					// Perform blocks until the event loop runs the queued
 					// task, so it must not be called from this goroutine.
 					go w.Perform(system.ActionClose)
@@ -522,28 +562,57 @@ func Run(sess *session.Session, opts Options) error {
 // watchDamage coalesces session output. Synchronized output (DECSET 2026) holds
 // frames until the application resets it, with a safety timeout.
 func (a *appState) watchDamage(stop <-chan struct{}) {
-	var syncTimer *time.Timer
+	watchDamageLoop(stop, a.sess.Damage(),
+		func() bool { return a.sess.Modes().SynchronizedOutput },
+		a.sess.Done(), syncTimeout, a.frameInvalidate)
+}
+
+// watchDamageLoop is the damage watcher's state machine, extracted so it can
+// be tested without a Gio window. While synchronized output is set it holds
+// invalidations and presents one at least every timeout; after a timeout it
+// re-arms while the mode is still set so a stuck application cannot freeze the
+// window forever.
+func watchDamageLoop(stop, damage <-chan struct{}, synchronized func() bool, done <-chan struct{}, timeout time.Duration, invalidate func()) {
+	var (
+		timer    *time.Timer
+		timeoutC <-chan time.Time
+	)
+	stopTimer := func() {
+		if timer != nil {
+			timer.Stop()
+			timer = nil
+			timeoutC = nil
+		}
+	}
+	arm := func() {
+		if timer == nil {
+			timer = time.NewTimer(timeout)
+			timeoutC = timer.C
+		}
+	}
 	for {
 		select {
 		case <-stop:
-			if syncTimer != nil {
-				syncTimer.Stop()
-			}
+			stopTimer()
 			return
-		case <-a.sess.Damage():
-			if a.sess.Modes().SynchronizedOutput {
-				if syncTimer == nil {
-					syncTimer = time.AfterFunc(syncTimeout, a.win.Invalidate)
-				}
+		case <-damage:
+			if synchronized() {
+				arm()
 				continue
 			}
-			if syncTimer != nil {
-				syncTimer.Stop()
-				syncTimer = nil
+			stopTimer()
+			invalidate()
+		case <-timeoutC:
+			// The safety timeout fired: present the buffered damage and re-arm
+			// if the application is still holding frames.
+			timer = nil
+			timeoutC = nil
+			invalidate()
+			if synchronized() {
+				arm()
 			}
-			a.win.Invalidate()
-		case <-a.sess.Done():
-			a.win.Invalidate()
+		case <-done:
+			invalidate()
 			return
 		}
 	}
@@ -830,8 +899,10 @@ func bindingSpec(e key.Event) (string, keybind.Mods, bool) {
 	if e.Modifiers.Contain(key.ModCtrl) {
 		mods |= keybind.ModCtrl
 	}
-	if e.Modifiers.Contain(key.ModCommand) || e.Modifiers.Contain(key.ModSuper) ||
-		e.Modifiers.Contain(key.ModShortcut) {
+	// ModCommand covers the macOS command key. ModShortcut is deliberately not
+	// folded in: on Linux it is ModCtrl, which must stay Ctrl rather than
+	// becoming Super as well.
+	if e.Modifiers.Contain(key.ModCommand) || e.Modifiers.Contain(key.ModSuper) {
 		mods |= keybind.ModSuper
 	}
 	return name, mods, true
@@ -904,15 +975,16 @@ func (a *appState) openSearchPrompt() {
 		text, ok, err := a.promptText("term — search", "Find in scrollback:")
 		if err != nil {
 			slog.Debug("search prompt", "err", err)
-			if errors.Is(err, platform.ErrUnsupported) && !a.unsupportedLogged {
-				a.unsupportedLogged = true
+			if errors.Is(err, platform.ErrUnsupported) && a.unsupportedLogged.CompareAndSwap(false, true) {
 				slog.Warn("the search prompt is not available on this platform")
 			}
 		}
-		a.searchPromptCh <- searchPrompt{text: text, ok: err == nil && ok}
-		if a.win != nil {
-			a.win.Invalidate()
+		select {
+		case a.searchPromptCh <- searchPrompt{text: text, ok: err == nil && ok}:
+		case <-a.closed:
+			return
 		}
+		a.frameInvalidate()
 	}()
 }
 
@@ -1212,6 +1284,18 @@ func (a *appState) handlePointer(gtx layout.Context, ev pointer.Event) {
 	modes := a.sess.Modes()
 	mods := convertMods(ev.Modifiers)
 
+	// A platform-shortcut click on a hyperlink opens the confirmation before
+	// selection gets a chance to start. Links are only stored for http,
+	// https and mailto after the core's scheme policy.
+	if ev.Kind == pointer.Press && ev.Buttons.Contain(pointer.ButtonPrimary) &&
+		ev.Modifiers.Contain(key.ModShortcut) {
+		if url, ok := a.linkAt(x, y); ok {
+			gtx.Execute(key.FocusCmd{Tag: a.tag})
+			a.requestOpenURL(url)
+			return
+		}
+	}
+
 	// Selection intercepts a primary press when the application is not using
 	// the mouse, and Shift+drag when it is (the xterm convention for taking
 	// the mouse back). The drag and its release are consumed so the child
@@ -1252,9 +1336,10 @@ func (a *appState) handlePointer(gtx layout.Context, ev pointer.Event) {
 	switch ev.Kind {
 	case pointer.Scroll:
 		if modes.MouseMode != vt.MouseOff && !ev.Modifiers.Contain(key.ModShift) {
-			a.wheelAccum += ev.Scroll.Y
-			steps := int(a.wheelAccum)
-			a.wheelAccum -= float32(steps)
+			// One mouse report per wheel notch; a precise device accumulates
+			// fractional units until a whole notch is reached.
+			steps, rest := accumulateScroll(a.wheelAccum, ev.Scroll.Y, scrollUnitsPerNotch)
+			a.wheelAccum = rest
 			button := input.MouseWheelDown
 			if steps < 0 {
 				button = input.MouseWheelUp
@@ -1265,10 +1350,11 @@ func (a *appState) handlePointer(gtx layout.Context, ev pointer.Event) {
 			}
 			return
 		}
-		a.wheelAccum += ev.Scroll.Y * a.scrollMultiplier()
-		steps := int(a.wheelAccum)
-		a.wheelAccum -= float32(steps)
-		a.scrollUp(-steps)
+		// scroll-multiplier is lines per notch, independent of how many events
+		// the device split those ten units into.
+		lines, rest := accumulateScroll(a.wheelAccum, ev.Scroll.Y, scrollUnitsPerNotch/a.scrollMultiplier())
+		a.wheelAccum = rest
+		a.scrollUp(-lines)
 
 	case pointer.Press:
 		gtx.Execute(key.FocusCmd{Tag: a.tag})
@@ -1430,17 +1516,34 @@ func (a *appState) askConfirm(kind confirmKind, title, message string) bool {
 		ok, err := a.sys.Confirm(title, message)
 		if err != nil {
 			slog.Debug("confirm", "err", err)
-			if errors.Is(err, platform.ErrUnsupported) && !a.unsupportedLogged {
-				a.unsupportedLogged = true
+			if errors.Is(err, platform.ErrUnsupported) && a.unsupportedLogged.CompareAndSwap(false, true) {
 				slog.Warn("confirmation dialogs are not available on this platform")
 			}
 		}
-		a.confirmCh <- confirmResult{kind: kind, ok: err == nil && ok}
-		if a.win != nil {
-			a.win.Invalidate()
+		select {
+		case a.confirmCh <- confirmResult{kind: kind, ok: err == nil && ok}:
+		case <-a.closed:
+			return
 		}
+		a.frameInvalidate()
 	}()
 	return true
+}
+
+// frameInvalidate wakes the event loop unless the window has been torn down.
+// Background dialogs and effects use it instead of touching the window after
+// Run has returned.
+func (a *appState) frameInvalidate() {
+	if a.closed != nil {
+		select {
+		case <-a.closed:
+			return
+		default:
+		}
+	}
+	if a.win != nil {
+		a.win.Invalidate()
+	}
 }
 
 // pollConfirmations applies results delivered by askConfirm. It runs in the
@@ -1464,6 +1567,13 @@ func (a *appState) pollConfirmations() {
 				}
 				a.pendingPaste = ""
 				a.hasPendingPaste = false
+			case confirmOpenURL:
+				if res.ok && a.hasPendingOpenURL {
+					url := a.pendingOpenURL
+					a.runEffect("open-url", func() error { return a.sys.OpenURL(url) })
+				}
+				a.pendingOpenURL = ""
+				a.hasPendingOpenURL = false
 			}
 		default:
 			return
@@ -1475,8 +1585,7 @@ func (a *appState) pollConfirmations() {
 func (a *appState) runEffect(name string, fn func() error) {
 	go func() {
 		if err := fn(); err != nil {
-			if errors.Is(err, platform.ErrUnsupported) && !a.unsupportedLogged {
-				a.unsupportedLogged = true
+			if errors.Is(err, platform.ErrUnsupported) && a.unsupportedLogged.CompareAndSwap(false, true) {
 				slog.Warn("platform effects are not available", "effect", name)
 			}
 			slog.Debug(name, "err", err)

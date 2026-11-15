@@ -55,6 +55,9 @@ in `vt`, `internal/*` and esctest2; this file is the interactive layer.
       `[bell] sound = false`.
 - [ ] Control characters and bidirectional overrides in titles/notifications are
       not displayed.
+- [ ] OSC 8 links are underlined; Command-click (Ctrl-click on Linux) shows the
+      full URI and only opens after confirmation. `file:` and other non-web
+      schemes are not stored/opened.
 
 ## Keyboard protocols
 

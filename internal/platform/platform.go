@@ -38,6 +38,10 @@ type System interface {
 
 	// Beep plays the system alert sound.
 	Beep() error
+
+	// OpenURL opens an already policy-checked http, https or mailto URL with
+	// the operating system's default handler.
+	OpenURL(url string) error
 }
 
 // ErrUnsupported is returned by the non-macOS fallback for every effect. The

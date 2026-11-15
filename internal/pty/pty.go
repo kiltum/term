@@ -61,6 +61,13 @@ func Start(cfg Config) (*Process, error) {
 	return &Process{PTY: t, Cmd: cmd}, nil
 }
 
+// KillGroup terminates the child process group so descendants that inherited
+// the PTY slave do not survive the session. It falls back to killing the
+// direct child when the process group cannot be signalled.
+func (p *Process) KillGroup() error {
+	return killGroup(p.Cmd.Process)
+}
+
 // Resize updates the PTY window size, which delivers SIGWINCH to the child.
 func (p *Process) Resize(cols, rows int) error {
 	return p.ResizePixels(cols, rows, 0, 0)

@@ -298,3 +298,192 @@ func TestImageMoveKeepsOldestPlacement(t *testing.T) {
 		t.Fatal("oldest image was not moved")
 	}
 }
+
+// --- image resource accounting -------------------------------------------
+
+func TestProtocol_OSC1337ImageMultipartUnaligned(t *testing.T) {
+	encoded := base64.StdEncoding.EncodeToString(testPNG(t, 3, 2))
+	tm := newTerm(20, 10)
+	tm.s.SetCellSize(1, 1)
+	tm.write("\x1b]1337;MultipartFile=inline=1\a")
+	// Chunk boundaries deliberately do not land on a 4-byte base64 boundary.
+	for i := 0; i < len(encoded); i += 5 {
+		end := min(i+5, len(encoded))
+		tm.write("\x1b]1337;FilePart=" + encoded[i:end] + "\a")
+	}
+	tm.write("\x1b]1337;FileEnd\a")
+	events := imageEvents(tm.s)
+	if len(events) != 1 || events[0].Width != 3 || events[0].Height != 2 {
+		t.Fatalf("unaligned multipart events = %#v", events)
+	}
+}
+
+func TestImageEventDoesNotCopyData(t *testing.T) {
+	tm := newTerm(5, 2)
+	data := []byte{1, 2, 3}
+	tm.s.emitPlacedImage(data, "rgb", 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, false)
+	events := imageEvents(tm.s)
+	if len(events) != 1 {
+		t.Fatalf("events = %d", len(events))
+	}
+	if len(events[0].Data) == 0 || &events[0].Data[0] != &data[0] {
+		t.Fatal("image event copied the payload instead of referencing it")
+	}
+}
+
+func TestImagePlacementCapEmitsDelete(t *testing.T) {
+	tm := newTerm(5, 2)
+	data := []byte{1, 2, 3}
+	for i := 0; i < maxImagePlacements+1; i++ {
+		tm.s.emitPlacedImage(data, "rgb", 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, false)
+	}
+	if got := len(tm.s.imagePlacements); got != maxImagePlacements {
+		t.Fatalf("placements = %d, want %d", got, maxImagePlacements)
+	}
+	deleted := false
+	for _, ev := range imageEvents(tm.s) {
+		if ev.Action == ImageDelete && ev.Key == 1 {
+			deleted = true
+		}
+	}
+	if !deleted {
+		t.Fatal("dropping the oldest anchor did not emit a keyed ImageDelete")
+	}
+}
+
+func TestAltScreenClearsImagesAndSkipsReflow(t *testing.T) {
+	tm := newTerm(10, 3)
+	tm.s.emitPlacedImage([]byte{1}, "rgb", 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, false)
+	imageEvents(tm.s) // discard the put
+
+	tm.write("\x1b[?47h")
+	events := imageEvents(tm.s)
+	if len(events) != 1 || events[0].Action != ImageDeleteAll {
+		t.Fatalf("alt entry events = %#v", events)
+	}
+	if len(tm.s.imagePlacements) != 0 {
+		t.Fatalf("core kept %d placements after alt entry", len(tm.s.imagePlacements))
+	}
+
+	// A placement made inside the alternate screen belongs to its own buffer;
+	// a primary reflow must leave it alone.
+	tm.s.emitPlacedImage([]byte{1}, "rgb", 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, false)
+	imageEvents(tm.s)
+	tm.s.Resize(5, 3)
+	if events := imageEvents(tm.s); len(events) != 0 {
+		t.Fatalf("reflow touched an alternate-screen placement: %#v", events)
+	}
+	if len(tm.s.imagePlacements) != 1 || !tm.s.imagePlacements[0].alt {
+		t.Fatalf("alt placement lost: %#v", tm.s.imagePlacements)
+	}
+
+	tm.write("\x1b[?47l")
+	events = imageEvents(tm.s)
+	if len(events) != 1 || events[0].Action != ImageDeleteAll {
+		t.Fatalf("alt exit events = %#v", events)
+	}
+}
+
+func TestED3DeletesScrollbackImagesOnly(t *testing.T) {
+	tm := newTerm(4, 2)
+	tm.s.emitPlacedImage([]byte{1}, "rgb", 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, false)
+	first := imageEvents(tm.s)
+	if len(first) != 1 {
+		t.Fatalf("setup placement = %#v", first)
+	}
+	scrollKey := first[0].Key
+
+	// Push the placement into the scrollback.
+	tm.write("\x1b[2;1H\n")
+	if tm.s.ScrollbackLen() != 1 {
+		t.Fatalf("setup scrollback = %d", tm.s.ScrollbackLen())
+	}
+	// Place a second image on the visible screen.
+	tm.s.emitPlacedImage([]byte{2}, "rgb", 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, false)
+	visible := imageEvents(tm.s)
+	if len(visible) != 1 {
+		t.Fatalf("second placement = %#v", visible)
+	}
+	visibleKey := visible[0].Key
+	total := tm.s.ScrollbackTotal()
+
+	tm.write("\x1b[3J")
+	deleted := map[uint32]bool{}
+	for _, ev := range imageEvents(tm.s) {
+		if ev.Action == ImageDelete {
+			deleted[ev.Key] = true
+		}
+	}
+	if !deleted[scrollKey] {
+		t.Fatal("scrollback image was not deleted by ED 3")
+	}
+	if deleted[visibleKey] {
+		t.Fatal("visible image was deleted by ED 3")
+	}
+	if got := tm.s.ScrollbackTotal(); got != total {
+		t.Fatalf("ScrollbackTotal = %d after ED 3, want %d", got, total)
+	}
+	if got := len(tm.s.imagePlacements); got != 1 {
+		t.Fatalf("placements after ED 3 = %d, want 1", got)
+	}
+}
+
+func TestResetClearsImages(t *testing.T) {
+	tm := newTerm(5, 2)
+	tm.s.emitPlacedImage([]byte{1}, "rgb", 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, false)
+	imageEvents(tm.s)
+
+	tm.write("\x1bc") // RIS
+	events := imageEvents(tm.s)
+	if len(events) != 1 || events[0].Action != ImageDeleteAll {
+		t.Fatalf("RIS events = %#v", events)
+	}
+	if len(tm.s.imagePlacements) != 0 || tm.s.imagePlaced {
+		t.Fatalf("RIS kept image state: placements=%d placed=%t", len(tm.s.imagePlacements), tm.s.imagePlaced)
+	}
+}
+
+func TestHeightShrinkKeepsImageAnchors(t *testing.T) {
+	tm := newTerm(4, 5)
+	data := []byte{1}
+	// One placement on the old top row, one on the old bottom row.
+	tm.s.emitPlacedImage(data, "rgb", 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, false)
+	tm.write("\x1b[5;1H")
+	tm.s.emitPlacedImage(data, "rgb", 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, false)
+	imageEvents(tm.s)
+
+	tm.s.Resize(4, 3)
+	if got := tm.s.ScrollbackLen(); got != 2 {
+		t.Fatalf("scrollback len = %d, want 2", got)
+	}
+	if got := tm.s.ScrollbackTotal(); got != 2 {
+		t.Fatalf("scrollback total = %d, want 2", got)
+	}
+	if got := len(tm.s.imagePlacements); got != 2 {
+		t.Fatalf("placements = %d, want 2", got)
+	}
+	if got := tm.s.imagePlacements[0].row; got != 0 {
+		t.Fatalf("top placement row = %d, want 0", got)
+	}
+	if got := tm.s.imagePlacements[1].row; got != 4 {
+		t.Fatalf("bottom placement row = %d, want 4", got)
+	}
+	// A height-only resize cannot change wraps, so no image events are needed:
+	// monotonic rows are unchanged and the UI subtracts the eviction count.
+	for _, ev := range imageEvents(tm.s) {
+		if ev.Action == ImageMove || ev.Action == ImageDelete {
+			t.Fatalf("height-only resize emitted an image event: %#v", ev)
+		}
+	}
+}
+
+func TestKittyControlFloodBounded(t *testing.T) {
+	var b strings.Builder
+	for i := 0; i < 2000; i++ {
+		b.WriteString("k=1,")
+	}
+	controls := parseKittyControls(b.String())
+	if len(controls) > 64 {
+		t.Fatalf("control map has %d entries", len(controls))
+	}
+}

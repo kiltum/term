@@ -12,6 +12,11 @@ import (
 const (
 	maxBplistObjects = 100_000
 	maxBplistDepth   = 64
+	// maxBplistVisits bounds the total number of objects materialized by
+	// resolve. A tiny, highly shared object graph can reference the same
+	// children twice at every level, which would otherwise expand
+	// exponentially while staying under the depth cap.
+	maxBplistVisits = 100_000
 )
 
 type bpKind int
@@ -55,6 +60,9 @@ type bpReader struct {
 	top        uint64
 	refSize    int
 	offsetSize int
+	// visits counts objects materialized since the root resolve call. It
+	// bounds expansion through shared references.
+	visits int
 }
 
 // parseBplist reads a binary property list ("bplist00") far enough to expose
@@ -306,10 +314,23 @@ func readBigEndianUint(data []byte, pos, size int) (uint64, error) {
 
 // resolve materializes an object and its transitive references. UIDs stay
 // symbolic because the color extractor only needs the $objects array.
+//
+// A binary plist may reference the same object many times, so the graph is a
+// DAG rather than a tree. Revisiting shared children is cheap for real color
+// archives but can expand exponentially for a crafted one, so the total number
+// of materialized objects is bounded by maxBplistVisits. The depth cap alone is
+// not enough: 2^40 visits fit within maxBplistDepth.
 func (r *bpReader) resolve(index uint64, depth int) (*bpValue, error) {
+	if depth == 0 {
+		r.visits = 0
+	}
 	if depth > maxBplistDepth {
 		return nil, fmt.Errorf("bplist nesting exceeds %d levels", maxBplistDepth)
 	}
+	if r.visits >= maxBplistVisits {
+		return nil, fmt.Errorf("bplist object graph exceeds %d object visits", maxBplistVisits)
+	}
+	r.visits++
 	if index >= uint64(len(r.objects)) {
 		return nil, fmt.Errorf("object reference %d is out of range", index)
 	}

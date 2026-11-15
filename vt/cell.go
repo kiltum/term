@@ -1,6 +1,8 @@
 package vt
 
 import (
+	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/rivo/uniseg"
@@ -25,18 +27,31 @@ func (c Cell) IsContinuation() bool { return c.Width == 0 }
 // Cluster table. Multi-rune grapheme clusters (combining marks, ZWJ emoji,
 // flags) are rare, so cells store an index instead of a string.
 
-const maxClusters = 8192
+const (
+	// maxClusters bounds the number of distinct clusters retained.
+	maxClusters = 8192
+	// maxClusterBytes bounds the UTF-8 length of one grapheme cluster. A
+	// runaway combining-mark stream must not grow a single cell without bound.
+	maxClusterBytes = 1024
+	// maxClusterRunes bounds the rune count of one grapheme cluster.
+	maxClusterRunes = 256
+	// maxClusterTableBytes bounds the total bytes retained by the table, which
+	// is lower than maxClusters*maxClusterBytes on purpose.
+	maxClusterTableBytes = 1 << 20
+)
 
 type clusterTable struct {
 	index  map[string]uint32
 	values []string
+	bytes  int
 }
 
 func newClusterTable() *clusterTable {
 	return &clusterTable{index: map[string]uint32{}}
 }
 
-// intern returns a stable, non-zero id for s, or 0 if the table is full.
+// intern returns a stable, non-zero id for s, or 0 if s is empty or the table
+// limits would be exceeded.
 func (t *clusterTable) intern(s string) uint32 {
 	if s == "" {
 		return 0
@@ -44,13 +59,33 @@ func (t *clusterTable) intern(s string) uint32 {
 	if id, ok := t.index[s]; ok {
 		return id
 	}
-	if len(t.values) >= maxClusters {
+	if len(s) > maxClusterBytes {
+		return 0
+	}
+	// Runes are never more numerous than bytes, so the rune count only needs
+	// to be computed when the byte length alone cannot rule it out.
+	if len(s) > maxClusterRunes && utf8.RuneCountInString(s) > maxClusterRunes {
+		return 0
+	}
+	if len(t.values) >= maxClusters || t.bytes+len(s) > maxClusterTableBytes {
 		return 0
 	}
 	id := uint32(len(t.values) + 1)
 	t.values = append(t.values, s)
 	t.index[s] = id
+	t.bytes += len(s)
 	return id
+}
+
+// clear resets the table. The screen owner calls it when the grid is reset so
+// cluster ids cannot outlive the cells that reference them.
+func (t *clusterTable) clear() {
+	for i := range t.values {
+		t.values[i] = ""
+	}
+	t.values = t.values[:0]
+	clear(t.index)
+	t.bytes = 0
 }
 
 func (t *clusterTable) get(id uint32) string {
@@ -66,31 +101,61 @@ type Hyperlink struct {
 	URI    string
 }
 
-const maxLinks = 1024
+const (
+	// maxLinks bounds the number of distinct hyperlinks retained.
+	maxLinks = 1024
+	// maxLinkURIBytes bounds a stored URI.
+	maxLinkURIBytes = 2048
+	// maxLinkParamsBytes bounds the OSC 8 params component.
+	maxLinkParamsBytes = 2048
+	// maxLinkTableBytes bounds the total bytes retained by the link table.
+	maxLinkTableBytes = 1 << 20
+)
 
 type linkTable struct {
 	index  map[Hyperlink]uint32
 	values []Hyperlink
+	bytes  int
 }
 
 func newLinkTable() *linkTable {
 	return &linkTable{index: map[Hyperlink]uint32{}}
 }
 
+// intern returns a stable, non-zero id for l, or 0 when the link must not be
+// stored. Components are sanitized first, and only allowlisted URI schemes are
+// accepted (http, https, mailto).
 func (t *linkTable) intern(l Hyperlink) uint32 {
-	if l.URI == "" {
+	l.URI = sanitizeLinkComponent(l.URI)
+	l.Params = sanitizeLinkComponent(l.Params)
+	if l.URI == "" || !hyperlinkSchemeAllowed(l.URI) {
+		return 0
+	}
+	if len(l.URI) > maxLinkURIBytes || len(l.Params) > maxLinkParamsBytes {
 		return 0
 	}
 	if id, ok := t.index[l]; ok {
 		return id
 	}
-	if len(t.values) >= maxLinks {
+	if len(t.values) >= maxLinks || t.bytes+len(l.URI)+len(l.Params) > maxLinkTableBytes {
 		return 0
 	}
 	id := uint32(len(t.values) + 1)
 	t.values = append(t.values, l)
 	t.index[l] = id
+	t.bytes += len(l.URI) + len(l.Params)
 	return id
+}
+
+// clear resets the table. The screen owner calls it when the grid is reset so
+// link ids cannot outlive the cells that reference them.
+func (t *linkTable) clear() {
+	for i := range t.values {
+		t.values[i] = Hyperlink{}
+	}
+	t.values = t.values[:0]
+	clear(t.index)
+	t.bytes = 0
 }
 
 func (t *linkTable) get(id uint32) (Hyperlink, bool) {
@@ -98,6 +163,69 @@ func (t *linkTable) get(id uint32) (Hyperlink, bool) {
 		return Hyperlink{}, false
 	}
 	return t.values[id-1], true
+}
+
+// hyperlinkSchemeAllowed reports whether uri starts with one of the schemes
+// docs/SECURITY.md permits for OSC 8 links. Schemes are matched
+// case-insensitively. Everything else, including file: and javascript:, is
+// rejected.
+func hyperlinkSchemeAllowed(uri string) bool {
+	i := strings.IndexByte(uri, ':')
+	if i <= 0 {
+		return false
+	}
+	scheme := uri[:i]
+	return strings.EqualFold(scheme, "http") ||
+		strings.EqualFold(scheme, "https") ||
+		strings.EqualFold(scheme, "mailto")
+}
+
+// sanitizeLinkComponent strips control and bidirectional formatting runes from
+// an OSC 8 URI or params string before it is stored. It returns s unchanged
+// when nothing needs stripping.
+func sanitizeLinkComponent(s string) string {
+	clean := true
+	for _, r := range s {
+		if isUnsafeLinkRune(r) {
+			clean = false
+			break
+		}
+	}
+	if clean {
+		return s
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	for _, r := range s {
+		if isUnsafeLinkRune(r) {
+			continue
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
+}
+
+// isUnsafeLinkRune reports whether r must not be stored in a hyperlink.
+func isUnsafeLinkRune(r rune) bool {
+	if unicode.IsControl(r) {
+		return true
+	}
+	switch r {
+	case 0x061c, // ARABIC LETTER MARK
+		0x200e, // LEFT-TO-RIGHT MARK
+		0x200f, // RIGHT-TO-LEFT MARK
+		0x202a, // LEFT-TO-RIGHT EMBEDDING
+		0x202b, // RIGHT-TO-LEFT EMBEDDING
+		0x202c, // POP DIRECTIONAL FORMATTING
+		0x202d, // LEFT-TO-RIGHT OVERRIDE
+		0x202e, // RIGHT-TO-LEFT OVERRIDE
+		0x2066, // LEFT-TO-RIGHT ISOLATE
+		0x2067, // RIGHT-TO-LEFT ISOLATE
+		0x2068, // FIRST STRONG ISOLATE
+		0x2069: // POP DIRECTIONAL ISOLATE
+		return true
+	}
+	return false
 }
 
 // isSingleCluster reports whether s is exactly one grapheme cluster.

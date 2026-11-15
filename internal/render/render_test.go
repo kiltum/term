@@ -970,3 +970,136 @@ func TestRendererDrawsInlineImages(t *testing.T) {
 		t.Fatalf("image survived after removal: %#v", got)
 	}
 }
+
+// TestRendererUniformCacheCap proves the solid-color cache is bounded, so a
+// truecolor stream cannot grow it without limit.
+func TestRendererUniformCacheCap(t *testing.T) {
+	r, err := New(16)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	for i := 0; i < maxUniforms+64; i++ {
+		r.uniform(color.NRGBA{R: uint8(i), G: uint8(i >> 8), B: uint8(i >> 16), A: 255})
+	}
+	if len(r.uniforms) > maxUniforms {
+		t.Fatalf("uniform cache = %d entries, cap is %d", len(r.uniforms), maxUniforms)
+	}
+}
+
+// TestRendererImageCacheLRU checks the byte budget and LRU eviction order for
+// scaled inline images.
+func TestRendererImageCacheLRU(t *testing.T) {
+	r, err := New(16)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+
+	const entryBytes = 4 * 4 * 4 // a 4x4 RGBA copy
+	r.imageLimit = 3 * entryBytes
+	src := image.NewNRGBA(image.Rect(0, 0, 2, 2))
+	place := func(id uint32) {
+		r.scaledImage(Image{ID: id, Src: src}, 4, 4)
+	}
+	place(1)
+	place(2)
+	place(3)
+	// Touch 1 so 2 becomes the least recently used entry.
+	place(1)
+	place(4)
+
+	key := func(id uint32) scaledImageKey { return scaledImageKey{id: id, width: 4, height: 4} }
+	if _, ok := r.imageCache[key(1)]; !ok {
+		t.Fatal("recently used image was evicted")
+	}
+	if _, ok := r.imageCache[key(2)]; ok {
+		t.Fatal("least recently used image survived eviction")
+	}
+	if r.imageBytes > r.imageLimit {
+		t.Fatalf("cache bytes = %d, limit %d", r.imageBytes, r.imageLimit)
+	}
+	if len(r.imageCache) > maxScaledImages {
+		t.Fatalf("cache entries = %d", len(r.imageCache))
+	}
+}
+
+// TestRendererImageCacheOversizedEntry proves an entry larger than the whole
+// budget is not retained (but is still returned to the caller).
+func TestRendererImageCacheOversizedEntry(t *testing.T) {
+	r, err := New(16)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	r.imageLimit = 8
+	src := image.NewNRGBA(image.Rect(0, 0, 2, 2))
+	if got := r.scaledImage(Image{ID: 1, Src: src}, 4, 4); got == nil {
+		t.Fatal("scaledImage returned nil")
+	}
+	if len(r.imageCache) != 0 || r.imageBytes != 0 {
+		t.Fatalf("oversized entry retained: entries=%d bytes=%d", len(r.imageCache), r.imageBytes)
+	}
+}
+
+// TestRendererPrunesScaledImages checks that placements removed from the view
+// release their cached scaled copy instead of lingering until LRU turnover.
+func TestRendererPrunesScaledImages(t *testing.T) {
+	s := vt.New(4, 2)
+	s.Write([]byte("\x1b[?25l"))
+	r, cw, ch := testRenderer(t, s, 16)
+	defer r.Close()
+
+	src := image.NewNRGBA(image.Rect(0, 0, 2, 2))
+	view := View{Images: []Image{{ID: 7, Row: 0, Col: 0, Width: cw, Height: ch, Src: src}}}
+	r.Draw(s, vt.Damage{Full: true}, view)
+	if len(r.imageCache) != 1 {
+		t.Fatalf("image cache entries = %d, want 1", len(r.imageCache))
+	}
+	r.Draw(s, vt.Damage{Full: true}, View{})
+	if len(r.imageCache) != 0 || r.imageBytes != 0 {
+		t.Fatalf("removed placement still cached: entries=%d bytes=%d", len(r.imageCache), r.imageBytes)
+	}
+}
+
+// TestRendererViewportDamageRowsWhileScrolled proves damage rows from a
+// scrolled-back view are viewport rows: a partial frame repaints the live
+// screen's first row at viewport row offset+0.
+func TestRendererViewportDamageRowsWhileScrolled(t *testing.T) {
+	s := vt.New(5, 3)
+	s.Write([]byte("\x1b[?25l1\r\n2\r\n3\r\n4")) // scrollback "1"; screen "2","3","4"
+	r, cw, ch := testRenderer(t, s, 16)
+	defer r.Close()
+
+	r.Draw(s, vt.Damage{Full: true}, View{ScrollOffset: 1})
+	before := pixelRow(r.Image(), 1, cw, ch)
+
+	// Overwrite the live screen's first row (document row 1, viewport row 1).
+	s.Write([]byte("\x1b[1;1HZ"))
+	r.Draw(s, vt.Damage{Rows: []int{1}}, View{ScrollOffset: 1})
+	after := pixelRow(r.Image(), 1, cw, ch)
+	if bytes.Equal(before, after) {
+		t.Fatal("viewport row was not repainted by mapped damage")
+	}
+}
+
+func TestRendererUnderlinesHyperlinks(t *testing.T) {
+	linked := vt.New(4, 2)
+	linked.Write([]byte("\x1b[?25l\x1b]8;;https://example.com\x07X\x1b]8;;\x07"))
+	plain := vt.New(4, 2)
+	plain.Write([]byte("\x1b[?25lX"))
+
+	r, cw, ch := testRenderer(t, linked, 16)
+	defer r.Close()
+	r.Draw(linked, vt.Damage{Full: true}, View{})
+	linkPixel := r.Image().RGBAAt(cw/2, ch-2)
+
+	r.Draw(plain, vt.Damage{Full: true}, View{})
+	plainPixel := r.Image().RGBAAt(cw/2, ch-2)
+	if linkPixel.R < 120 || linkPixel.G < 120 || linkPixel.B < 120 {
+		t.Fatalf("link underline pixel = %#v, want bright foreground", linkPixel)
+	}
+	if linkPixel == plainPixel {
+		t.Fatalf("underline pixel equals plain cell: %#v", linkPixel)
+	}
+}

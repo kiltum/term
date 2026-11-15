@@ -1,6 +1,7 @@
 package config
 
 import (
+	"math"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -448,6 +449,166 @@ copy = "super+c"
 	}
 	if !reflect.DeepEqual(got, cfg) {
 		t.Fatalf("expanded dump changed behavior:\ngot  %+v\nwant %+v", got, cfg)
+	}
+}
+
+func TestDumpQuotesEnvKeys(t *testing.T) {
+	cfg := Default()
+	cfg.Env = map[string]string{
+		"A.B":     "1",
+		"plain":   "two",
+		"weird\"": "three",
+	}
+	dump := Dump(cfg)
+	if !strings.Contains(dump, `"A.B" = "1"`) {
+		t.Fatalf("dump does not quote an env key containing a dot:\n%s", dump)
+	}
+	got, err := Parse([]byte(dump))
+	if err != nil {
+		t.Fatalf("parse dumped config: %v\n%s", err, dump)
+	}
+	if !reflect.DeepEqual(got.Env, cfg.Env) {
+		t.Fatalf("env round trip:\ngot  %v\nwant %v\n%s", got.Env, cfg.Env, dump)
+	}
+}
+
+func TestDumpEscapesControlCharacters(t *testing.T) {
+	cfg := Default()
+	cfg.Window.Title = "a\x01b\nc\rd\te"
+	cfg.Shell.Program = "sh\x02"
+	cfg.Shell.Args = []string{"-\x03"}
+	cfg.Shell.WorkingDirectory = "/tmp/\x04"
+	cfg.Env = map[string]string{"K": "v\x05\x7f"}
+
+	dump := Dump(cfg)
+	for i := 0; i < len(dump); i++ {
+		if dump[i] < 0x20 && dump[i] != '\n' {
+			t.Fatalf("dump contains a raw control byte 0x%02x at %d:\n%s", dump[i], i, dump)
+		}
+	}
+	if strings.Contains(dump, "\\x") || strings.Contains(dump, "\\a") {
+		t.Fatalf("dump uses a non-TOML Go escape:\n%s", dump)
+	}
+	for _, want := range []string{`\u0001`, `\u0002`, `\u0003`, `\u0004`, `\u0005`, `\u007F`, `\n`, `\r`, `\t`} {
+		if !strings.Contains(dump, want) {
+			t.Errorf("dump lacks escape %q:\n%s", want, dump)
+		}
+	}
+
+	got, err := Parse([]byte(dump))
+	if err != nil {
+		t.Fatalf("parse dumped config: %v\n%s", err, dump)
+	}
+	if got.Window.Title != cfg.Window.Title {
+		t.Errorf("title = %q, want %q", got.Window.Title, cfg.Window.Title)
+	}
+	if got.Shell.Program != cfg.Shell.Program || got.Shell.WorkingDirectory != cfg.Shell.WorkingDirectory {
+		t.Errorf("shell = %+v", got.Shell)
+	}
+	if !reflect.DeepEqual(got.Shell.Args, cfg.Shell.Args) {
+		t.Errorf("args = %q, want %q", got.Shell.Args, cfg.Shell.Args)
+	}
+	if got.Env["K"] != cfg.Env["K"] {
+		t.Errorf("env K = %q, want %q", got.Env["K"], cfg.Env["K"])
+	}
+}
+
+func TestDumpNonFiniteFloats(t *testing.T) {
+	cases := []struct {
+		name string
+		v    float64
+		want string
+	}{
+		{"nan", math.NaN(), "nan"},
+		{"+inf", math.Inf(1), "inf"},
+		{"-inf", math.Inf(-1), "-inf"},
+	}
+	for _, tc := range cases {
+		if got := float(tc.v); got != tc.want {
+			t.Errorf("float(%v) = %q, want %q", tc.v, got, tc.want)
+		}
+	}
+
+	cfg := Default()
+	cfg.LineHeight = math.NaN()
+	cfg.ScrollMultiplier = math.Inf(1)
+	dump := Dump(cfg)
+	if strings.Contains(dump, "NaN") || strings.Contains(dump, "+Inf") || strings.Contains(dump, "-Inf") {
+		t.Fatalf("dump emitted a Go-only float spelling:\n%s", dump)
+	}
+	if !strings.Contains(dump, "line-height = nan") || !strings.Contains(dump, "scroll-multiplier = inf") {
+		t.Fatalf("dump lacks TOML non-finite floats:\n%s", dump)
+	}
+	if _, err := Parse([]byte(dump)); err == nil {
+		t.Fatal("validation accepted non-finite line-height/scroll-multiplier")
+	}
+
+	for _, mutate := range []func(*Config){
+		func(c *Config) { c.LineHeight = math.NaN() },
+		func(c *Config) { c.LineHeight = math.Inf(1) },
+		func(c *Config) { c.ScrollMultiplier = math.NaN() },
+		func(c *Config) { c.ScrollMultiplier = math.Inf(-1) },
+	} {
+		bad := Default()
+		mutate(&bad)
+		if err := bad.Validate(); err == nil {
+			t.Errorf("Validate accepted non-finite value: %+v", bad)
+		}
+	}
+}
+
+func TestDumpFamilyFileIndexRoundTrip(t *testing.T) {
+	cfg := Default()
+	cfg.FontFamily = "Menlo"
+	cfg.FontFile = "/tmp/custom.ttc"
+	cfg.FontIndex = 3
+	dump := Dump(cfg)
+	got, err := Parse([]byte(dump))
+	if err != nil {
+		t.Fatalf("parse dumped config: %v\n%s", err, dump)
+	}
+	if got.FontFamily != cfg.FontFamily || got.FontFile != cfg.FontFile || got.FontIndex != cfg.FontIndex {
+		t.Fatalf("font round trip: got %+v, want %+v", got, cfg)
+	}
+}
+
+func TestKeybindingsSwapAndUnbindThenClaim(t *testing.T) {
+	// Swapping two default actions must not depend on action order.
+	cfg, err := Parse([]byte("[keybindings]\ncopy = \"cmd+v\"\npaste = \"cmd+c\"\n"))
+	if err != nil {
+		t.Fatalf("swap rejected: %v", err)
+	}
+	if cfg.Keybindings["cmd+v"] != "copy" || cfg.Keybindings["cmd+c"] != "paste" {
+		t.Fatalf("swap result = %v", cfg.Keybindings)
+	}
+
+	// Unbinding an action releases its old key for another action to claim.
+	cfg, err = Parse([]byte("[keybindings]\ncopy = \"none\"\npaste = \"cmd+c\"\n"))
+	if err != nil {
+		t.Fatalf("unbind-then-claim rejected: %v", err)
+	}
+	if cfg.Keybindings["cmd+c"] != "paste" {
+		t.Fatalf("cmd+c = %q, want paste", cfg.Keybindings["cmd+c"])
+	}
+	if _, ok := cfg.Keybindings["cmd+v"]; ok {
+		t.Fatalf("cmd+v should have been released with paste's old binding: %v", cfg.Keybindings)
+	}
+	for spec, action := range cfg.Keybindings {
+		if action == "copy" {
+			t.Fatalf("copy still bound at %q", spec)
+		}
+	}
+}
+
+func TestKeybindingsDuplicateCanonicalActions(t *testing.T) {
+	for _, data := range []string{
+		"[keybindings]\ncopy = \"cmd+x\"\nCopy = \"cmd+y\"\n",
+		"[keybindings]\nsearch_next = \"cmd+j\"\nsearch-next = \"cmd+k\"\n",
+		"[keybindings]\nFont_Increase = \"cmd+x\"\nfont-increase = \"cmd+y\"\n",
+	} {
+		if _, err := Parse([]byte(data)); err == nil {
+			t.Errorf("accepted duplicate canonical action names:\n%s", data)
+		}
 	}
 }
 

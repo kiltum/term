@@ -4,6 +4,7 @@ import (
 	"encoding/hex"
 	"strconv"
 	"strings"
+	"unicode"
 )
 
 const (
@@ -11,6 +12,10 @@ const (
 	oscMaxTitleRunes = 1024
 	// oscMaxClipboard bounds the payload accepted by OSC 52 writes.
 	oscMaxClipboard = 100 << 10
+	// oscMaxParts bounds the number of semicolon-separated components split
+	// out of one OSC payload. A flood of separators cannot allocate an
+	// unbounded slice; the final part keeps the remainder verbatim.
+	oscMaxParts = 1024
 )
 
 // dynamicColor returns the current value of a dynamic color (OSC 10/11/12).
@@ -55,7 +60,7 @@ func (s *Screen) oscDispatch(payload []byte) {
 	if len(payload) == 0 {
 		return
 	}
-	parts := strings.Split(string(payload), ";")
+	parts := strings.SplitN(string(payload), ";", oscMaxParts)
 	code, err := strconv.Atoi(parts[0])
 	if err != nil {
 		return
@@ -139,7 +144,9 @@ func (s *Screen) oscDispatch(payload []byte) {
 		if len(parts) < 2 {
 			return
 		}
-		uri := oscJoin(parts, 1)
+		// OSC 7 is display/integration data, not a privileged path. Strip
+		// controls and cap it like other untrusted presentation strings.
+		uri := oscSanitize(oscJoin(parts, 1))
 		s.cwd = uri
 		s.emit(Event{Kind: EventCWD, Text: uri})
 
@@ -210,7 +217,6 @@ func (s *Screen) oscDispatch(payload []byte) {
 		})
 
 	case 104:
-		def := DefaultPalette()
 		indices := 0
 		for _, part := range parts[1:] {
 			if part == "" {
@@ -221,10 +227,10 @@ func (s *Screen) oscDispatch(payload []byte) {
 			if !ok {
 				continue
 			}
-			s.palette.Set(idx, def[idx])
+			s.ResetPaletteColor(idx)
 		}
 		if indices == 0 {
-			s.palette = def
+			s.ResetPalette()
 		}
 		s.markAllDirty()
 
@@ -318,8 +324,9 @@ func oscJoin(parts []string, from int) string {
 	return strings.Join(parts[from:], ";")
 }
 
-// oscSanitize strips control bytes below 0x20 and DEL, and caps the result at
-// oscMaxTitleRunes runes.
+// oscSanitize strips control characters (C0, DEL and C1) and bidirectional
+// formatting controls, and caps the result at oscMaxTitleRunes runes. It
+// mirrors internal/policy.SanitizeText for the display text the core owns.
 func oscSanitize(s string) string {
 	var b strings.Builder
 	capHint := len(s)
@@ -330,7 +337,7 @@ func oscSanitize(s string) string {
 
 	n := 0
 	for _, r := range s {
-		if r < 0x20 || r == 0x7f {
+		if isUnsafeOSCRune(r) {
 			continue
 		}
 		if n >= oscMaxTitleRunes {
@@ -340,6 +347,29 @@ func oscSanitize(s string) string {
 		n++
 	}
 	return b.String()
+}
+
+// isUnsafeOSCRune reports whether r must be stripped from displayed OSC text.
+func isUnsafeOSCRune(r rune) bool {
+	if unicode.IsControl(r) {
+		return true
+	}
+	switch r {
+	case 0x061c, // ARABIC LETTER MARK
+		0x200e, // LEFT-TO-RIGHT MARK
+		0x200f, // RIGHT-TO-LEFT MARK
+		0x202a, // LEFT-TO-RIGHT EMBEDDING
+		0x202b, // RIGHT-TO-LEFT EMBEDDING
+		0x202c, // POP DIRECTIONAL FORMATTING
+		0x202d, // LEFT-TO-RIGHT OVERRIDE
+		0x202e, // RIGHT-TO-LEFT OVERRIDE
+		0x2066, // LEFT-TO-RIGHT ISOLATE
+		0x2067, // RIGHT-TO-LEFT ISOLATE
+		0x2068, // FIRST STRONG ISOLATE
+		0x2069: // POP DIRECTIONAL ISOLATE
+		return true
+	}
+	return false
 }
 
 // oscParseIndex parses a decimal palette index in the range 0..255.

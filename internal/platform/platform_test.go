@@ -17,6 +17,7 @@ type fakeSystem struct {
 	notifyErr      error
 	beeps          int
 	beepErr        error
+	openedURL      string
 }
 
 func (f *fakeSystem) Confirm(title, message string) (bool, error) {
@@ -31,6 +32,11 @@ func (f *fakeSystem) Notify(title, body string) error {
 
 func (f *fakeSystem) Beep() error {
 	f.beeps++
+	return f.beepErr
+}
+
+func (f *fakeSystem) OpenURL(url string) error {
+	f.openedURL = url
 	return f.beepErr
 }
 

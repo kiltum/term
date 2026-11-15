@@ -4,11 +4,68 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
+  # Weekly advisory runs: bounded fuzzing plus the third-party suites that are
+  # too slow for every pull request.
+  schedule:
+    - cron: "0 6 * * 1"
 
 permissions:
   contents: read
 
+env:
+  # Pinned tool versions; keep these in sync with the Makefile.
+  GOLANGCI_LINT_VERSION: v2.15.0
+  GOFUMPT_VERSION: v0.12.0
+  GOIMPORTS_VERSION: v0.52.0
+  # Every package that builds without the Gio/macOS UI. Keep in sync with
+  # docs/TESTING.md.
+  PORTABLE_PKGS: >-
+    ./vt/...
+    ./internal/config/...
+    ./internal/fonts/...
+    ./internal/input/...
+    ./internal/keybind/...
+    ./internal/platform/...
+    ./internal/policy/...
+    ./internal/pty/...
+    ./internal/render/...
+    ./internal/search/...
+    ./internal/selection/...
+    ./internal/session/...
+    ./internal/themes/...
+    ./themes/...
+
 jobs:
+  format:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Install pinned formatters
+        run: |
+          go install mvdan.cc/gofumpt@${GOFUMPT_VERSION}
+          go install golang.org/x/tools/cmd/goimports@${GOIMPORTS_VERSION}
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+      # Same command as `make fmt-check`, which walks module packages only and
+      # never the vendored tuitest module or the esctest2 submodule.
+      - name: Check formatting (gofumpt + goimports)
+        run: make fmt-check
+
+  tidy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Verify go.mod and go.sum are tidy
+        run: go mod tidy -diff
+
   test:
     strategy:
       fail-fast: false
@@ -21,31 +78,35 @@ jobs:
         with:
           go-version-file: go.mod
           cache: true
-      - name: Check formatting
+      # The Gio UI needs cgo and macOS frameworks. The portable packages run on
+      # both platforms; the full module (including internal/ui and cmd/term)
+      # is vetted, tested and built on macOS only.
+      - name: Vet and test (macOS)
+        if: runner.os == 'macOS'
         run: |
-          files=$(gofmt -l .)
-          if [ -n "$files" ]; then
-            echo "unformatted files:"
-            echo "$files"
-            exit 1
-          fi
-      # The Gio UI needs cgo and macOS frameworks. The portable packages
-      # (core, pty, session, input, renderer) run on both platforms.
-      - name: Vet (macOS)
-        if: runner.os == 'macOS'
-        run: go vet ./...
-      - name: Test with race detector (macOS)
-        if: runner.os == 'macOS'
-        run: go test -race ./...
-      - name: Build app (macOS)
-        if: runner.os == 'macOS'
-        run: go build ./...
+          go vet ./...
+          go test -race ./...
+          go build ./...
       - name: Vet portable packages (Linux)
         if: runner.os == 'Linux'
-        run: go vet ./vt/... ./internal/pty/... ./internal/session/... ./internal/input/... ./internal/render/...
+        run: go vet ${PORTABLE_PKGS}
       - name: Test portable packages (Linux)
         if: runner.os == 'Linux'
-        run: go test -race ./vt/... ./internal/pty/... ./internal/session/... ./internal/input/... ./internal/render/...
+        run: go test -race ${PORTABLE_PKGS}
+      - name: Build portable packages (Linux)
+        if: runner.os == 'Linux'
+        run: go build ${PORTABLE_PKGS}
+
+  conformance:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Headless conformance fixtures
+        run: make conformance
 
   lint:
     runs-on: macos-latest
@@ -54,7 +115,55 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
-      # TODO(M1): pin the linter version once go.mod records it via `go get -tool`.
       - uses: golangci/golangci-lint-action@v6
         with:
-          version: latest
+          version: ${{ env.GOLANGCI_LINT_VERSION }}
+
+  fuzz:
+    # Bounded fuzz runs are advisory and scheduled rather than per-PR. Each
+    # target gets its own process because `go test -fuzz` accepts one target.
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [FuzzParser, FuzzOSC, FuzzDCS, FuzzAPC]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Fuzz ${{ matrix.target }}
+        run: go test ./vt -run '^$' -fuzz '${{ matrix.target }}' -fuzztime 60s
+
+  esctest2:
+    # The checkout is a git submodule pinned in .gitmodules, so acquisition is
+    # reproducible. Run it on the weekly/manual lane; see docs/TESTING.md.
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: macos-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Run esctest2 (headless, one session per class)
+        run: make esctest2
+
+  vtdiff:
+    # tests/tuitest is vendored in-tree as its own module, so the corpus is
+    # reproducible. This is a discovery suite, not the regression net.
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: tests/tuitest/go.mod
+          cache: true
+      - name: Differential corpus against tuitest's emulator
+        run: make vtdiff

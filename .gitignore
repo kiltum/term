@@ -17,5 +17,12 @@ go.work.sum
 .vscode/
 *.local.toml
 
+# Local reference material and personal configuration. Files already tracked
+# are not untracked by these patterns; remove them with `git rm --cached` if
+# they should no longer be in the repository.
+/config.user.toml
+/*.html
+/*.xhtml
+
 # Claude Code local overrides; shared project settings stay tracked
 .claude/settings.local.json

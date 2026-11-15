@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"sort"
@@ -319,6 +320,12 @@ func bindingSpecs(raw any) (specs []string, unbind bool, err error) {
 // applyKeybindings merges the user's action-first [keybindings] table over the
 // defaults. Each action replaces all its previous keys, and "none" removes the
 // action. Different actions may not claim the same key.
+//
+// The merge runs in two phases so the result does not depend on the order TOML
+// happens to present actions in: first every mentioned action is cleared of
+// its old default and user bindings, then all new key specs are added and
+// conflicts are checked against that final table. This makes swaps
+// (copy = "cmd+v", paste = "cmd+c") and unbind-then-claim work.
 func applyKeybindings(cfg *Config, data []byte) error {
 	effective := keybind.Defaults()
 	var tree map[string]any
@@ -327,12 +334,20 @@ func applyKeybindings(cfg *Config, data []byte) error {
 	}
 	raw, _ := tree["keybindings"].(map[string]any)
 
-	actions := make([]string, 0, len(raw))
-	for action := range raw {
-		actions = append(actions, action)
+	type update struct {
+		name   string
+		action keybind.Action
+		specs  []string
+		unbind bool
 	}
-	sort.Strings(actions)
-	for _, name := range actions {
+	names := make([]string, 0, len(raw))
+	for action := range raw {
+		names = append(names, action)
+	}
+	sort.Strings(names)
+	updates := make([]update, 0, len(names))
+	seenActions := make(map[keybind.Action]string, len(names))
+	for _, name := range names {
 		action, err := keybind.ParseAction(name)
 		if err != nil {
 			return fmt.Errorf("config: keybindings %q: %w", name, err)
@@ -340,23 +355,38 @@ func applyKeybindings(cfg *Config, data []byte) error {
 		if action == keybind.ActionNone {
 			return fmt.Errorf("config: keybindings: %q is not an action to bind", name)
 		}
+		// TOML keys are case-sensitive, so "copy" and "Copy" or
+		// "search_next" and "search-next" can name the same action twice.
+		if prev, ok := seenActions[action]; ok {
+			return fmt.Errorf("config: keybindings: %q and %q both name action %q", prev, name, action)
+		}
+		seenActions[action] = name
 		specs, unbind, err := bindingSpecs(raw[name])
 		if err != nil {
 			return fmt.Errorf("config: keybindings %q: %w", name, err)
 		}
+		updates = append(updates, update{name: name, action: action, specs: specs, unbind: unbind})
+	}
+
+	// Phase 1: release every key held by an action mentioned in the config.
+	for _, u := range updates {
 		for spec, bound := range effective {
-			if bound == string(action) {
+			if bound == string(u.action) {
 				delete(effective, spec)
 			}
 		}
-		if unbind {
+	}
+
+	// Phase 2: claim keys for the new bindings and check the final table.
+	for _, u := range updates {
+		if u.unbind {
 			continue
 		}
-		for _, spec := range specs {
-			if existing, ok := effective[spec]; ok && existing != string(action) {
-				return fmt.Errorf("config: keybindings %q: key %q is already bound to %q", name, spec, existing)
+		for _, spec := range u.specs {
+			if existing, ok := effective[spec]; ok && existing != string(u.action) {
+				return fmt.Errorf("config: keybindings %q: key %q is already bound to %q", u.name, spec, existing)
 			}
-			effective[spec] = string(action)
+			effective[spec] = string(u.action)
 		}
 	}
 	if _, err := keybind.ParseTable(effective); err != nil {
@@ -371,8 +401,14 @@ func applyKeybindings(cfg *Config, data []byte) error {
 }
 
 // findThemeFile looks for a theme file named after a non-built-in theme in the
-// config's themes directory and the user's themes directory.
-func findThemeFile(name, baseDir string) (string, bool) {
+// config's themes directory and the user's themes directory. The name is
+// validated so a selector cannot escape those directories.
+func findThemeFile(name, baseDir string) (string, bool, error) {
+	clean, err := themes.CleanName(name)
+	if err != nil {
+		return "", false, err
+	}
+	name = clean
 	var dirs []string
 	add := func(dir string) {
 		if dir == "" {
@@ -394,17 +430,17 @@ func findThemeFile(name, baseDir string) (string, bool) {
 		for _, ext := range exts {
 			path := filepath.Join(dir, name+ext)
 			if info, err := os.Stat(path); err == nil && info.Mode().IsRegular() {
-				return path, true
+				return path, true, nil
 			}
 			lower := filepath.Join(dir, strings.ToLower(name)+ext)
 			if lower != path {
 				if info, err := os.Stat(lower); err == nil && info.Mode().IsRegular() {
-					return lower, true
+					return lower, true, nil
 				}
 			}
 		}
 	}
-	return "", false
+	return "", false, nil
 }
 
 // applyTheme selects the named built-in theme or loads the theme file, then
@@ -453,9 +489,23 @@ func applyTheme(cfg *Config, data []byte, baseDir string) error {
 		if name == "" {
 			name = DefaultThemeName
 		}
-		t, ok := themes.Builtin(name)
-		if !ok {
-			path, found := findThemeFile(name, baseDir)
+		clean, err := themes.CleanName(name)
+		if err != nil {
+			return fmt.Errorf("config: theme.name %q: %w", name, err)
+		}
+		name = clean
+		t, err := themes.LoadBuiltin(name)
+		if err != nil {
+			// Only an unknown name may fall back to a theme file; a corrupt
+			// embedded theme is a real error and must not be masked by a
+			// directory search.
+			if !errors.Is(err, themes.ErrUnknownTheme) {
+				return fmt.Errorf("config: theme.name %q: %w", name, err)
+			}
+			path, found, findErr := findThemeFile(name, baseDir)
+			if findErr != nil {
+				return fmt.Errorf("config: theme.name %q: %w", name, findErr)
+			}
 			if !found {
 				return fmt.Errorf("config: unknown theme.name %q (run `term -list-themes` for the embedded catalogue; also searched theme directories)", name)
 			}
@@ -471,7 +521,10 @@ func applyTheme(cfg *Config, data []byte, baseDir string) error {
 		base = t
 		decoded.Name = t.Name
 	default:
-		t, _ := themes.Builtin(DefaultThemeName)
+		t, err := themes.LoadBuiltin(DefaultThemeName)
+		if err != nil {
+			return fmt.Errorf("config: built-in theme %q: %w", DefaultThemeName, err)
+		}
 		base = t
 		decoded.Name = DefaultThemeName
 	}
@@ -514,17 +567,21 @@ func (c Config) Validate() error {
 	if c.FontIndex < 0 || c.FontIndex > 1000 {
 		return fmt.Errorf("config: font-index must be between 0 and 1000, got %d", c.FontIndex)
 	}
-	if c.FontFamily != "" && c.FontIndex != 0 {
+	// font-family is ignored when font-file is set, so family+file+index is a
+	// valid combination; only an index without any file is meaningless.
+	if c.FontFile == "" && c.FontIndex != 0 {
 		return fmt.Errorf("config: font-index only applies with font-file")
 	}
-	if c.LineHeight < 0.5 || c.LineHeight > 3 {
-		return fmt.Errorf("config: line-height must be between 0.5 and 3, got %g", c.LineHeight)
+	if math.IsNaN(c.LineHeight) || math.IsInf(c.LineHeight, 0) ||
+		c.LineHeight < 0.5 || c.LineHeight > 3 {
+		return fmt.Errorf("config: line-height must be a finite number between 0.5 and 3, got %g", c.LineHeight)
 	}
 	if c.Scrollback < 0 || c.Scrollback > 1_000_000 {
 		return fmt.Errorf("config: scrollback must be between 0 and 1000000, got %d", c.Scrollback)
 	}
-	if c.ScrollMultiplier < 0.1 || c.ScrollMultiplier > 100 {
-		return fmt.Errorf("config: scroll-multiplier must be between 0.1 and 100, got %g", c.ScrollMultiplier)
+	if math.IsNaN(c.ScrollMultiplier) || math.IsInf(c.ScrollMultiplier, 0) ||
+		c.ScrollMultiplier < 0.1 || c.ScrollMultiplier > 100 {
+		return fmt.Errorf("config: scroll-multiplier must be a finite number between 0.1 and 100, got %g", c.ScrollMultiplier)
 	}
 	if c.Window.Width < 100 || c.Window.Width > 10000 || c.Window.Height < 100 || c.Window.Height > 10000 {
 		return fmt.Errorf("config: window width/height must be between 100 and 10000, got %dx%d", c.Window.Width, c.Window.Height)
@@ -569,8 +626,11 @@ func (c Config) Validate() error {
 		return fmt.Errorf("config: theme.name and theme.file are mutually exclusive")
 	}
 	if c.Theme.Name != "" {
-		if _, ok := themes.Builtin(c.Theme.Name); !ok {
-			return fmt.Errorf("config: unknown theme.name %q (run `term -list-themes`)", c.Theme.Name)
+		if _, err := themes.LoadBuiltin(c.Theme.Name); err != nil {
+			if errors.Is(err, themes.ErrUnknownTheme) {
+				return fmt.Errorf("config: unknown theme.name %q (run `term -list-themes`)", c.Theme.Name)
+			}
+			return fmt.Errorf("config: theme.name %q: %w", c.Theme.Name, err)
 		}
 	}
 	switch c.Clipboard.OSC52 {

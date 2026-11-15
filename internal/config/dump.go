@@ -3,10 +3,12 @@ package config
 import (
 	"bytes"
 	"fmt"
+	"math"
 	"reflect"
 	"sort"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/kiltum/term/internal/keybind"
 	"github.com/kiltum/term/internal/themes"
@@ -86,7 +88,7 @@ func Dump(c Config) string {
 		}
 		sort.Strings(keys)
 		for _, name := range keys {
-			fmt.Fprintf(&b, "%s = %s\n", name, quote(c.Env[name]))
+			fmt.Fprintf(&b, "%s = %s\n", tomlKey(name), quote(c.Env[name]))
 		}
 	}
 	b.WriteString("\n")
@@ -284,9 +286,65 @@ func paletteValue(colors []string) string {
 	return b.String()
 }
 
-func quote(s string) string { return strconv.Quote(s) }
+// quote renders a TOML basic string. strconv.Quote is close but emits Go-only
+// escapes such as \x01 and \a that TOML does not accept, so control characters
+// are written as \uXXXX and only TOML's named escapes are used.
+func quote(s string) string {
+	var b strings.Builder
+	b.Grow(len(s) + 2)
+	b.WriteByte('"')
+	for i := 0; i < len(s); {
+		r, size := utf8.DecodeRuneInString(s[i:])
+		if r == utf8.RuneError && size == 1 {
+			// TOML strings must be valid UTF-8; replace an invalid byte with
+			// the replacement character rather than emitting invalid output.
+			b.WriteRune(utf8.RuneError)
+			i++
+			continue
+		}
+		i += size
+		switch r {
+		case '"':
+			b.WriteString(`\"`)
+		case '\\':
+			b.WriteString(`\\`)
+		case '\b':
+			b.WriteString(`\b`)
+		case '\t':
+			b.WriteString(`\t`)
+		case '\n':
+			b.WriteString(`\n`)
+		case '\f':
+			b.WriteString(`\f`)
+		case '\r':
+			b.WriteString(`\r`)
+		default:
+			if r < 0x20 || (r >= 0x7f && r <= 0x9f) {
+				fmt.Fprintf(&b, `\u%04X`, r)
+				continue
+			}
+			b.WriteRune(r)
+		}
+	}
+	b.WriteByte('"')
+	return b.String()
+}
 
+// tomlKey renders a TOML basic key. Quoting every key keeps keys containing
+// dots, quotes or spaces from turning into nested tables or invalid TOML.
+func tomlKey(s string) string { return quote(s) }
+
+// float renders a TOML float. Non-finite values cannot reach Validate, but
+// Dump must still produce syntactically valid TOML instead of Go's "NaN"/"Inf".
 func float(v float64) string {
+	switch {
+	case math.IsNaN(v):
+		return "nan"
+	case math.IsInf(v, 1):
+		return "inf"
+	case math.IsInf(v, -1):
+		return "-inf"
+	}
 	s := strconv.FormatFloat(v, 'f', -1, 64)
 	if !bytes.ContainsAny([]byte(s), ".eE") {
 		s += ".0"
@@ -301,7 +359,7 @@ func stringArray(values []string) string {
 		if i > 0 {
 			b.WriteString(", ")
 		}
-		b.WriteString(strconv.Quote(v))
+		b.WriteString(quote(v))
 	}
 	b.WriteString("]")
 	return b.String()

@@ -6,9 +6,10 @@ import (
 	"fmt"
 )
 
-// MaxClipboardEncodedLen is the largest base64 payload (with padding) that can
-// decode to MaxClipboardBytes. It bounds work before a decode is attempted.
-const MaxClipboardEncodedLen = (MaxClipboardBytes + 2) / 3 * 4
+// MaxClipboardEncodedLen is the largest base64 payload that can fit within the
+// core's encoded OSC 52 cap (MaxClipboardEncodedBytes). It bounds work before a
+// decode is attempted. Padded and unpadded base64 both fit under this length.
+const MaxClipboardEncodedLen = MaxClipboardEncodedBytes
 
 // Errors reported by DecodeClipboard. Callers may test them with errors.Is to
 // distinguish a policy rejection from an ordinary decode failure.
@@ -25,10 +26,12 @@ var (
 // clipboard.
 //
 // An empty payload is valid and represents a clipboard clear. Both padded and
-// unpadded standard base64 are accepted. The decoded size is capped at
-// MaxClipboardBytes; larger payloads are rejected before the caller can hand
-// them to the clipboard. The returned bytes are not sanitized: clipboard
-// content is data, not display text.
+// unpadded standard base64 are accepted. The encoded size is capped at
+// MaxClipboardEncodedLen, matching the vt core, and the decoded size at
+// MaxClipboardBytes. The decoded check cannot trigger when the encoded cap
+// holds for well-formed base64; it remains as defense in depth for direct
+// callers. The returned bytes are not sanitized: clipboard content is data, not
+// display text.
 func DecodeClipboard(data string) (string, error) {
 	if data == "" {
 		return "", nil

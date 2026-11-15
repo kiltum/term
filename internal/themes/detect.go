@@ -44,6 +44,12 @@ func sniffContent(data []byte, name string) (Theme, error) {
 	if looksLikeTOML(trimmed) {
 		return parseGhostty(trimmed, name)
 	}
+	// Check kitty before YAML: a whitespace directive such as
+	// "foreground rgb:ff/00/00" contains a colon that the YAML sniffer would
+	// otherwise mistake for a mapping.
+	if looksLikeKitty(trimmed) {
+		return parseKitty(trimmed, name)
+	}
 	if looksLikeYAML(trimmed) {
 		return parseYAML(trimmed, name)
 	}
@@ -51,6 +57,26 @@ func sniffContent(data []byte, name string) (Theme, error) {
 		return parseKitty(trimmed, name)
 	}
 	return Theme{}, fmt.Errorf("unsupported theme format")
+}
+
+// looksLikeKitty recognizes a kitty theme by its color directives, including
+// the whitespace-separated form real kitty configs use ("background #000000")
+// that has no "=" to key off.
+func looksLikeKitty(data []byte) bool {
+	for _, line := range strings.Split(string(data), "\n") {
+		line = strings.TrimSpace(strings.TrimSuffix(line, "\r"))
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		key, _, ok := splitKittyDirective(line)
+		if !ok {
+			continue
+		}
+		if kittyColorKey(key) {
+			return true
+		}
+	}
+	return false
 }
 
 func looksLikeTOML(data []byte) bool {

@@ -2,14 +2,18 @@
 package main
 
 import (
+	"errors"
 	"flag"
 	"fmt"
 	"log/slog"
 	"os"
+	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
+	"syscall"
 
 	"gioui.org/app"
 	"gioui.org/unit"
@@ -30,7 +34,7 @@ var version = "dev"
 
 func main() {
 	showVersion := flag.Bool("version", false, "print version and exit")
-	execCmd := flag.String("e", "", "command to run instead of the login shell")
+	execCmd := flag.String("e", "", "command to run instead of the login shell (remaining args are argv; use -- before flag-like args)")
 	configPath := flag.String("config", "", "config file (default: user config dir/term/config.toml)")
 	fontSize := flag.Int("font-size", 0, "font size in sp (overrides config)")
 	dumpConfig := flag.Bool("dump-config", false, "print the effective configuration and exit")
@@ -109,24 +113,31 @@ func main() {
 		errMu    sync.Mutex
 		firstErr error
 	)
-	startWindow := func(execCmd string) {
+	startWindow := func(execCmd string, execArgs []string) {
 		defer wg.Done()
-		if err := runWindow(cfg, opts, execCmd); err != nil {
-			slog.Error("window", "err", err)
-			errMu.Lock()
-			if firstErr == nil {
-				firstErr = err
+		err := runWindow(cfg, opts, execCmd, execArgs)
+		if !windowFailure(err, execCmd != "") {
+			if err != nil {
+				// A shell that exits non-zero while the user closes the window is
+				// not a terminal failure.
+				slog.Debug("window", "err", err)
 			}
-			errMu.Unlock()
+			return
 		}
+		slog.Error("window", "err", err)
+		errMu.Lock()
+		if firstErr == nil {
+			firstErr = err
+		}
+		errMu.Unlock()
 	}
 	opts.NewWindow = func() {
 		wg.Add(1)
-		go startWindow("")
+		go startWindow("", nil)
 	}
 
 	wg.Add(1)
-	go startWindow(*execCmd)
+	go startWindow(*execCmd, flag.Args())
 	go func() {
 		wg.Wait()
 		errMu.Lock()
@@ -138,14 +149,41 @@ func main() {
 		os.Exit(0)
 	}()
 
+	// Terminate cleanly on an interrupt or hangup: close every window, which
+	// runs each session's Close. A second signal exits immediately in case a
+	// cleanup path is wedged.
+	signals := make(chan os.Signal, 2)
+	signal.Notify(signals, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
+	go func() {
+		sig := <-signals
+		slog.Debug("signal", "signal", sig)
+		ui.CloseAllWindows()
+		<-signals
+		os.Exit(1)
+	}()
+
 	app.Main()
+}
+
+// windowFailure reports whether a window's return value should fail the
+// process. A child's non-zero exit is propagated only in -e mode: an
+// interactive shell exiting normally must not turn into a terminal failure.
+func windowFailure(err error, execMode bool) bool {
+	if err == nil {
+		return false
+	}
+	var exitErr *exec.ExitError
+	if !execMode && errors.As(err, &exitErr) {
+		return false
+	}
+	return true
 }
 
 // runWindow starts a PTY session and runs one terminal window until it closes.
 // The first window honors -e; windows opened with the new-window action use
 // the configured shell.
-func runWindow(cfg config.Config, opts ui.Options, execCmd string) error {
-	name, args := shellCommand(execCmd, cfg.Shell)
+func runWindow(cfg config.Config, opts ui.Options, execCmd string, execArgs []string) error {
+	name, args := shellCommand(execCmd, execArgs, cfg.Shell)
 	cwd, _ := os.Getwd()
 	if cfg.Shell.WorkingDirectory != "" {
 		cwd = cfg.Shell.WorkingDirectory
@@ -227,8 +265,19 @@ func cursorStyle(name string) vt.CursorStyle {
 	}
 }
 
-func shellCommand(execCmd string, cfg config.Shell) (string, []string) {
+// shellCommand resolves the process to start. -e has two compatible forms:
+//
+//	term -e 'shell command'   runs the value through /bin/sh -c
+//	term -e vim file          runs vim with the remaining arguments as argv
+//
+// The argument form wins when flag.Args() is non-empty (Go's flag package stops
+// at the first non-flag argument, so everything after the -e value is argv).
+// Flag-like arguments need a "--" separator: term -e vim -- -R file.
+func shellCommand(execCmd string, execArgs []string, cfg config.Shell) (string, []string) {
 	if execCmd != "" {
+		if len(execArgs) > 0 {
+			return execCmd, append([]string(nil), execArgs...)
+		}
 		return "/bin/sh", []string{"-c", execCmd}
 	}
 	prog := cfg.Program

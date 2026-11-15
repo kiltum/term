@@ -47,7 +47,9 @@ type ImageEvent struct {
 	PlacementID uint32
 
 	// Data is the encoded image file (PNG/JPEG/GIF) or raw pixel data. Format
-	// is "auto" (detect), "png", "rgb" or "rgba".
+	// is "auto" (detect), "png", "rgb" or "rgba". The slice is owned by the
+	// core and must not be modified; it may be shared with earlier events, so
+	// readers must treat it as immutable.
 	Data   []byte
 	Format string
 

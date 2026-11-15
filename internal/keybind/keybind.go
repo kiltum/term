@@ -193,8 +193,6 @@ func canonicalKey(tok string) (string, bool) {
 		return "backspace", true
 	case "delete", "del":
 		return "delete", true
-	case "insert", "ins":
-		return "insert", true
 	case "home":
 		return "home", true
 	case "end":
@@ -225,11 +223,12 @@ func canonicalKey(tok string) (string, bool) {
 		return string(unicode.ToLower(r[0])), true
 	}
 
-	// Function keys f1 through f24, with no leading zeros.
+	// Function keys f1 through f12. The Gio UI only reports these; higher
+	// function keys would parse but could never match a binding.
 	if len(lower) > 1 && lower[0] == 'f' {
 		digits := lower[1:]
 		if isDecimal(digits) {
-			if n, err := strconv.Atoi(digits); err == nil && n >= 1 && n <= 24 {
+			if n, err := strconv.Atoi(digits); err == nil && n >= 1 && n <= 12 {
 				return lower, true
 			}
 		}

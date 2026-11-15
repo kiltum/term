@@ -6,6 +6,7 @@
 package render
 
 import (
+	"container/list"
 	"fmt"
 	"image"
 	"image/color"
@@ -24,7 +25,18 @@ import (
 	"github.com/kiltum/term/vt"
 )
 
-const maxGlyphs = 4096
+const (
+	maxGlyphs = 4096
+	// maxUniforms bounds the solid-color cache. Truecolor output can produce an
+	// unbounded number of distinct colors; when the cap is reached the cache is
+	// dropped rather than growing without limit.
+	maxUniforms = 4096
+	// maxScaledImages and maxScaledImageBytes bound the scaled-inline-image
+	// cache. Entries are evicted least-recently-used first, and an entry that
+	// is no longer in the view is dropped immediately.
+	maxScaledImages     = 64
+	maxScaledImageBytes = 64 << 20
+)
 
 // maxCellHeight bounds the cell height a line-height multiplier may produce.
 // A taller cell buys nothing but oversized glyph masks, and the limit turns a
@@ -125,6 +137,14 @@ type scaledImageKey struct {
 	height int
 }
 
+// scaledImageEntry is one LRU cache node. img is the scaled RGBA copy and size
+// is its byte cost (len(Pix)).
+type scaledImageEntry struct {
+	key  scaledImageKey
+	img  *image.RGBA
+	size int
+}
+
 // Renderer owns a software frame buffer and a glyph cache.
 type Renderer struct {
 	fontPx int
@@ -163,9 +183,15 @@ type Renderer struct {
 	searchHits  map[int][]selection.Range
 	currentHits map[int][]selection.Range
 
-	glyphs     map[glyphKey]*image.Alpha
-	uniforms   map[color.NRGBA]*image.Uniform
-	imageCache map[scaledImageKey]*image.RGBA
+	glyphs   map[glyphKey]*image.Alpha
+	uniforms map[color.NRGBA]*image.Uniform
+	// imageCache is an LRU of scaled placements: imageCache maps a key to its
+	// list element, imageLRU holds the elements most-recently-used first, and
+	// imageBytes/imageLimit budget it.
+	imageCache map[scaledImageKey]*list.Element
+	imageLRU   *list.List
+	imageBytes int
+	imageLimit int
 }
 
 // Options selects the font and cell metrics for a Renderer.
@@ -272,7 +298,9 @@ func NewWithOptions(opts Options) (*Renderer, error) {
 		lastCursorY: -1,
 		glyphs:      make(map[glyphKey]*image.Alpha),
 		uniforms:    make(map[color.NRGBA]*image.Uniform),
-		imageCache:  make(map[scaledImageKey]*image.RGBA),
+		imageCache:  make(map[scaledImageKey]*list.Element),
+		imageLRU:    list.New(),
+		imageLimit:  maxScaledImageBytes,
 	}, nil
 }
 
@@ -308,6 +336,11 @@ func (r *Renderer) Close() error {
 	r.font = nil
 	clear(r.glyphs)
 	clear(r.uniforms)
+	clear(r.imageCache)
+	if r.imageLRU != nil {
+		r.imageLRU.Init()
+	}
+	r.imageBytes = 0
 	return err
 }
 
@@ -340,6 +373,9 @@ func (r *Renderer) Draw(s *vt.Screen, d vt.Damage, view View) {
 	if r.img == nil {
 		return
 	}
+	// Release scaled copies of placements that are no longer in the view before
+	// drawing the current set.
+	r.pruneScaledImages(view.Images)
 	if r.needFull {
 		d.Full = true
 		r.needFull = false
@@ -532,6 +568,10 @@ func (r *Renderer) Draw(s *vt.Screen, d vt.Damage, view View) {
 					ul = resolve(s, c.UL, fgDef)
 				}
 				drawUnderline(r.img, rect, ul, c.Underline)
+			} else if c.Link != 0 {
+				// OSC 8 links carry no attribute bit; underline them so display
+				// text cannot visually masquerade as a plain cell.
+				drawUnderline(r.img, rect, fg, vt.UnderlineSingle)
 			}
 			if c.Attr&vt.AttrStrike != 0 {
 				ym := rect.Min.Y + r.cellH/2
@@ -732,6 +772,9 @@ func (r *Renderer) uniform(c color.NRGBA) *image.Uniform {
 	if u, ok := r.uniforms[c]; ok {
 		return u
 	}
+	if len(r.uniforms) >= maxUniforms {
+		clear(r.uniforms)
+	}
 	u := image.NewUniform(c)
 	r.uniforms[c] = u
 	return u
@@ -781,7 +824,8 @@ func (r *Renderer) drawImages(images []Image, first int, bounds image.Rectangle)
 }
 
 // scaledImage returns the placement at its display size, caching the result
-// across frames and damage repaints.
+// across frames and damage repaints. The cache is bounded by bytes and entry
+// count and evicts least-recently-used entries first.
 func (r *Renderer) scaledImage(im Image, width, height int) *image.RGBA {
 	srcBounds := im.Src.Bounds()
 	if srcBounds.Dx() == width && srcBounds.Dy() == height {
@@ -791,20 +835,72 @@ func (r *Renderer) scaledImage(im Image, width, height int) *image.RGBA {
 	}
 	if im.ID != 0 {
 		key := scaledImageKey{id: im.ID, width: width, height: height}
-		if cached := r.imageCache[key]; cached != nil {
-			return cached
-		}
-		if len(r.imageCache) > 32 {
-			clear(r.imageCache)
+		if elem, ok := r.imageCache[key]; ok {
+			r.imageLRU.MoveToFront(elem)
+			return elem.Value.(*scaledImageEntry).img
 		}
 		dst := image.NewRGBA(image.Rect(0, 0, width, height))
 		xdraw.ApproxBiLinear.Scale(dst, dst.Bounds(), im.Src, srcBounds, draw.Src, nil)
-		r.imageCache[key] = dst
+		r.putScaledImage(key, dst)
 		return dst
 	}
 	dst := image.NewRGBA(image.Rect(0, 0, width, height))
 	xdraw.ApproxBiLinear.Scale(dst, dst.Bounds(), im.Src, srcBounds, draw.Src, nil)
 	return dst
+}
+
+// putScaledImage inserts a scaled placement and evicts LRU entries until both
+// the byte budget and the entry cap hold. A single image larger than the budget
+// evicts itself, which is intentional: it is still returned to the caller.
+func (r *Renderer) putScaledImage(key scaledImageKey, img *image.RGBA) {
+	if r.imageLRU == nil {
+		r.imageLRU = list.New()
+	}
+	if r.imageLimit <= 0 {
+		r.imageLimit = maxScaledImageBytes
+	}
+	size := len(img.Pix)
+	elem := r.imageLRU.PushFront(&scaledImageEntry{key: key, img: img, size: size})
+	r.imageCache[key] = elem
+	r.imageBytes += size
+	for r.imageLRU.Len() > 0 && (r.imageBytes > r.imageLimit || r.imageLRU.Len() > maxScaledImages) {
+		r.evictScaledImage(r.imageLRU.Back())
+	}
+}
+
+// evictScaledImage removes one cache element from both the list and the map.
+func (r *Renderer) evictScaledImage(elem *list.Element) {
+	if elem == nil {
+		return
+	}
+	entry := elem.Value.(*scaledImageEntry)
+	r.imageLRU.Remove(elem)
+	delete(r.imageCache, entry.key)
+	r.imageBytes -= entry.size
+}
+
+// pruneScaledImages drops cached placements that are no longer in the view, so
+// deleting or scrolling an image away releases its scaled copy instead of
+// waiting for the LRU to turn it over.
+func (r *Renderer) pruneScaledImages(images []Image) {
+	if len(r.imageCache) == 0 {
+		return
+	}
+	present := make(map[uint32]struct{}, len(images))
+	for _, im := range images {
+		if im.ID != 0 {
+			present[im.ID] = struct{}{}
+		}
+	}
+	for elem := r.imageLRU.Back(); elem != nil; {
+		prev := elem.Prev()
+		if entry := elem.Value.(*scaledImageEntry); entry.key.id != 0 {
+			if _, ok := present[entry.key.id]; !ok {
+				r.evictScaledImage(elem)
+			}
+		}
+		elem = prev
+	}
 }
 
 func (r *Renderer) drawCursor(s *vt.Screen, def vt.Color) {

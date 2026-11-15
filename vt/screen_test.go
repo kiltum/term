@@ -963,3 +963,337 @@ func TestInsertLinesRespectsLeftRightMargins(t *testing.T) {
 		t.Fatalf("rows = %q, want %q", got, want)
 	}
 }
+
+// --- resource caps and state reset ---------------------------------------
+
+func TestReplyBytesCap(t *testing.T) {
+	tm := newTerm(5, 1)
+	tm.s.Write(nil) // reset the reply buffer
+	for i := 0; i < 300000; i++ {
+		tm.s.replyf("\x1b[6n")
+	}
+	if got := len(tm.s.replies); got > maxReplyBytes {
+		t.Fatalf("replies = %d bytes, want <= %d", got, maxReplyBytes)
+	}
+	if len(tm.s.replies) == 0 {
+		t.Fatal("reply buffer stayed empty")
+	}
+}
+
+func TestPendingEventCap(t *testing.T) {
+	tm := newTerm(5, 1)
+	for i := 0; i < maxPendingEvents+16; i++ {
+		tm.s.emit(Event{Kind: EventBell})
+	}
+	if got := len(tm.s.events); got != maxPendingEvents {
+		t.Fatalf("pending events = %d, want %d", got, maxPendingEvents)
+	}
+	if got := len(tm.s.DrainEvents()); got != maxPendingEvents {
+		t.Fatalf("drained events = %d, want %d", got, maxPendingEvents)
+	}
+	// Capacity is available again after the drain.
+	if !tm.s.emit(Event{Kind: EventBell}) {
+		t.Fatal("emit refused after draining")
+	}
+}
+
+func TestPendingImageBytesCapAndReset(t *testing.T) {
+	tm := newTerm(5, 1)
+	tm.s.pendingImageBytes = maxPendingImageBytes
+	if tm.s.emit(Event{Kind: EventImage, Image: &ImageEvent{Data: []byte{1}}}) {
+		t.Fatal("image event accepted over the byte cap")
+	}
+	tm.s.DrainEvents()
+	if tm.s.pendingImageBytes != 0 {
+		t.Fatalf("pending image bytes after drain = %d", tm.s.pendingImageBytes)
+	}
+	if !tm.s.emit(Event{Kind: EventImage, Image: &ImageEvent{Data: []byte{1}}}) {
+		t.Fatal("image event refused after drain")
+	}
+	if tm.s.pendingImageBytes != 1 {
+		t.Fatalf("pending image bytes = %d, want 1", tm.s.pendingImageBytes)
+	}
+	// Events without payload do not consume the image budget.
+	tm.s.DrainEvents()
+	if !tm.s.emit(Event{Kind: EventImage, Image: &ImageEvent{Action: ImageDelete, Key: 1}}) {
+		t.Fatal("delete event refused")
+	}
+	if tm.s.pendingImageBytes != 0 {
+		t.Fatalf("delete event charged %d bytes", tm.s.pendingImageBytes)
+	}
+}
+
+func TestHugeLoopParametersAreBounded(t *testing.T) {
+	// CHT/REP and reverse-wrap CUB used to loop once per parameter value. The
+	// parser caps a parameter at 1<<20, but each operation is clamped to one
+	// screen so a huge value neither hangs nor changes the outcome.
+	tm := newTerm(10, 2)
+	tm.write("\x1b[1048576I")
+	if c := tm.s.Cursor(); c.X != 9 || c.Y != 0 {
+		t.Fatalf("huge CHT cursor = %+v", c)
+	}
+
+	tm = newTerm(3, 3)
+	tm.write("a\x1b[1048576b")
+	if got := tm.s.ScrollbackTotal(); got > 2 {
+		t.Fatalf("huge REP pushed %d lines, want <= 2", got)
+	}
+	if got := tm.line(2); got != "a" {
+		t.Fatalf("huge REP last row = %q", got)
+	}
+
+	tm = newTerm(20, 2)
+	tm.write("x\x1b[?45h\x1b[1048576D")
+	if c := tm.s.Cursor(); c.X < 0 || c.X >= 20 || c.Y < 0 || c.Y >= 2 {
+		t.Fatalf("huge CUB cursor out of bounds: %+v", c)
+	}
+}
+
+func TestRISClearsClusterAndLinkTables(t *testing.T) {
+	tm := newTerm(10, 2)
+	tm.write("é")
+	tm.write("\x1b]8;;https://example.com\x07x\x1b]8;;\x07")
+	if len(tm.s.clusters.values) == 0 {
+		t.Fatal("setup: no cluster interned")
+	}
+	if len(tm.s.links.values) == 0 {
+		t.Fatal("setup: no link interned")
+	}
+	tm.write("\x1bc")
+	if got := len(tm.s.clusters.values); got != 0 {
+		t.Fatalf("cluster table kept %d entries after RIS", got)
+	}
+	if got := len(tm.s.links.values); got != 0 {
+		t.Fatalf("link table kept %d entries after RIS", got)
+	}
+}
+
+func TestConfiguredPaletteSurvivesReset(t *testing.T) {
+	tm := newTerm(5, 1)
+	theme := RGBColor(1, 2, 3)
+	tm.s.SetPaletteColor(1, theme)
+	tm.s.SetDefaultColors(RGBColor(9, 9, 9), RGBColor(0, 0, 0), RGBColor(9, 9, 9))
+
+	tm.write("\x1b]4;1;#ffffff\x07")
+	if got := tm.s.PaletteColor(1); got != RGBColor(0xff, 0xff, 0xff) {
+		t.Fatalf("application palette = %+v", got)
+	}
+	tm.write("\x1bc") // RIS
+	if got := tm.s.PaletteColor(1); got != theme {
+		t.Fatalf("RIS palette = %+v, want configured %+v", got, theme)
+	}
+
+	tm.write("\x1b]4;1;#000000\x07")
+	tm.s.ResetPalette()
+	if got := tm.s.PaletteColor(1); got != theme {
+		t.Fatalf("ResetPalette = %+v, want %+v", got, theme)
+	}
+
+	tm.write("\x1b]4;1;#000000\x07")
+	tm.s.ResetPaletteColor(1)
+	if got := tm.s.PaletteColor(1); got != theme {
+		t.Fatalf("ResetPaletteColor = %+v, want %+v", got, theme)
+	}
+}
+
+func TestResizePreservesTabStops(t *testing.T) {
+	tm := newTerm(20, 3)
+	tm.write("\x1b[1;3H\x1bH")   // custom stop at column 2
+	tm.write("\x1b[1;9H\x1b[0g") // clear the default stop at column 8
+	if !tm.s.tabs[2] || tm.s.tabs[8] {
+		t.Fatalf("setup tabs = %v", tm.s.tabs)
+	}
+
+	tm.s.Resize(12, 3) // shrink keeps existing columns
+	if !tm.s.tabs[2] || tm.s.tabs[8] {
+		t.Fatalf("tabs after shrink = %v", tm.s.tabs)
+	}
+
+	tm.s.Resize(24, 3) // new columns get default stops
+	if !tm.s.tabs[2] {
+		t.Fatal("custom tab stop lost on widen")
+	}
+	if tm.s.tabs[8] {
+		t.Fatal("cleared tab stop resurrected on widen")
+	}
+	if !tm.s.tabs[16] {
+		t.Fatal("new column 16 did not get a default tab stop")
+	}
+
+	tm.s.Resize(24, 5) // height-only must not touch tabs
+	if !tm.s.tabs[2] || !tm.s.tabs[16] {
+		t.Fatalf("tabs after height resize = %v", tm.s.tabs)
+	}
+}
+
+func TestHeightShrinkKeepsNewestRows(t *testing.T) {
+	tm := newTerm(5, 5)
+	tm.write("\x1b]133;A\x07")
+	tm.write("\x1b]133;D;7\x07")
+	tm.write("a\r\nb\r\nc\r\nd\r\ne")
+	if tm.s.ScrollbackLen() != 0 {
+		t.Fatalf("setup scrolled: %d", tm.s.ScrollbackLen())
+	}
+
+	tm.s.Resize(5, 3)
+
+	if got := tm.s.ScrollbackLen(); got != 2 {
+		t.Fatalf("scrollback len = %d, want 2", got)
+	}
+	if got := tm.scrollLine(0); got != "a" {
+		t.Fatalf("oldest scrollback = %q", got)
+	}
+	if got := tm.s.ScrollbackPrompt(0); got&PromptStart == 0 {
+		t.Fatalf("prompt mark lost on shrink: %d", got)
+	}
+	if got := tm.s.ScrollbackExitCode(0); got != 7 {
+		t.Fatalf("exit code lost on shrink: %d", got)
+	}
+	want := [3]string{"c", "d", "e"}
+	got := [3]string{tm.line(0), tm.line(1), tm.line(2)}
+	if got != want {
+		t.Fatalf("visible rows = %q, want %q", got, want)
+	}
+	if c := tm.s.Cursor(); c.X != 1 || c.Y != 2 {
+		t.Fatalf("cursor = %+v, want x=1 y=2", c)
+	}
+}
+
+// TestReflowKeepsNewestRowsWhenCursorAboveSplit is the regression for reflow
+// moving the viewport split up to a cursor near the top: the rows that then
+// fell off the bottom were dropped entirely when they contained text.
+func TestReflowKeepsNewestRowsWhenCursorAboveSplit(t *testing.T) {
+	tm := newTerm(10, 3)
+	tm.write("abcdefghijklmnopqrstuvwxyz") // three wrapped rows
+	tm.write("\x1b[1;1H")                  // live cursor back at the top
+
+	tm.s.Resize(4, 3)
+
+	wantSB := []string{"abcd", "efgh", "ijkl", "mnop"}
+	if got := tm.s.ScrollbackLen(); got != len(wantSB) {
+		t.Fatalf("scrollback len = %d, want %d", got, len(wantSB))
+	}
+	for i, want := range wantSB {
+		if got := tm.scrollLine(i); got != want {
+			t.Errorf("scrollback %d = %q, want %q", i, got, want)
+		}
+	}
+	wantRows := []string{"qrst", "uvwx", "yz"}
+	for i, want := range wantRows {
+		if got := tm.line(i); got != want {
+			t.Errorf("row %d = %q, want %q", i, got, want)
+		}
+	}
+	if c := tm.s.Cursor(); c.X != 0 || c.Y != 0 {
+		t.Fatalf("cursor = %+v, want clamped to the top row", c)
+	}
+}
+
+func TestED3KeepsScrollbackTotal(t *testing.T) {
+	tm := newTerm(3, 2)
+	tm.write("a\r\nb\r\nc\r\nd\r\ne")
+	total := tm.s.ScrollbackTotal()
+	if total == 0 || tm.s.ScrollbackLen() == 0 {
+		t.Fatalf("setup: total=%d retained=%d", tm.s.ScrollbackLen(), total)
+	}
+	tm.write("\x1b[3J")
+	if got := tm.s.ScrollbackTotal(); got != total {
+		t.Fatalf("ScrollbackTotal = %d after ED3, want %d", got, total)
+	}
+	if got := tm.s.ScrollbackLen(); got != 0 {
+		t.Fatalf("scrollback retained %d lines after ED3", got)
+	}
+}
+
+func TestEraseClearsPendingWrap(t *testing.T) {
+	tm := newTerm(3, 2)
+	tm.write("abc") // cursor at the last column with pendingWrap set
+	tm.write("\x1b[2K")
+	tm.write("X")
+	if got := tm.line(0); got != "  X" {
+		t.Fatalf("row 0 = %q, want %q", got, "  X")
+	}
+	if c := tm.s.Cursor(); c.X != 2 || c.Y != 0 {
+		t.Fatalf("cursor = %+v, want x=2 y=0", c)
+	}
+}
+
+func TestScrollClearsPendingCluster(t *testing.T) {
+	tm := newTerm(3, 3)
+	tm.write("\x1b[3;1HA")
+	tm.write("\x1b[S") // scroll up one line: A moves to row 1
+	tm.write("́")      // combining mark must not extend the stale cell
+
+	if got := tm.s.CellAt(0, 1).Rune; got != 'A' {
+		t.Fatalf("row 1 cell 0 = %q, want A", got)
+	}
+	if got := tm.s.CellAt(0, 2).Rune; got == 'A' {
+		t.Fatalf("stale pending cluster was extended: %q", tm.s.CellText(tm.s.CellAt(0, 2)))
+	}
+}
+
+func TestGraphemeClusteringMode(t *testing.T) {
+	tm := newTerm(5, 1)
+	tm.write("é")
+	if c := tm.s.Cursor(); c.X != 1 {
+		t.Fatalf("clustered cursor = %+v, want x=1", c)
+	}
+	if got := tm.s.CellAt(0, 0).Cluster; got == 0 {
+		t.Fatal("clustered runes did not form a cluster")
+	}
+
+	tm = newTerm(5, 1)
+	tm.write("\x1b[?2027l")
+	tm.write("é")
+	if c := tm.s.Cursor(); c.X != 2 {
+		t.Fatalf("unclustered cursor = %+v, want x=2", c)
+	}
+	if got := tm.s.CellAt(0, 0).Cluster; got != 0 {
+		t.Fatalf("mode 2027 reset still formed a cluster id %d", got)
+	}
+	if got := tm.s.CellAt(1, 0).Rune; got != 0x301 {
+		t.Fatalf("combining mark cell = %q", got)
+	}
+}
+
+func TestClusterWideningClearsWideContinuation(t *testing.T) {
+	tm := newTerm(4, 1)
+	tm.write("\x1b[1;2H")
+	tm.write("界") // wide glyph at columns 1 and 2
+	tm.write("\x1b[1;1H")
+	tm.write("☺") // width-1 pending base at column 0
+	tm.write("️")
+
+	if c := tm.s.CellAt(0, 0); c.Width != 2 || c.Cluster == 0 {
+		t.Fatalf("widened cell = %+v", c)
+	}
+	if got := tm.s.CellAt(1, 0).Width; got != 0 {
+		t.Fatalf("column 1 width = %d, want continuation", got)
+	}
+	if got := tm.s.CellAt(2, 0); got.Width == 0 {
+		t.Fatalf("orphan continuation left at column 2: %+v", got)
+	}
+}
+
+func TestShellIntegrationAccessors(t *testing.T) {
+	tm := newTerm(5, 2)
+	tm.write("\x1b]133;A\x07\x1b]133;D;5\x07")
+	if got := tm.s.RowPrompt(0); got&PromptStart == 0 {
+		t.Fatalf("RowPrompt = %d", got)
+	}
+	if got := tm.s.RowExitCode(0); got != 5 {
+		t.Fatalf("RowExitCode = %d, want 5", got)
+	}
+	if got := tm.s.RowExitCode(1); got != -1 {
+		t.Fatalf("unset RowExitCode = %d, want -1", got)
+	}
+	if got := tm.s.RowExitCode(99); got != -1 {
+		t.Fatalf("out-of-range RowExitCode = %d, want -1", got)
+	}
+	if got := tm.s.ScrollbackPrompt(0); got != 0 {
+		t.Fatalf("empty scrollback prompt = %d", got)
+	}
+	if got := tm.s.ScrollbackExitCode(0); got != -1 {
+		t.Fatalf("empty scrollback exit = %d, want -1", got)
+	}
+}

@@ -7,7 +7,8 @@ Checklist items land with their `docs/PROTOCOL.md` row and tests.
 
 - [x] Repository scaffolding: module, docs, CI, lint, Makefile
 - [x] Architecture, testing, security docs and ADRs
-- [ ] Pin tool versions via `go get -tool` (golangci-lint, gofumpt)
+- [x] Pin tool versions (golangci-lint, gofumpt, goimports) in the Makefile and
+  CI; no `@latest`
 - [ ] CI green on macOS and Linux
 
 ## M1 — VT core (headless) — complete
@@ -22,10 +23,15 @@ Checklist items land with their `docs/PROTOCOL.md` row and tests.
 - [x] Terminal responses: DA1/DA2/DA3, DSR, DECRQM, DECRQSS, XTGETTCAP, XTVERSION
 - [x] Scrollback ring buffer and damage tracking
 - [x] Golden harness + `FuzzParser` + chunk-invariance fuzz
+- [x] Machine-checked protocol contract: `TestProtocolCoverage` verifies every
+  v1 ID in `docs/PROTOCOL.md` against an existing test
+- [x] Bounded `FuzzOSC`, `FuzzDCS` and `FuzzAPC` targets with result caps
 - [x] Headless conformance fixtures; parser benchmark ≥ 20 MB/s
 
-Measured on an M4 (arm64): ASCII 112 MB/s, SGR 196 MB/s, OSC 141 MB/s,
-UTF-8 21 MB/s; zero allocations on the ASCII/SGR/control hot paths.
+Measured on an M4 (arm64) with the current benchmarks, which drain events and
+damage each iteration: ASCII 109 MB/s, SGR 193 MB/s, OSC 119 MB/s, UTF-8
+27 MB/s. The drain adds 320 B and 1 alloc per iteration on the ASCII/SGR/control
+inputs; the parser benchmark without the drain reported zero allocations.
 
 **Exit:** met. `make test`, `make conformance`, `make fuzz-short` and
 `make bench` are live, and every protocol behavior has a named test.
@@ -79,6 +85,8 @@ manual step before M3 sign-off.
   shell/PTY; `close-window` closes one; `quit` closes all
 - [x] Inline images: iTerm2 OSC 1337 `File`/`MultipartFile` and kitty graphics
   direct-stream PNG/RGB/RGBA with zlib, chunks, queries and deletion
+- [x] OSC 8 hyperlink allowlist/sanitization, underline and confirmation-gated
+  Command/Ctrl-click activation
 - [x] vttest manual run (2026-11-15; includes screen features, DECSCNM)
 - [ ] Recorded benchmark suite
 

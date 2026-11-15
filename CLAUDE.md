@@ -19,6 +19,7 @@ scrollback. Tabs, splits, search and copy mode are v2.
 | `make lint` | golangci-lint (v2 config) |
 | `make fmt` / `make fmt-check` | gofumpt + goimports check |
 | `make fuzz-short` | 30s parser fuzz run |
+| `make fuzz-all` | bounded run of every fuzz target |
 | `make conformance` | protocol conformance fixtures |
 | `make esctest2` | headless esctest2 suite, one fresh session per class |
 | `make vtdiff` | curated differential tests against tuitest's emulator |

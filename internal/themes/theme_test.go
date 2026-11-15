@@ -1,6 +1,7 @@
 package themes
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -124,6 +125,12 @@ func TestNames(t *testing.T) {
 			t.Fatalf("Names() repeats %q", names[i])
 		}
 	}
+	for _, name := range names {
+		lower := strings.ToLower(name)
+		if lower == "license" || lower == "provenance" || strings.HasSuffix(lower, ".go") || strings.HasSuffix(lower, ".md") {
+			t.Fatalf("Names() includes non-theme file %q", name)
+		}
+	}
 	want := map[string]bool{
 		"apprentice":       true,
 		"default":          true,
@@ -171,6 +178,14 @@ func TestLoadFileFormats(t *testing.T) {
 			path: "testdata/kitty/apprentice",
 			want: Theme{
 				Name: "apprentice", Foreground: "#bcbcbc", Background: "#262626",
+				Cursor: "#bcbcbc", Selection: "#87afd7", Palette: apprenticePalette,
+			},
+		},
+		{
+			name: "kitty whitespace directives",
+			path: "testdata/kitty/whitespace",
+			want: Theme{
+				Name: "whitespace", Foreground: "#bcbcbc", Background: "#262626",
 				Cursor: "#bcbcbc", Selection: "#87afd7", Palette: apprenticePalette,
 			},
 		},
@@ -231,6 +246,7 @@ func TestLoadFileFormats(t *testing.T) {
 func TestLoadFileSniffsUnknownExtension(t *testing.T) {
 	sources := []string{
 		"testdata/kitty/apprentice.conf",
+		"testdata/kitty/whitespace",
 		"testdata/ghostty/apprentice.toml",
 		"testdata/yaml/apprentice.yaml",
 		"testdata/iterm/apprentice.itermcolors",
@@ -431,6 +447,156 @@ func TestLoadFileKittyUnknownKeysIgnored(t *testing.T) {
 	}
 	if got.Palette[15] != "#ddeeff" {
 		t.Errorf("palette[15] = %q", got.Palette[15])
+	}
+}
+
+func TestParseKittyWhitespaceAndEqualForms(t *testing.T) {
+	tests := []struct {
+		name    string
+		content string
+	}{
+		{
+			name: "whitespace",
+			content: "background #010203\n" +
+				"foreground #040506\n" +
+				"cursor #070809\n" +
+				"selection_background #0a0b0c\n" +
+				"color2 #aabbcc\n" +
+				"palette 3=#ddeeff\n",
+		},
+		{
+			name: "equals",
+			content: "background = #010203\n" +
+				"foreground = #040506\n" +
+				"cursor = #070809\n" +
+				"selection_background = #0a0b0c\n" +
+				"color2 = #aabbcc\n" +
+				"palette = 3=#ddeeff\n",
+		},
+		{
+			name: "mixed",
+			content: "background = #010203\n" +
+				"foreground #040506\n" +
+				"cursor\t#070809\n" +
+				"color2 #aabbcc\n" +
+				"palette\t3=#ddeeff\n",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := parseKitty([]byte(tt.content), "test")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.Background != "#010203" || got.Foreground != "#040506" {
+				t.Errorf("background/foreground = %q/%q", got.Background, got.Foreground)
+			}
+			if got.Cursor != "#070809" {
+				t.Errorf("cursor = %q", got.Cursor)
+			}
+			if got.Palette[2] != "#aabbcc" {
+				t.Errorf("palette[2] = %q", got.Palette[2])
+			}
+			if got.Palette[3] != "#ddeeff" {
+				t.Errorf("palette[3] = %q", got.Palette[3])
+			}
+		})
+	}
+}
+
+func TestSniffWhitespaceKittyWithRGB(t *testing.T) {
+	// The "rgb:" colon must not make the YAML sniffer claim this file.
+	content := "foreground rgb:ff/ff/ff\nbackground rgb:00/00/00\ncursor rgb:ff/00/00\n"
+	got, err := sniffContent([]byte(content), "theme")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Foreground != "#ffffff" || got.Background != "#000000" || got.Cursor != "#ff0000" {
+		t.Fatalf("sniffed theme = %#v", got)
+	}
+}
+
+func TestCleanName(t *testing.T) {
+	valid := map[string]string{
+		//nolint:gocritic // intentionally padded input
+		"  Rose Pine Moon ": "Rose Pine Moon",
+		"apprentice":        "apprentice",
+	}
+	for in, want := range valid {
+		got, err := CleanName(in)
+		if err != nil {
+			t.Errorf("CleanName(%q): %v", in, err)
+			continue
+		}
+		if got != want {
+			t.Errorf("CleanName(%q) = %q, want %q", in, got, want)
+		}
+	}
+	for _, in := range []string{"", "   ", "..", "../secret", "a/b", `a\b`, "foo..bar", "."} {
+		if got, err := CleanName(in); err == nil {
+			t.Errorf("CleanName(%q) = %q, want error", in, got)
+		}
+	}
+}
+
+func TestLoadBuiltinUnknownAndInvalid(t *testing.T) {
+	if _, err := LoadBuiltin("Definitely Not A Theme"); !errors.Is(err, ErrUnknownTheme) {
+		t.Fatalf("unknown theme error = %v, want ErrUnknownTheme", err)
+	}
+	if _, err := LoadBuiltin("../escape"); err == nil || errors.Is(err, ErrUnknownTheme) {
+		t.Fatalf("invalid name error = %v, want a validation error", err)
+	}
+	if _, ok := Builtin("../escape"); ok {
+		t.Fatal("Builtin accepted an invalid name")
+	}
+}
+
+func TestLoadFileRequiresRegularFile(t *testing.T) {
+	dir := t.TempDir()
+	if _, err := LoadFile(dir); err == nil || !strings.Contains(err.Error(), "regular file") {
+		t.Fatalf("directory error = %v, want not-a-regular-file", err)
+	}
+}
+
+func TestLoadFileRejectsBinaryPlist(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "theme.terminal")
+	if err := os.WriteFile(path, []byte("bplist00not really a plist"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, err := LoadFile(path)
+	if err == nil || !strings.Contains(err.Error(), "binary property list") {
+		t.Fatalf("binary plist error = %v", err)
+	}
+	if _, err := sniffContent([]byte("bplist00junk"), "theme"); err == nil || !strings.Contains(err.Error(), "binary") {
+		t.Fatalf("sniffed binary plist error = %v", err)
+	}
+}
+
+func TestThemeNameTrimmed(t *testing.T) {
+	if got := themeName("/tmp/ theme .conf"); got != "theme" {
+		t.Fatalf("themeName = %q, want %q", got, "theme")
+	}
+}
+
+func TestBplistResolveVisitBudget(t *testing.T) {
+	// A shared-reference chain: every level points at the next one twice.
+	// 40 levels stay under the depth cap but expand to 2^40 nodes without the
+	// visit budget.
+	const levels = 40
+	objects := make([]bpObject, levels+1)
+	for i := 0; i < levels; i++ {
+		objects[i] = bpObject{kind: bpArrayKind, refs: []uint64{uint64(i + 1), uint64(i + 1)}}
+	}
+	objects[levels] = bpObject{kind: bpNullKind}
+	r := &bpReader{objects: objects}
+	if _, err := r.resolve(0, 0); err == nil || !strings.Contains(err.Error(), "object visits") {
+		t.Fatalf("resolve error = %v, want visit budget", err)
+	}
+
+	// A direct cycle is caught by the depth cap instead.
+	cyclic := &bpReader{objects: []bpObject{{kind: bpArrayKind, refs: []uint64{0}}}}
+	if _, err := cyclic.resolve(0, 0); err == nil || !strings.Contains(err.Error(), "nesting") {
+		t.Fatalf("cyclic resolve error = %v, want depth limit", err)
 	}
 }
 

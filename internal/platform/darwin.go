@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/url"
 	"os/exec"
 	"strings"
 	"time"
@@ -16,6 +17,7 @@ import (
 
 const (
 	osascriptPath = "/usr/bin/osascript"
+	openPath      = "/usr/bin/open"
 
 	// confirmTimeout bounds how long a confirmation dialog may wait for the
 	// user. It is deliberately long; the dialog is modal and the goroutine is
@@ -136,6 +138,34 @@ func (s *darwinSystem) Beep() error {
 		return fmt.Errorf("platform: beep: %w", err)
 	}
 	return nil
+}
+
+// OpenURL opens an http, https or mailto URL with the default macOS handler.
+// The scheme is checked again here so a future caller cannot bypass the core's
+// hyperlink policy.
+func (s *darwinSystem) OpenURL(raw string) error {
+	if !openableURL(raw) {
+		return errors.New("platform: refusing to open a non-http(s)/mailto URL")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), effectTimeout)
+	defer cancel()
+	if _, err := s.run(ctx, openPath, raw); err != nil {
+		return fmt.Errorf("platform: open url: %w", err)
+	}
+	return nil
+}
+
+func openableURL(raw string) bool {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return false
+	}
+	switch strings.ToLower(u.Scheme) {
+	case "http", "https", "mailto":
+		return true
+	default:
+		return false
+	}
 }
 
 // PromptText asks the user for a line of text, such as a search query.

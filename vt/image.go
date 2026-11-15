@@ -23,6 +23,9 @@ const (
 	maxImageDimension   = 16384
 	maxImageCols        = 1000
 	maxImageRows        = 500
+	// maxImagePlacements mirrors the UI's placement budget. The core keeps the
+	// same number so it can tell the application which anchor it dropped.
+	maxImagePlacements = 32
 	// fallbackImageCellW/H keep image sizing useful before the UI has reported
 	// real cell metrics (for example in headless tests).
 	fallbackImageCellW = 8
@@ -31,11 +34,13 @@ const (
 
 // screenImagePlacement is the anchor the core keeps so reflow can move an
 // image with its line. row is monotonic (scrollback pushes plus cursor row).
+// alt marks a placement made on the alternate screen, which is never reflowed.
 type screenImagePlacement struct {
 	key         uint32
 	imageID     uint32
 	placementID uint32
 	row, col    int
+	alt         bool
 }
 
 type storedImage struct {
@@ -54,7 +59,9 @@ type kittyTransfer struct {
 type itermTransfer struct {
 	active bool
 	params map[string]string
-	data   []byte
+	// data holds the raw base64 text accumulated across FilePart chunks. It is
+	// decoded once at FileEnd so chunk boundaries need not align to 4 bytes.
+	data []byte
 }
 
 // clearImages drops every transmitted image and any partial transfer.
@@ -146,22 +153,34 @@ func imageDimensions(data []byte, format string, width, height int) (int, int, b
 // emitPlacedImage sends a placement to the application and advances the cursor
 // when the protocol asks for it. DocumentRow is monotonic across scrollback
 // growth and eviction; the UI subtracts the current evicted count.
+//
+// Data is not copied: the event references the caller's slice, which must not
+// be mutated after this call. Every producer here passes a freshly decoded or
+// stored buffer that the core itself never rewrites.
 func (s *Screen) emitPlacedImage(data []byte, format string, srcW, srcH, dispW, dispH, cols, rows, xoff, yoff, z int, id, placement uint32, moveCursor bool) {
 	if cols < 1 || rows < 1 || srcW < 1 || srcH < 1 || dispW < 1 || dispH < 1 {
 		return
 	}
 	cols = min(cols, maxImageCols)
 	rows = min(rows, maxImageRows)
-	s.imagePlaced = true
 	row := s.scrollback.total + s.cursor.y
-	key := s.registerImagePlacement(id, placement, row, s.cursor.x)
-	copied := append([]byte(nil), data...)
-	s.emit(Event{Kind: EventImage, Image: &ImageEvent{
+	key := s.nextImageKey + 1
+	if key == 0 {
+		key = 1
+	}
+	// Make room first so the drop events precede the new placement. An anchor
+	// dropped here is still remembered by the UI; the keyed delete removes it.
+	for len(s.imagePlacements) >= maxImagePlacements {
+		old := s.imagePlacements[0]
+		s.imagePlacements = append(s.imagePlacements[:0], s.imagePlacements[1:]...)
+		s.emit(Event{Kind: EventImage, Image: &ImageEvent{Action: ImageDelete, Key: old.key}})
+	}
+	queued := s.emit(Event{Kind: EventImage, Image: &ImageEvent{
 		Action:        ImagePut,
 		Key:           key,
 		ID:            id,
 		PlacementID:   placement,
-		Data:          copied,
+		Data:          data,
 		Format:        format,
 		Width:         srcW,
 		Height:        srcH,
@@ -175,6 +194,18 @@ func (s *Screen) emitPlacedImage(data []byte, format string, srcW, srcH, dispW, 
 		YOffset:       yoff,
 		Z:             z,
 	}})
+	if !queued {
+		// The application never saw this placement, so do not record an anchor
+		// it cannot match and do not move the cursor past an image that was not
+		// displayed.
+		return
+	}
+	s.imagePlaced = true
+	s.nextImageKey = key
+	s.imagePlacements = append(s.imagePlacements, screenImagePlacement{
+		key: key, imageID: id, placementID: placement, row: row, col: s.cursor.x,
+		alt: s.usingAlt,
+	})
 	if moveCursor {
 		s.advanceImageCursor(rows)
 	}
@@ -205,21 +236,8 @@ func (s *Screen) emitImageDelete(id, placement uint32) {
 
 func (s *Screen) emitImageDeleteAll() {
 	s.imagePlacements = nil
+	s.imagePlaced = false
 	s.emit(Event{Kind: EventImage, Image: &ImageEvent{Action: ImageDeleteAll}})
-}
-
-func (s *Screen) registerImagePlacement(id, placement uint32, row, col int) uint32 {
-	for len(s.imagePlacements) >= 32 {
-		s.imagePlacements = append(s.imagePlacements[:0], s.imagePlacements[1:]...)
-	}
-	s.nextImageKey++
-	if s.nextImageKey == 0 {
-		s.nextImageKey = 1
-	}
-	s.imagePlacements = append(s.imagePlacements, screenImagePlacement{
-		key: s.nextImageKey, imageID: id, placementID: placement, row: row, col: col,
-	})
-	return s.nextImageKey
 }
 
 func (s *Screen) removeImagePlacements(id, placement uint32) {
@@ -248,6 +266,13 @@ func (s *Screen) imageAnchors() []reflowCursor {
 	evicted := s.scrollback.total - s.scrollback.len()
 	anchors := make([]reflowCursor, len(s.imagePlacements))
 	for i, p := range s.imagePlacements {
+		if p.alt {
+			// Alternate-screen placements are anchored to the fixed-size alt
+			// buffer, not the primary document. The reflow must leave them
+			// alone; applyMovedImages keeps them.
+			anchors[i] = reflowCursor{y: -1, x: p.col}
+			continue
+		}
 		anchors[i] = reflowCursor{y: p.row - evicted, x: p.col}
 	}
 	return anchors
@@ -262,6 +287,11 @@ func (s *Screen) applyMovedImages(moved []reflowCursor) {
 	evicted := s.scrollback.total - s.scrollback.len()
 	kept := s.imagePlacements[:0]
 	for i, p := range s.imagePlacements {
+		if p.alt {
+			// Not part of the primary reflow; keep it untouched.
+			kept = append(kept, p)
+			continue
+		}
 		if i >= len(moved) || moved[i].y < 0 {
 			s.emit(Event{Kind: EventImage, Image: &ImageEvent{Action: ImageDelete, Key: p.key}})
 			continue
@@ -349,20 +379,18 @@ func decodeImageBase64(text string) ([]byte, bool) {
 	return decoded, true
 }
 
+// appendITermPart accumulates raw base64 text. Chunks need not end on a
+// 4-byte boundary, so decoding happens once in finishITerm rather than per
+// part; the encoded-size cap still bounds the buffer.
 func (s *Screen) appendITermPart(text string) {
 	if !s.itermChunk.active {
 		return
 	}
-	data, ok := decodeImageBase64(text)
-	if !ok {
+	if len(s.itermChunk.data)+len(text) > maxImageBytes*4/3+8 {
 		s.itermChunk = itermTransfer{}
 		return
 	}
-	if len(s.itermChunk.data)+len(data) > maxImageBytes {
-		s.itermChunk = itermTransfer{}
-		return
-	}
-	s.itermChunk.data = append(s.itermChunk.data, data...)
+	s.itermChunk.data = append(s.itermChunk.data, text...)
 }
 
 func (s *Screen) finishITerm() {
@@ -371,11 +399,16 @@ func (s *Screen) finishITerm() {
 		return
 	}
 	params := s.itermChunk.params
-	data := s.itermChunk.data
+	text := s.itermChunk.data
 	s.itermChunk = itermTransfer{}
-	if len(data) > 0 {
-		s.placeITerm(params, data)
+	if len(text) == 0 {
+		return
 	}
+	data, ok := decodeImageBase64(string(text))
+	if !ok {
+		return
+	}
+	s.placeITerm(params, data)
 }
 
 func (s *Screen) placeITerm(params map[string]string, data []byte) {
@@ -478,7 +511,10 @@ func (s *Screen) apcDispatch(payload []byte) {
 
 func parseKittyControls(text string) map[string]string {
 	controls := map[string]string{}
-	for _, field := range strings.Split(text, ",") {
+	// A graphics command has a handful of controls; bound the split so a
+	// comma flood cannot allocate an unbounded map.
+	const maxControlFields = 64
+	for _, field := range strings.SplitN(text, ",", maxControlFields+1) {
 		if field == "" {
 			continue
 		}

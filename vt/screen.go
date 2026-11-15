@@ -9,6 +9,19 @@ import (
 // DefaultScrollback is the number of lines retained by default.
 const DefaultScrollback = 10000
 
+// Resource caps for data the core hands back to its caller. Terminal output is
+// untrusted, so a single Write cannot grow the reply buffer or the pending
+// event queue without bound.
+const (
+	// maxReplyBytes bounds the bytes returned by one Write call.
+	maxReplyBytes = 1 << 20
+	// maxPendingEvents bounds the events queued for DrainEvents.
+	maxPendingEvents = 1024
+	// maxPendingImageBytes bounds the encoded image data referenced by queued
+	// image events. Delete and move events carry no data and are not counted.
+	maxPendingImageBytes = 64 << 20
+)
+
 // Line is one row of a grid or of the scrollback.
 //
 // Cells is owned by the screen. Callers may read it but must not modify it.
@@ -30,7 +43,9 @@ func newLine(cols int, blank Cell) Line {
 	for i := range cells {
 		cells[i] = blank
 	}
-	return Line{Cells: cells}
+	// ExitCode is -1 until OSC 133;D stores one, so RowExitCode and
+	// ScrollbackExitCode can distinguish "unset" from "exited 0".
+	return Line{Cells: cells, ExitCode: -1}
 }
 
 func newGrid(cols, rows int, blank Cell) grid {
@@ -78,6 +93,14 @@ func (r *scrollback) clear() {
 	r.lines = nil
 	r.start = 0
 	r.total = 0
+}
+
+// clearRetained drops the retained lines but keeps the cumulative push
+// counter. ED 3 (and DECSED 3) clear the scrollback without resetting the
+// document, so selections and image placements keep their absolute coordinates.
+func (r *scrollback) clearRetained() {
+	r.lines = nil
+	r.start = 0
 }
 
 func (r *scrollback) resize(maxLines int) {
@@ -192,7 +215,12 @@ type Screen struct {
 	// colorsConfigured is set once a caller (session.Config.Init) supplies
 	// theme colors; a later RIS restores those instead of built-in defaults.
 	colorsConfigured bool
-	special          [16]Color
+	// configuredPalette snapshots the palette that was current when
+	// SetDefaultColors was called (config applies the theme palette first).
+	// OSC 104 and RIS restore this instead of the built-in palette.
+	configuredPalette Palette
+	paletteConfigured bool
+	special           [16]Color
 
 	tabs []bool
 
@@ -219,6 +247,9 @@ type Screen struct {
 
 	replies []byte
 	events  []Event
+	// pendingImageBytes counts the image payload bytes referenced by events
+	// that have not been drained yet.
+	pendingImageBytes int
 
 	// Inline graphics state. Kit transferred images are kept by id for later
 	// kitty a=p placements; the other fields assemble chunked transfers.
@@ -411,6 +442,16 @@ func (s *Screen) RowPrompt(y int) PromptMark {
 	return g.lines[y].Prompt
 }
 
+// RowExitCode returns the shell-integration exit code stored on row y, or -1
+// when the row exists but carries no OSC 133;D code.
+func (s *Screen) RowExitCode(y int) int {
+	g := s.grid()
+	if y < 0 || y >= g.rows {
+		return -1
+	}
+	return g.lines[y].ExitCode
+}
+
 // ScrollbackLen returns the number of retained scrollback lines.
 func (s *Screen) ScrollbackLen() int { return s.scrollback.len() }
 
@@ -431,6 +472,26 @@ func (s *Screen) ScrollbackWrapped(i int) bool {
 		return false
 	}
 	return l.Wrapped
+}
+
+// ScrollbackPrompt returns the shell-integration marks stored on scrollback
+// line i (0 = oldest).
+func (s *Screen) ScrollbackPrompt(i int) PromptMark {
+	l := s.scrollback.at(i)
+	if l == nil {
+		return 0
+	}
+	return l.Prompt
+}
+
+// ScrollbackExitCode returns the shell-integration exit code stored on
+// scrollback line i (0 = oldest), or -1 when the line does not exist.
+func (s *Screen) ScrollbackExitCode(i int) int {
+	l := s.scrollback.at(i)
+	if l == nil {
+		return -1
+	}
+	return l.ExitCode
 }
 
 // ScrollbackTotal counts lines pushed into the scrollback since the screen was
@@ -454,8 +515,12 @@ func (s *Screen) TakeDamage() Damage {
 	return d
 }
 
-// DrainEvents returns and clears pending application-level events.
+// DrainEvents returns and clears pending application-level events. The
+// returned events and any image data they reference remain valid and are
+// immutable; draining releases the core's pending image byte budget even if
+// the caller keeps the slice.
 func (s *Screen) DrainEvents() []Event {
+	s.pendingImageBytes = 0
 	if len(s.events) == 0 {
 		return nil
 	}
@@ -481,7 +546,9 @@ func (s *Screen) SetCellSize(pxW, pxH int) {
 }
 
 // SetDefaultColors overrides the theme default colors. OSC 110/111/112 reset to
-// these values.
+// these values. Callers that also provide a theme palette (session.Config.Init
+// calls SetPaletteColor first) get that palette captured here so RIS and
+// ResetPalette can restore it instead of the built-in xterm palette.
 func (s *Screen) SetDefaultColors(fg, bg, cursor Color) {
 	s.defaultFG = fg
 	s.defaultBG = bg
@@ -489,8 +556,39 @@ func (s *Screen) SetDefaultColors(fg, bg, cursor Color) {
 	s.initialFG = fg
 	s.initialBG = bg
 	s.initialCursor = cursor
+	s.configuredPalette = s.palette
+	s.paletteConfigured = true
 	s.colorsConfigured = true
 	s.fullDirty = true
+}
+
+// ConfiguredPalette returns the palette captured by SetDefaultColors, or the
+// built-in xterm palette when no theme palette has been supplied. OSC 104
+// resets entries from this table so an application's palette reset cannot
+// discard the user's theme.
+func (s *Screen) ConfiguredPalette() Palette {
+	if s.paletteConfigured {
+		return s.configuredPalette
+	}
+	return DefaultPalette()
+}
+
+// ResetPalette restores every palette entry to the configured palette. This is
+// the behavior OSC 104 with no indices needs.
+func (s *Screen) ResetPalette() {
+	s.palette = s.ConfiguredPalette()
+	s.markAllDirty()
+}
+
+// ResetPaletteColor restores one palette entry to the configured palette. This
+// is the behavior OSC 104;i needs.
+func (s *Screen) ResetPaletteColor(i uint8) {
+	if s.paletteConfigured {
+		s.palette.Set(i, s.configuredPalette[i])
+	} else {
+		s.palette.Set(i, DefaultPalette()[i])
+	}
+	s.markAllDirty()
 }
 
 // Reset performs a full terminal reset (RIS).
@@ -552,7 +650,9 @@ func (s *Screen) reset() {
 		s.cols = 80
 	}
 	s.scrollback.clear()
-	s.palette = DefaultPalette()
+	// A full reset drops application palette changes but keeps the palette the
+	// theme configured (or the built-in xterm palette when none was supplied).
+	s.palette = s.ConfiguredPalette()
 	for i := range s.special {
 		s.special[i] = RGBColor(0xff, 0xff, 0xff)
 	}
@@ -569,6 +669,10 @@ func (s *Screen) reset() {
 	s.charset = 0
 	s.usingAlt = false
 	s.resetState()
+	// Cluster and link ids are indices into tables owned by the screen; a reset
+	// drops the grid, so the tables must be dropped with it.
+	s.clusters.clear()
+	s.links.clear()
 	hadImages := s.imagePlaced || len(s.kittyImages) > 0 || s.kittyChunk.active || s.itermChunk.active
 	s.clearImages()
 	if hadImages {
@@ -636,6 +740,20 @@ func (s *Screen) resetTabs() {
 	}
 }
 
+// resizeTabs keeps application tab stops across a width change. Existing
+// columns keep their value; only columns added by the resize get the default
+// every-8 stop. A height-only resize leaves tabs untouched.
+func (s *Screen) resizeTabs(cols int) {
+	old := s.tabs
+	s.tabs = make([]bool, cols)
+	copy(s.tabs, old)
+	for x := len(old); x < cols; x++ {
+		if x > 0 && x%8 == 0 {
+			s.tabs[x] = true
+		}
+	}
+}
+
 func (s *Screen) markRow(y int) {
 	if y >= 0 && y < len(s.dirty) {
 		s.dirty[y] = true
@@ -656,11 +774,45 @@ func (s *Screen) markRows(from, to int) {
 
 func (s *Screen) markAllDirty() { s.fullDirty = true }
 
-func (s *Screen) replyf(format string, args ...any) {
-	s.replies = fmt.Appendf(s.replies, format, args...)
+// invalidatePending drops the pending-wrap flag and the pending grapheme
+// cluster. Any operation that rewrites cells out from under the write cursor
+// must call it: otherwise a subsequent print can wrap early or extend a cluster
+// that no longer sits at the remembered coordinates.
+func (s *Screen) invalidatePending() {
+	s.cursor.pendingWrap = false
+	s.pending.valid = false
 }
 
-func (s *Screen) emit(e Event) { s.events = append(s.events, e) }
+func (s *Screen) replyf(format string, args ...any) {
+	if len(s.replies) >= maxReplyBytes {
+		return
+	}
+	// Format into a temporary so a reply that would cross the cap is dropped
+	// whole instead of leaving a truncated sequence.
+	msg := fmt.Appendf(nil, format, args...)
+	if len(s.replies)+len(msg) > maxReplyBytes {
+		return
+	}
+	s.replies = append(s.replies, msg...)
+}
+
+// emit queues one event. It reports whether the event was queued; callers that
+// keep state mirrored by the application (image placements) must not record it
+// when emit returns false. The event and its payload are immutable once queued:
+// the core never rewrites Data.
+func (s *Screen) emit(e Event) bool {
+	if len(s.events) >= maxPendingEvents {
+		return false
+	}
+	if e.Kind == EventImage && e.Image != nil && len(e.Image.Data) > 0 {
+		if s.pendingImageBytes+len(e.Image.Data) > maxPendingImageBytes {
+			return false
+		}
+		s.pendingImageBytes += len(e.Image.Data)
+	}
+	s.events = append(s.events, e)
+	return true
+}
 
 // --- cursor ---------------------------------------------------------------
 
@@ -789,7 +941,13 @@ func (s *Screen) backspace() {
 }
 
 // moveBack applies n backspace moves; CUB uses it when reverse wrap is active.
+// The count is clamped to the number of cells on the screen: a larger request
+// wraps back over the same cells, while a cross-line reverse wrap must be able
+// to traverse several rows.
 func (s *Screen) moveBack(n int) {
+	if limit := s.cols * s.rows; n > limit {
+		n = limit
+	}
 	for i := 0; i < n; i++ {
 		s.backspace()
 	}
@@ -810,6 +968,11 @@ func (s *Screen) tabForward(n int) {
 	}
 	if n < 1 {
 		n = 1
+	}
+	// A tab can advance at most to the right margin, so anything beyond one
+	// screen width is redundant.
+	if n > s.cols {
+		n = s.cols
 	}
 	limit := s.right
 	if limit >= s.cols {
@@ -832,6 +995,9 @@ func (s *Screen) tabForward(n int) {
 func (s *Screen) tabBackward(n int) {
 	if n < 1 {
 		n = 1
+	}
+	if n > s.cols {
+		n = s.cols
 	}
 	for i := 0; i < n; i++ {
 		x := s.cursor.x - 1
@@ -938,6 +1104,7 @@ func (s *Screen) nextLine() {
 }
 
 func (s *Screen) scrollUp(n int) {
+	s.invalidatePending()
 	g := s.grid()
 	top, bottom := s.top, s.bottom
 	if top < 0 {
@@ -971,6 +1138,7 @@ func (s *Screen) scrollUp(n int) {
 }
 
 func (s *Screen) scrollDown(n int) {
+	s.invalidatePending()
 	g := s.grid()
 	top, bottom := s.top, s.bottom
 	if top < 0 {
@@ -1011,6 +1179,9 @@ func (s *Screen) scrollRegionUp(g *grid, top, bottom, n int) {
 			g.lines[bottom].Cells[x] = blank
 		}
 	}
+	for y := top; y <= bottom; y++ {
+		fixWideLine(g.lines[y].Cells, blank)
+	}
 	s.markRows(top, bottom)
 }
 
@@ -1024,6 +1195,9 @@ func (s *Screen) scrollRegionDown(g *grid, top, bottom, n int) {
 		for x := s.left; x <= s.right && x < g.cols; x++ {
 			g.lines[top].Cells[x] = blank
 		}
+	}
+	for y := top; y <= bottom; y++ {
+		fixWideLine(g.lines[y].Cells, blank)
 	}
 	s.markRows(top, bottom)
 }
@@ -1053,6 +1227,11 @@ func (s *Screen) insertLines(n int) {
 				g.lines[yy].Cells[x] = blank
 			}
 		}
+		// Scrolling only part of each row can split a wide glyph straddling a
+		// margin; blank any orphaned half so the grid stays consistent.
+		for yy := y; yy <= s.bottom; yy++ {
+			fixWideLine(g.lines[yy].Cells, blank)
+		}
 	} else {
 		copy(g.lines[y+n:s.bottom+1], g.lines[y:s.bottom+1-n])
 		for i := 0; i < n; i++ {
@@ -1061,8 +1240,7 @@ func (s *Screen) insertLines(n int) {
 	}
 	s.markRows(y, s.bottom)
 	s.cursor.x = s.left
-	s.cursor.pendingWrap = false
-	s.pending.valid = false
+	s.invalidatePending()
 }
 
 func (s *Screen) deleteLines(n int) {
@@ -1090,6 +1268,9 @@ func (s *Screen) deleteLines(n int) {
 				g.lines[yy].Cells[x] = blank
 			}
 		}
+		for yy := y; yy <= s.bottom; yy++ {
+			fixWideLine(g.lines[yy].Cells, blank)
+		}
 	} else {
 		copy(g.lines[y:s.bottom+1-n], g.lines[y+n:s.bottom+1])
 		for i := s.bottom - n + 1; i <= s.bottom; i++ {
@@ -1098,8 +1279,7 @@ func (s *Screen) deleteLines(n int) {
 	}
 	s.markRows(y, s.bottom)
 	s.cursor.x = s.left
-	s.cursor.pendingWrap = false
-	s.pending.valid = false
+	s.invalidatePending()
 }
 
 // regionalMargins reports whether left/right margins are active and narrower
@@ -1111,6 +1291,7 @@ func (s *Screen) regionalMargins() bool {
 // --- horizontal editing ---------------------------------------------------
 
 func (s *Screen) insertChars(n int) {
+	s.invalidatePending()
 	y := s.cursor.y
 	x := s.cursor.x
 	if y < 0 || y >= s.rows || x < 0 || x > s.right {
@@ -1136,6 +1317,7 @@ func (s *Screen) insertChars(n int) {
 }
 
 func (s *Screen) deleteChars(n int) {
+	s.invalidatePending()
 	y := s.cursor.y
 	x := s.cursor.x
 	if y < 0 || y >= s.rows || x < 0 || x > s.right {
@@ -1161,6 +1343,7 @@ func (s *Screen) deleteChars(n int) {
 }
 
 func (s *Screen) eraseChars(n int) {
+	s.invalidatePending()
 	y := s.cursor.y
 	x := s.cursor.x
 	if y < 0 || y >= s.rows || x < 0 || x >= s.cols {
@@ -1182,7 +1365,7 @@ func (s *Screen) eraseChars(n int) {
 		}
 		line.Cells[i] = s.eraseCell()
 	}
-	fixWideLine(line.Cells, s.eraseCell())
+	repairWideLine(line.Cells, s.eraseCell())
 	s.markRow(y)
 }
 
@@ -1201,6 +1384,27 @@ func fixWideLine(cells []Cell, blank Cell) {
 			}
 		}
 	}
+}
+
+// isProtectedCell reports whether an erase must skip c. ISO SPA/EPA and DECSCA
+// protection are tracked separately but both block the matching erase.
+func isProtectedCell(c Cell) bool {
+	return c.Attr&(AttrProtected|AttrDecProtected) != 0
+}
+
+// repairWideLine keeps a protected wide glyph whole and then blanks any
+// orphaned half. A continuation cell carries no attribute bits, so a selective
+// erase that skips the protected base still blanks the continuation; without
+// this repair fixWideLine would blank the protected base as an orphan.
+func repairWideLine(cells []Cell, blank Cell) {
+	for i := 0; i < len(cells); i++ {
+		if cells[i].Width == 2 && isProtectedCell(cells[i]) {
+			if i+1 < len(cells) && cells[i+1].Width != 0 {
+				cells[i+1] = Cell{Width: 0, BG: cells[i].BG, Link: cells[i].Link}
+			}
+		}
+	}
+	fixWideLine(cells, blank)
 }
 
 // --- erase ----------------------------------------------------------------
@@ -1229,10 +1433,29 @@ func (s *Screen) eraseDisplay(mode int) {
 		s.markAllDirty()
 	case 3:
 		if !s.usingAlt {
-			s.scrollback.clear()
+			s.clearScrollback()
 		}
 	}
-	s.pending.valid = false
+	s.invalidatePending()
+}
+
+// clearScrollback implements ED 3: drop the retained scrollback without
+// resetting the document. ScrollbackTotal stays monotonic so selections and
+// image anchors keep their absolute coordinates. Image placements that lived
+// in the cleared lines are deleted and the application is told about each one.
+func (s *Screen) clearScrollback() {
+	evicted := s.scrollback.total - s.scrollback.len()
+	sbLen := s.scrollback.len()
+	kept := s.imagePlacements[:0]
+	for _, p := range s.imagePlacements {
+		if !p.alt && p.row-evicted < sbLen {
+			s.emit(Event{Kind: EventImage, Image: &ImageEvent{Action: ImageDelete, Key: p.key}})
+			continue
+		}
+		kept = append(kept, p)
+	}
+	s.imagePlacements = kept
+	s.scrollback.clearRetained()
 }
 
 func (s *Screen) eraseLine(mode int) {
@@ -1247,7 +1470,7 @@ func (s *Screen) eraseLine(mode int) {
 		s.clearLine(&g.lines[y], s.eraseCell())
 	}
 	s.markRow(y)
-	s.pending.valid = false
+	s.invalidatePending()
 }
 
 // clearLine blanks a line in place so repeated erases do not allocate.
@@ -1258,9 +1481,10 @@ func (s *Screen) clearLine(line *Line, blank Cell) {
 		}
 		line.Cells[i] = blank
 	}
+	repairWideLine(line.Cells, blank)
 	line.Wrapped = false
 	line.Prompt = 0
-	line.ExitCode = 0
+	line.ExitCode = -1
 }
 
 func (s *Screen) eraseCellsInLine(y, from, to int) {
@@ -1285,7 +1509,7 @@ func (s *Screen) eraseCellsInLine(y, from, to int) {
 		}
 		line.Cells[x] = blank
 	}
-	fixWideLine(line.Cells, blank)
+	repairWideLine(line.Cells, blank)
 }
 
 // --- printing -------------------------------------------------------------
@@ -1306,17 +1530,31 @@ func (s *Screen) printRune(r rune) {
 		s.printASCII(byte(r))
 		return
 	}
-	if s.pending.valid && r > 0x7f && s.canExtendCluster(r) {
+	// Mode 2027 controls whether runes are grouped into grapheme clusters. With
+	// it reset, each rune is placed on its own (a combining mark becomes a
+	// one-cell glyph) instead of extending the previously written cell.
+	if s.modes.GraphemeClustering && s.pending.valid && r > 0x7f && s.canExtendCluster(r) {
 		if s.tryExtendCluster(r) {
 			return
 		}
 	}
 	w := runeWidth(r)
 	if w == 0 {
+		// With clustering enabled, a mark that would exceed the per-cluster
+		// caps is dropped rather than spilling into separate cells.
+		if s.modes.GraphemeClustering && s.pending.valid {
+			base := s.pending.cluster
+			if base == "" {
+				base = string(s.pending.r)
+			}
+			if clusterAtLimit(base, r) {
+				return
+			}
+		}
 		// A combining mark with no pending base attaches to the cell under
 		// the cursor, blank or not; if there is no cell it can join (a
 		// continuation column), xterm stores it as a one-cell grapheme.
-		if s.attachCombining(r) {
+		if s.modes.GraphemeClustering && s.attachCombining(r) {
 			return
 		}
 		s.placeText(r, string(r), 1)
@@ -1341,6 +1579,9 @@ func (s *Screen) attachCombining(r rune) bool {
 	base := s.CellText(*c)
 	if base == "" {
 		base = " "
+	}
+	if clusterAtLimit(base, r) {
+		return false
 	}
 	candidate := base + string(r)
 	if !isSingleCluster(candidate) {
@@ -1395,6 +1636,16 @@ func canExtendRune(r rune) bool {
 	return false
 }
 
+// clusterAtLimit reports whether appending r to base would exceed the
+// per-cluster caps. It runs before isSingleCluster, whose cost grows with the
+// candidate string, so a combining-mark flood cannot create O(n^2) work.
+func clusterAtLimit(base string, r rune) bool {
+	if len(base)+utf8.RuneLen(r) > maxClusterBytes {
+		return true
+	}
+	return utf8.RuneCountInString(base) >= maxClusterRunes
+}
+
 func (s *Screen) pendingLastRune() rune {
 	if s.pending.cluster != "" {
 		r, _ := utf8.DecodeLastRuneInString(s.pending.cluster)
@@ -1407,6 +1658,9 @@ func (s *Screen) tryExtendCluster(r rune) bool {
 	base := s.pending.cluster
 	if base == "" {
 		base = string(s.pending.r)
+	}
+	if clusterAtLimit(base, r) {
+		return false
 	}
 	candidate := base + string(r)
 	if !isSingleCluster(candidate) {
@@ -1436,11 +1690,19 @@ func (s *Screen) tryExtendCluster(r rune) bool {
 	line.Cells[x].Width = newW
 
 	if newW > oldW {
+		// The new continuation column may land on the base of another wide
+		// glyph, orphaning its continuation one column further right. Clear
+		// that displaced continuation before overwriting the base, then repair
+		// any other half that the widening exposed.
+		if x+1 < g.cols && line.Cells[x+1].Width == 2 && x+2 < g.cols {
+			line.Cells[x+2] = s.eraseCell()
+		}
 		for i := int(oldW); i < int(newW); i++ {
 			if x+i < g.cols {
 				line.Cells[x+i] = Cell{Width: 0, BG: line.Cells[x].BG, Link: line.Cells[x].Link}
 			}
 		}
+		fixWideLine(line.Cells, s.eraseCell())
 		s.cursor.x += int(newW - oldW)
 		if s.cursor.x > s.right {
 			s.cursor.x = s.right
@@ -1452,6 +1714,7 @@ func (s *Screen) tryExtendCluster(r rune) bool {
 				line.Cells[x+i] = s.eraseCell()
 			}
 		}
+		fixWideLine(line.Cells, s.eraseCell())
 		if s.cursor.x > x+int(newW) {
 			s.cursor.x = x + int(newW)
 		}
@@ -1566,6 +1829,11 @@ func (s *Screen) repeatLast(n int) {
 	if n < 1 {
 		n = 1
 	}
+	// Repeating more cells than the screen holds cannot produce anything the
+	// visible grid can show and would let a single CSI burn arbitrary time.
+	if limit := s.cols * s.rows; n > limit {
+		n = limit
+	}
 	text := s.lastCluster
 	r := s.lastPrinted
 	if r == 0 {
@@ -1626,7 +1894,15 @@ func (s *Screen) setAltScreen(on bool) {
 	}
 	s.usingAlt = on
 	s.modes.AlternateScreen = on
-	s.pending.valid = false
+	s.invalidatePending()
+	// Placements belong to the screen that displayed them. The application
+	// clears its copy on the same transition; emit the matching delete so the
+	// core and the UI cannot drift apart.
+	if len(s.imagePlacements) > 0 || s.imagePlaced {
+		s.imagePlacements = nil
+		s.imagePlaced = false
+		s.emit(Event{Kind: EventImage, Image: &ImageEvent{Action: ImageDeleteAll}})
+	}
 	s.markAllDirty()
 }
 
@@ -1663,14 +1939,34 @@ func (s *Screen) Resize(cols, rows int) {
 	s.resizeGrid(&s.alt, cols, rows)
 	switch {
 	case cols == oldCols:
-		// Height-only resize: no wrap can change, so preserve the historical
-		// truncate/pad behavior.
-		s.resizeGrid(&s.primary, cols, rows)
+		// Height-only resize: no wrap can change. Growing appends blank rows;
+		// shrinking pushes the top rows into the scrollback and keeps the
+		// newest rows (and their prompt/exit metadata) on screen, which is
+		// what xterm does. The alternate screen has no scrollback, so its grid
+		// keeps the simple truncate/pad path above.
+		drop := 0
+		if rows < len(s.primary.lines) {
+			drop = len(s.primary.lines) - rows
+			for i := 0; i < drop; i++ {
+				s.scrollback.push(s.primary.lines[i])
+			}
+			s.primary.lines = append([]Line(nil), s.primary.lines[drop:]...)
+			s.primary.cols, s.primary.rows = cols, rows
+		} else {
+			s.resizeGrid(&s.primary, cols, rows)
+		}
 		for i := 0; i < s.scrollback.len(); i++ {
 			line := s.scrollback.at(i)
 			line.Cells = resizeCells(line.Cells, cols, defaultBlankCell())
 			fixWideLine(line.Cells, defaultBlankCell())
 		}
+		if !s.usingAlt {
+			s.cursor.y = max(s.cursor.y-drop, 0)
+		}
+		// The saved cursor is a primary-screen position too. Image anchors are
+		// monotonic document rows (push count + cursor row), so pushing top
+		// rows and moving the cursor up by the same amount leaves them valid.
+		s.savedMain.cursor.y = min(max(s.savedMain.cursor.y-drop, 0), rows-1)
 		s.clampCursor()
 	case s.usingAlt:
 		// Reflow the hidden primary screen and scrollback so leaving the
@@ -1700,10 +1996,14 @@ func (s *Screen) Resize(cols, rows int) {
 	}
 	s.dirty = make([]bool, rows)
 	s.fullDirty = true
-	s.resetTabs()
+	// Keep application tab stops; only columns added by the resize get the
+	// default stops. A height-only resize leaves the table untouched.
+	if cols != oldCols {
+		s.resizeTabs(cols)
+	}
 	s.top, s.bottom = 0, rows-1
 	s.left, s.right = 0, cols-1
-	s.pending.valid = false
+	s.invalidatePending()
 }
 
 func (s *Screen) resizeGrid(g *grid, cols, rows int) {
@@ -1867,7 +2167,7 @@ func (s *Screen) reflowPrimary(cols, rows int, live, saved reflowCursor, extra [
 		base := len(out)
 		segs := reflowCells(stream, cols, blank, anchors)
 		for k, cells := range segs {
-			line := Line{Cells: cells, Wrapped: k < len(segs)-1}
+			line := Line{Cells: cells, Wrapped: k < len(segs)-1, ExitCode: -1}
 			if k == 0 {
 				line.Prompt = all[start].Prompt
 				line.ExitCode = all[start].ExitCode
@@ -1906,14 +2206,20 @@ func (s *Screen) reflowPrimary(cols, rows int, live, saved reflowCursor, extra [
 	// Anchor the viewport at the newest lines, then move it so the live cursor
 	// is visible. The saved cursor never moves the viewport; if its line fell
 	// into the scrollback it is clamped to the visible area below.
-	split := len(out) - rows
-	if split < 0 {
-		split = 0
-	}
+	//
+	// Moving the split up to a cursor that is above the bottom-anchored window
+	// is only safe when the rows that then fall off the bottom are default
+	// padding. If they carry content, the newest lines must stay visible (the
+	// visible window always reaches the end of the stream) and the cursor
+	// clamps to the top row instead of silently dropping those rows.
+	newestSplit := max(len(out)-rows, 0)
+	split := newestSplit
 	if cursorLine >= 0 {
 		switch {
 		case cursorLine < split:
-			split = cursorLine
+			if reflowPaddingOnly(out[cursorLine+rows:]) {
+				split = cursorLine
+			}
 		case cursorLine >= split+rows:
 			split = cursorLine - rows + 1
 		}
@@ -1931,6 +2237,13 @@ func (s *Screen) reflowPrimary(cols, rows int, live, saved reflowCursor, extra [
 	}
 	for i := range extraOut {
 		if extraOut[i].y < 0 {
+			continue
+		}
+		// Rows below the visible window were dropped to keep the cursor
+		// visible (only default padding is ever dropped). An anchor there no
+		// longer has a retained row, so drop it rather than invent one.
+		if extraOut[i].y >= split+rows {
+			extraOut[i].y = -1
 			continue
 		}
 		extraOut[i].y -= dropped
@@ -1988,6 +2301,24 @@ func isReflowBlank(c Cell) bool {
 	return c.Width == 1 && c.Rune == ' ' && c.Cluster == 0 && c.Attr == 0 &&
 		c.Underline == UnderlineNone && c.FG.Mode == ColorDefault &&
 		c.BG.Mode == ColorDefault && c.UL.Mode == ColorDefault && c.Link == 0
+}
+
+// reflowPaddingOnly reports whether every cell in lines is default padding and
+// none of them carries shell-integration metadata. Such rows can be dropped
+// from the bottom of the viewport to keep a cursor visible without losing
+// content.
+func reflowPaddingOnly(lines []Line) bool {
+	for _, line := range lines {
+		if line.Prompt != 0 || line.ExitCode != -1 {
+			return false
+		}
+		for _, c := range line.Cells {
+			if !isReflowBlank(c) {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // reflowCells packs a logical cell stream into rows of cols cells. Wide cells

@@ -6,7 +6,8 @@
 |---|---|---|
 | Unit | parser tokens, screen operations, SGR/color math, OSC policy, image protocol parsing and caps | `vt/**/*_test.go` |
 | Golden screen | end-to-end behavior of byte scripts | `vt/testdata/golden/` |
-| Fuzz | no panics/hangs, chunk-boundary independence | `vt` fuzz targets |
+| Protocol contract | every v1 ID maps to an existing test | `vt/protocol_coverage_test.go` |
+| Fuzz | no panics/hangs, chunk-boundary independence, bounded replies/events | `vt` fuzz targets |
 | Conformance | parity with xterm/vttest expectations | `vt/testdata/golden/conformance/` |
 | Integration | PTY, signals, resize, child lifecycle | `internal/session/session_test.go` |
 | Renderer | pixel colors, glyph presence, viewport, cursor blink, inline-image compositing | `internal/render/render_test.go` |
@@ -45,9 +46,25 @@ Rules:
 - Run `go test ./vt -update` to regenerate; always read the diff before
   committing it.
 - No timestamps, PIDs, random values or map iteration in dumps.
-- One golden per protocol behavior; the test name matches the
-  `docs/PROTOCOL.md` row.
-- Goldens live in `vt/testdata/golden/`.
+- Every v1 row in `docs/PROTOCOL.md` is registered against a test in
+  `vt/protocol_coverage_test.go`; the coverage test enforces the mapping.
+- Goldens live in `vt/testdata/golden/`; their provenance is recorded in
+  `vt/testdata/golden/conformance/PROVENANCE.md`.
+
+## Protocol contract coverage
+
+`TestProtocolCoverage` parses `docs/PROTOCOL.md` and checks it against
+`protocolTestRegistry` in `vt/protocol_coverage_test.go`:
+
+- every `v1` ID must have a registry entry, and every named test must exist in
+  the `vt`, `internal/input` or `internal/ui` package;
+- grouped tests are allowed, so several IDs can share one test and tests do not
+  need a `TestProtocol_<ID>` name;
+- registry entries for `v2`, `out` or unknown IDs fail, as do rows with
+  conflicting statuses.
+
+Add a new row to `docs/PROTOCOL.md` and a registry entry in the same change.
+`make test` fails if either half is missing.
 
 ## Fuzzing
 
@@ -57,32 +74,45 @@ Targets:
   memory without bound.
 - **Chunk invariance** — writing the same input in 1-byte, random-sized and
   whole-buffer chunks must produce identical screen state and responses.
-- `FuzzOSC` — payload dispatch respects length caps and the security policy.
+- `FuzzOSC` — payload dispatch respects length caps and the security policy;
+  replies, events, clipboard/text payloads and scrollback stay bounded.
+- `FuzzDCS` — DECRQSS/XTGETTCAP dispatch never echoes untrusted input to the
+  screen and bounds its replies.
+- `FuzzAPC` — kitty graphics dispatch respects the image byte/pixel/placement
+  caps and returns bounded replies and events.
+
+Each target uses a fresh 20x5 screen with an 8-line scrollback and caps its
+input; the shared `fuzzCheckScreen` assertions make a resource-bound bug a
+deterministic failure instead of an OOM.
 
 Run locally:
 
 ```sh
 go test ./vt/... -run '^$' -fuzz FuzzParser -fuzztime 30s   # make fuzz-short
+make fuzz-all FUZZTIME=30s                                  # every target, bounded
 go test ./vt/... -run '^$' -fuzz FuzzParser -fuzztime 10m   # nightly
 ```
 
-Committed seeds live in the fuzz target in `vt/fuzz_test.go`. A crash corpus
-entry is a bug and must be committed with the fix.
+`go test -fuzz` accepts one target per invocation, so CI runs the scheduled fuzz
+job as a matrix over `FuzzParser`, `FuzzOSC`, `FuzzDCS` and `FuzzAPC`. Committed
+seeds live beside each target in `vt/fuzz_test.go`. A crash corpus entry is a bug
+and must be committed with the fix.
 
 ## Conformance
 
-- **vttest** (Thomas Dickey): build from source and run inside `term` once the
-  UI exists (M3). Record its output as a manual checklist until automated.
-- **esctest2** (iTerm2's suite): run against the app on macOS; failures are
-  triaged into golden fixtures where possible.
+- **vttest** (Thomas Dickey): run it manually inside `term` for release
+  checks; record the pages exercised in `docs/SMOKE.md`.
+- **esctest2** (Thomas Dickey's suite, formerly iTerm2's esctest): run
+  headlessly with `make esctest2`; failures are triaged into golden fixtures
+  where possible.
 - **Ported fixtures:** WezTerm, Ghostty and xterm test corpora may be adapted
-  for the headless core. Record the source and license in
-  `vt/testdata/conformance/PROVENANCE.md` when that directory is added.
+  for the headless core. Record the source, commit and license in
+  `vt/testdata/golden/conformance/PROVENANCE.md` before committing fixtures.
 - `TestConformance` in `vt/conformance_test.go` runs the built-in scripts and
   compares `vt/testdata/golden/conformance/*.golden` on every push. Add cases
   there before importing external corpora.
-- CI runs the headless fixture subset on every push. Full suites are run
-  manually before releases until an automated harness exists.
+- CI runs the headless fixture subset on every push; esctest2 and the tuitest
+  differential corpus run on the weekly/manual lane. vttest remains manual.
 
 ## Integration tests
 
@@ -98,7 +128,14 @@ entry is a bug and must be committed with the fix.
 ## Benchmarks
 
 - `BenchmarkParser*` with plain text, SGR-dense, OSC-dense, UTF-8 and
-  control-heavy inputs.
+  control-heavy inputs. Each iteration drains events and damage so a long run
+  measures the parser rather than accumulated UI state.
+- `BenchmarkReflow` for a full paragraph rewrapping in both directions,
+  `BenchmarkImageProtocol` for the core image sequence path,
+  `BenchmarkImageCompositing` for renderer scaling/compositing,
+  `BenchmarkSearchScrollback` for `internal/search` over a mixed document, and
+  `BenchmarkInputEncode` (legacy, modifyOtherKeys, kitty and bracketed paste)
+  for `internal/input`.
 - `BenchmarkDrawFull` and `BenchmarkDrawDamage` for full-frame and damaged-row
   software rendering.
 - Include before/after numbers in any PR that touches a hot path. Thresholds are
@@ -106,16 +143,24 @@ entry is a bug and must be committed with the fix.
 
 ## esctest2 (headless)
 
-`tests/esctest2run` runs iTerm2's esctest2 suite against the headless core: it
-starts `esctest.py` on a real PTY, the core answers its queries, and the runner
-reads the suite's logfile. Each class gets a fresh session in `-per-class` mode
-to prevent a timeout in one class from desynchronizing the protocol stream.
+`tests/esctest2run` runs esctest2 against the headless core: it starts
+`esctest.py` on a real PTY, the core answers its queries, and the runner reads
+the suite's logfile. Each class gets a fresh session in `-per-class` mode to
+prevent a timeout in one class from desynchronizing the protocol stream.
+
+The checkout is a git submodule pinned in `.gitmodules` to
+<https://github.com/ThomasDickey/esctest2> commit
+`2798f12149a19c3295e9b4853ab2da4b2eff1b2b` (2026-09-13, GPL-2.0). A fresh clone
+acquires it reproducibly:
 
 ```sh
+git submodule update --init tests/esctest2
 go run ./tests/esctest2run -include CUPTests
 go run ./tests/esctest2run -per-class
 make esctest2
 ```
+
+See `tests/PROVENANCE.md` for the upstream attribution and local additions.
 
 Configuration used: `--expected-terminal=xterm`, `--xterm-checksum=334`,
 80x25, and xterm-like default colors from the runner.
@@ -140,7 +185,10 @@ cursor and alternate-screen state.
 
 The checkout is its own Go module, so nothing in `make test`, `make lint` or
 `go test ./...` from the root module touches it. It has its own dependency graph
-and requires Go 1.26+.
+and follows its `go.mod` (Go 1.27.3 at the vendored commit), which is newer than
+the oldest Go version named in its upstream README. Use the toolchain selected
+by `tests/tuitest/go.mod` when running it. See `tests/PROVENANCE.md` for the
+upstream commit and local additions.
 
 ```sh
 make vtdiff          # curated corpus, text-and-layout comparison (~1s)
@@ -207,7 +255,7 @@ manager behavior only show up interactively.
 
 - **vttest** (xterm) is interactive and expects a human-readable terminal; run
   it manually inside `term` for release checks.
-- **esctest2** (iTerm2) and **Ghostty/WezTerm VT fixtures** are candidate
+- **esctest2** (Thomas Dickey) and **Ghostty/WezTerm VT fixtures** are candidate
   sources for headless corpora. Ghostty and WezTerm publish MIT-licensed
   `.vt`/expected-screen fixtures that map well onto the golden harness; port a
   subset into `vt/testdata` with provenance before claiming conformance.
@@ -215,8 +263,22 @@ manager behavior only show up interactively.
 
 ## CI
 
-- macOS: `gofmt` check, full `go vet`, `go test -race ./...`, `go build ./...`.
-- Linux: the portable packages (`vt`, pty, session, input, render) are vetted and
-  tested under `-race`; the Gio UI is built and tested only on macOS until the
-  Linux GUI dependencies are wired into CI.
-- Lint job (macOS) with golangci-lint v2 config.
+`.github/workflows/ci.yml` runs these jobs:
+
+- **format** — installs the pinned `gofumpt` and `goimports` versions and runs
+  `make fmt-check`, which walks module package directories only and never the
+  vendored `tests/tuitest` module or `tests/esctest2` submodule.
+- **tidy** — `go mod tidy -diff`, so `go.mod`/`go.sum` drift fails the build.
+- **test** — macOS runs `go vet ./...`, `go test -race ./...` and
+  `go build ./...`. Linux vets and race-tests every portable package:
+  `vt`, `internal/{config,fonts,input,keybind,platform,policy,pty,render,search,selection,session,themes}`
+  and `themes`. `internal/ui` and `cmd/term` stay macOS-only until the Linux GUI
+  dependencies are wired in.
+- **conformance** — `make conformance` on every push.
+- **lint** — golangci-lint v2 with the version pinned in the workflow (never
+  `@latest`).
+- **fuzz** (weekly and manual) — a matrix over `FuzzParser`, `FuzzOSC`,
+  `FuzzDCS` and `FuzzAPC`, 60 seconds each.
+- **esctest2** and **vtdiff** (weekly and manual) — both sources are
+  reproducible: esctest2 through the pinned submodule and tuitest through the
+  vendored module. They are advisory lanes rather than per-PR gates.
