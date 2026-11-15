@@ -454,6 +454,14 @@ func (s *Screen) DrainEvents() []Event {
 // SetScrollback changes the scrollback limit and trims the oldest lines.
 func (s *Screen) SetScrollback(maxLines int) { s.scrollback.resize(maxLines) }
 
+// SetCursorStyle sets the initial cursor style and blink flag. Applications can
+// still override it with DECSCUSR.
+func (s *Screen) SetCursorStyle(style CursorStyle, blink bool) {
+	s.cursorStyle = style
+	s.modes.CursorBlink = blink
+	s.markRow(s.cursor.y)
+}
+
 // SetCellSize records the cell size in pixels, used by window reports.
 func (s *Screen) SetCellSize(pxW, pxH int) {
 	s.cellW, s.cellH = pxW, pxH

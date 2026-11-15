@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 
+	"golang.org/x/image/font/gofont/gomono"
+
 	"github.com/kiltum/term/internal/selection"
 	"github.com/kiltum/term/vt"
 )
@@ -36,6 +38,177 @@ func TestRendererMetrics(t *testing.T) {
 	}
 	if r.FontSize() != 16 {
 		t.Fatalf("font size = %d", r.FontSize())
+	}
+}
+
+// TestNewWithOptionsMatchesNew proves the options path with Go Mono data and
+// the natural line height is byte-for-byte identical to New.
+func TestNewWithOptionsMatchesNew(t *testing.T) {
+	s := vt.New(6, 2)
+	s.Write([]byte("\x1b[?25lHello"))
+
+	plain, err := New(16)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer plain.Close()
+	custom, err := NewWithOptions(Options{FontPx: 16, FontData: gomono.TTF})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer custom.Close()
+
+	pw, ph := plain.CellSize()
+	cw, ch := custom.CellSize()
+	if pw != cw || ph != ch {
+		t.Fatalf("cell size New = %dx%d, NewWithOptions = %dx%d", pw, ph, cw, ch)
+	}
+	if plain.FontSize() != custom.FontSize() {
+		t.Fatalf("font size New = %d, NewWithOptions = %d", plain.FontSize(), custom.FontSize())
+	}
+
+	plain.Resize(6*pw, 2*ph)
+	custom.Resize(6*cw, 2*ch)
+	plain.Draw(s, vt.Damage{Full: true}, View{})
+	custom.Draw(s, vt.Damage{Full: true}, View{})
+	if !bytes.Equal(plain.Image().Pix, custom.Image().Pix) {
+		t.Fatal("renderer output differs from New at the natural line height")
+	}
+}
+
+// TestLineHeightScalesCellAndCentersGlyph checks that a multiplier grows the
+// cell, keeps the glyph inked inside it, and centers the ink vertically.
+func TestLineHeightScalesCellAndCentersGlyph(t *testing.T) {
+	s := vt.New(4, 2)
+	s.Write([]byte("\x1b[?25lA"))
+
+	plain, err := New(16)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer plain.Close()
+	pw, ph := plain.CellSize()
+
+	tall, err := NewWithOptions(Options{FontPx: 16, FontData: gomono.TTF, LineHeight: 1.5})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tall.Close()
+	cw, ch := tall.CellSize()
+	if cw != pw {
+		t.Fatalf("cell width = %d, want %d (line height must not change width)", cw, pw)
+	}
+	if ch <= ph {
+		t.Fatalf("cell height = %d, want more than the natural %d", ch, ph)
+	}
+
+	tall.Resize(4*cw, 2*ch)
+	tall.Draw(s, vt.Damage{Full: true}, View{})
+
+	img := tall.Image()
+	bg := img.RGBAAt(3*cw+cw/2, ch+ch/2) // blank cell on the second row
+	top, bottom, ok := inkRows(img, image.Rect(0, 0, cw, ch), bg)
+	if !ok {
+		t.Fatal("line height 1.5 drew no glyph pixels")
+	}
+	if top < 0 || bottom >= ch {
+		t.Fatalf("ink rows %d..%d outside cell height %d", top, bottom, ch)
+	}
+	// The baseline shift centers the glyph: its ink center stays near the cell
+	// center rather than hugging the top.
+	inkCenter := (top + bottom) / 2
+	if delta := inkCenter - ch/2; delta < -2 || delta > 2 {
+		t.Fatalf("ink center = %d, cell center = %d (glyph not vertically centered)", inkCenter, ch/2)
+	}
+}
+
+// inkRows returns the first and last rows containing a pixel other than bg
+// inside rect.
+func inkRows(img *image.RGBA, rect image.Rectangle, bg color.RGBA) (top, bottom int, ok bool) {
+	rect = rect.Intersect(img.Bounds())
+	top, bottom = -1, -1
+	for y := rect.Min.Y; y < rect.Max.Y; y++ {
+		for x := rect.Min.X; x < rect.Max.X; x++ {
+			if img.RGBAAt(x, y) != bg {
+				if top < 0 {
+					top = y
+				}
+				bottom = y
+				break
+			}
+		}
+	}
+	return top, bottom, top >= 0
+}
+
+func TestNewWithOptionsInvalidFont(t *testing.T) {
+	r, err := NewWithOptions(Options{FontPx: 16, FontData: []byte("not a font")})
+	if err == nil {
+		r.Close()
+		t.Fatal("expected an error for malformed font data")
+	}
+	if r != nil {
+		t.Fatal("renderer must be nil on error")
+	}
+}
+
+func TestNewWithOptionsFontIndexBounds(t *testing.T) {
+	// Go Mono is a single-face font: index 1 is out of range.
+	if r, err := NewWithOptions(Options{FontPx: 16, FontData: gomono.TTF, FontIndex: 1}); err == nil {
+		r.Close()
+		t.Fatal("expected an out-of-range error")
+	}
+	if r, err := NewWithOptions(Options{FontPx: 16, FontData: gomono.TTF, FontIndex: -1}); err == nil {
+		r.Close()
+		t.Fatal("expected a negative-index error")
+	}
+	// The embedded font has exactly one face too.
+	if r, err := NewWithOptions(Options{FontPx: 16, FontIndex: 1}); err == nil {
+		r.Close()
+		t.Fatal("expected an out-of-range error for the embedded font")
+	}
+}
+
+func TestNewWithOptionsLineHeightDefaults(t *testing.T) {
+	base, err := New(16)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, wantH := base.CellSize()
+	base.Close()
+
+	for _, lh := range []float64{0, -1, 1} {
+		r, err := NewWithOptions(Options{FontPx: 16, LineHeight: lh})
+		if err != nil {
+			t.Fatalf("line height %v: %v", lh, err)
+		}
+		_, h := r.CellSize()
+		r.Close()
+		if h != wantH {
+			t.Fatalf("line height %v: cell height = %d, want natural %d", lh, h, wantH)
+		}
+	}
+
+	// A tight multiplier shrinks the cell but never below the font size.
+	tight, err := NewWithOptions(Options{FontPx: 16, LineHeight: 0.5})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cw, ch := tight.CellSize()
+	if ch != 16 {
+		tight.Close()
+		t.Fatalf("tight cell height = %d, want the font size 16", ch)
+	}
+	s := vt.New(4, 2)
+	s.Write([]byte("\x1b[?25lg"))
+	tight.Resize(4*cw, 2*ch)
+	tight.Draw(s, vt.Damage{Full: true}, View{})
+	tight.Close()
+
+	// An absurd multiplier fails cleanly instead of allocating a huge cell.
+	if r, err := NewWithOptions(Options{FontPx: 16, LineHeight: 1e9}); err == nil {
+		r.Close()
+		t.Fatal("expected an error for an oversized line height")
 	}
 }
 

@@ -43,11 +43,33 @@ TERM_DEBUG=1 make run   # event-loop debug logging
 
 ## Configuration
 
-Copy [config.example.toml](config.example.toml) to
-`~/Library/Application Support/term/config.toml` (macOS) or
-`~/.config/term/config.toml` (Linux). It sets font size, scrollback, and the
-default foreground/background/cursor plus the 16-color palette. `-font-size`
-and `-config` override it.
+The fastest starting point is the built-in dumper:
+
+```sh
+./bin/term -dump-config > ~/Library/Application\ Support/term/config.toml
+# or ~/.config/term/config.toml on Linux
+```
+
+It prints every option with a comment and the effective default. Edit only what
+you need; unknown keys and invalid values fail startup with a clear message.
+[config.example.toml](config.example.toml) is a checked-in copy.
+
+Settings cover:
+
+- **Fonts** — `font-family` (installed family), `font-file`/`font-index` for a
+  `.ttf`/`.otf`/`.ttc`/`.otc`, `font-size`, `line-height`. Monospaced fonts are
+  recommended; empty keeps the embedded Go Mono.
+- **Themes** — `[theme] name = "default" | "apprentice" | "noctis"` or
+  `file = "..."` with a kitty `.conf`, Ghostty `.toml`, YAML, iTerm2
+  `.itermcolors` or Apple Terminal `.terminal` theme. Inline color keys override
+  the selected theme; `selection` sets the highlight accent.
+- **Window and shell** — `[window] title/width/height`, `[shell]
+  program/args/working-directory`, `[env]`, `[cursor] style/blink`.
+- **Behavior** — `scrollback`, `scroll-multiplier`, `[selection]
+  copy-on-select/clear-on-copy`, `[clipboard] osc52`, `[notifications]`,
+  `[bell]` and `[paste] warn`.
+
+`-font-size` and `-config` override file values.
 
 ## Docs
 
@@ -56,6 +78,7 @@ and `-config` override it.
 - [Testing](docs/TESTING.md)
 - [Security model](docs/SECURITY.md)
 - [Roadmap](docs/ROADMAP.md)
+- [Manual smoke checklist](docs/SMOKE.md)
 
 ## License
 

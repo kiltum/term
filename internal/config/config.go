@@ -7,10 +7,12 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/pelletier/go-toml/v2"
 
 	"github.com/kiltum/term/internal/policy"
+	"github.com/kiltum/term/internal/themes"
 	"github.com/kiltum/term/vt"
 )
 
@@ -19,15 +21,65 @@ const (
 	DefaultFontSize = 14
 	// DefaultScrollback is the default scrollback limit.
 	DefaultScrollback = vt.DefaultScrollback
+	// DefaultLineHeight is the cell height multiplier.
+	DefaultLineHeight = 1.0
+	// DefaultScrollMultiplier is the number of lines per wheel notch.
+	DefaultScrollMultiplier = 3.0
+	// DefaultWindowWidth is the initial window width in dp.
+	DefaultWindowWidth = 900
+	// DefaultWindowHeight is the initial window height in dp.
+	DefaultWindowHeight = 600
+	// DefaultThemeName selects the built-in theme.
+	DefaultThemeName = "default"
+	// DefaultCursorStyle is the initial DECSCUSR style.
+	DefaultCursorStyle = "block"
 )
 
 // Theme maps the terminal's default colors and 16-color palette.
 type Theme struct {
+	// Name selects a built-in theme. Empty when File is used.
+	Name string `toml:"name"`
+	// File is a theme file path (.conf, .toml, .yaml, .itermcolors, .terminal).
+	// Mutually exclusive with Name.
+	File       string   `toml:"file"`
 	Foreground string   `toml:"foreground"`
 	Background string   `toml:"background"`
 	Cursor     string   `toml:"cursor"`
 	Selection  string   `toml:"selection"`
 	Palette    []string `toml:"palette"`
+}
+
+// Window controls the initial window.
+type Window struct {
+	Title  string `toml:"title"`
+	Width  int    `toml:"width"`
+	Height int    `toml:"height"`
+}
+
+// Shell selects the program started in the terminal.
+type Shell struct {
+	// Program is the shell executable. Empty uses $SHELL (or /bin/sh); -e
+	// overrides the whole shell configuration.
+	Program string   `toml:"program"`
+	Args    []string `toml:"args"`
+	// WorkingDirectory starts the shell here; empty uses the current directory.
+	WorkingDirectory string `toml:"working-directory"`
+}
+
+// Cursor controls the initial cursor appearance. Applications can override it
+// with DECSCUSR.
+type Cursor struct {
+	// Style is "block", "bar" or "underline".
+	Style string `toml:"style"`
+	Blink bool   `toml:"blink"`
+}
+
+// Selection controls selection behavior.
+type Selection struct {
+	// CopyOnSelect copies a completed mouse selection automatically.
+	CopyOnSelect bool `toml:"copy-on-select"`
+	// ClearOnCopy clears the selection after Cmd+C.
+	ClearOnCopy bool `toml:"clear-on-copy"`
 }
 
 // Clipboard controls OSC 52 clipboard writes.
@@ -57,13 +109,32 @@ type Paste struct {
 
 // Config is the resolved user configuration.
 type Config struct {
-	FontSize      int           `toml:"font-size"`
-	Scrollback    int           `toml:"scrollback"`
-	Theme         Theme         `toml:"theme"`
-	Clipboard     Clipboard     `toml:"clipboard"`
-	Notifications Notifications `toml:"notifications"`
-	Bell          Bell          `toml:"bell"`
-	Paste         Paste         `toml:"paste"`
+	// FontFamily is an installed font family name; empty uses built-in Go Mono.
+	FontFamily string `toml:"font-family"`
+	// FontFile is a font file path and overrides FontFamily.
+	FontFile string `toml:"font-file"`
+	// FontIndex selects a face inside a .ttc/.otc collection.
+	FontIndex int `toml:"font-index"`
+	// FontSize is the font size in sp.
+	FontSize int `toml:"font-size"`
+	// LineHeight multiplies the font's natural line height.
+	LineHeight float64 `toml:"line-height"`
+	// Scrollback is the number of retained lines.
+	Scrollback int `toml:"scrollback"`
+	// ScrollMultiplier is the number of lines scrolled per wheel notch when the
+	// application does not receive mouse reports.
+	ScrollMultiplier float64 `toml:"scroll-multiplier"`
+
+	Window        Window            `toml:"window"`
+	Shell         Shell             `toml:"shell"`
+	Env           map[string]string `toml:"env"`
+	Theme         Theme             `toml:"theme"`
+	Cursor        Cursor            `toml:"cursor"`
+	Clipboard     Clipboard         `toml:"clipboard"`
+	Notifications Notifications     `toml:"notifications"`
+	Bell          Bell              `toml:"bell"`
+	Paste         Paste             `toml:"paste"`
+	Selection     Selection         `toml:"selection"`
 }
 
 var defaultPalette = [16]string{
@@ -78,21 +149,33 @@ func Default() Config {
 	palette := make([]string, len(defaultPalette))
 	copy(palette, defaultPalette[:])
 	return Config{
-		FontSize:   DefaultFontSize,
-		Scrollback: DefaultScrollback,
+		FontSize:         DefaultFontSize,
+		LineHeight:       DefaultLineHeight,
+		Scrollback:       DefaultScrollback,
+		ScrollMultiplier: DefaultScrollMultiplier,
+		Window: Window{
+			Title:  "term",
+			Width:  DefaultWindowWidth,
+			Height: DefaultWindowHeight,
+		},
+		Shell: Shell{Args: []string{}},
+		Env:   map[string]string{},
 		Theme: Theme{
+			Name:       DefaultThemeName,
 			Foreground: "#e5e5e5",
 			Background: "#1a1a1a",
 			Cursor:     "#e5e5e5",
 			Selection:  "#3b82f6",
 			Palette:    palette,
 		},
+		Cursor: Cursor{Style: DefaultCursorStyle, Blink: false},
 		Clipboard: Clipboard{
 			OSC52: policy.PolicyAsk,
 		},
 		Notifications: Notifications{Enabled: true},
 		Bell:          Bell{Sound: true},
 		Paste:         Paste{Warn: true},
+		Selection:     Selection{},
 	}
 }
 
@@ -121,23 +204,30 @@ func Load(path string) (Config, error) {
 		if err != nil {
 			return Config{}, fmt.Errorf("config: %w", err)
 		}
-		return Parse(data)
+		return parse(data, filepath.Dir(path))
 	}
 
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return Config{}, fmt.Errorf("config: %w", err)
 	}
-	return Parse(data)
+	return parse(data, filepath.Dir(path))
 }
 
-// Parse decodes TOML over the built-in defaults.
-func Parse(data []byte) (Config, error) {
+// Parse decodes TOML over the built-in defaults. Relative theme paths are
+// resolved against the current directory; Load resolves them against the
+// config file's directory instead.
+func Parse(data []byte) (Config, error) { return parse(data, "") }
+
+func parse(data []byte, baseDir string) (Config, error) {
 	cfg := Default()
 	dec := toml.NewDecoder(bytes.NewReader(data))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&cfg); err != nil {
 		return Config{}, fmt.Errorf("config: %w", err)
+	}
+	if err := applyTheme(&cfg, data, baseDir); err != nil {
+		return Config{}, err
 	}
 	if err := cfg.Validate(); err != nil {
 		return Config{}, err
@@ -145,13 +235,141 @@ func Parse(data []byte) (Config, error) {
 	return cfg, nil
 }
 
+// applyTheme selects the named built-in theme or loads the theme file, then
+// overlays the color keys the user wrote explicitly.
+func applyTheme(cfg *Config, data []byte, baseDir string) error {
+	var tree map[string]any
+	if err := toml.Unmarshal(data, &tree); err != nil {
+		// The strict decode above already reported the useful parse error.
+		return fmt.Errorf("config: %w", err)
+	}
+	var section map[string]any
+	if raw, ok := tree["theme"]; ok {
+		section, _ = raw.(map[string]any)
+	}
+	present := func(key string) bool {
+		if section == nil {
+			return false
+		}
+		_, ok := section[key]
+		return ok
+	}
+
+	decoded := cfg.Theme
+	fileSet := present("file") && decoded.File != ""
+	nameSet := present("name") && decoded.Name != ""
+	if fileSet && nameSet {
+		return fmt.Errorf("config: theme.name and theme.file are mutually exclusive")
+	}
+
+	var base themes.Theme
+	switch {
+	case fileSet:
+		path := decoded.File
+		if !filepath.IsAbs(path) && baseDir != "" {
+			path = filepath.Join(baseDir, path)
+		}
+		t, err := themes.LoadFile(path)
+		if err != nil {
+			return fmt.Errorf("config: theme.file %q: %w", path, err)
+		}
+		base = t
+		decoded.File = path
+		decoded.Name = ""
+	case nameSet || decoded.Name != "":
+		name := decoded.Name
+		if name == "" {
+			name = DefaultThemeName
+		}
+		t, ok := themes.Builtin(name)
+		if !ok {
+			return fmt.Errorf("config: unknown theme.name %q (available: %s)",
+				name, strings.Join(themes.Names(), ", "))
+		}
+		base = t
+		decoded.Name = strings.ToLower(name)
+	default:
+		t, _ := themes.Builtin(DefaultThemeName)
+		base = t
+		decoded.Name = DefaultThemeName
+	}
+
+	if present("foreground") {
+		base.Foreground = decoded.Foreground
+	}
+	if present("background") {
+		base.Background = decoded.Background
+	}
+	if present("cursor") {
+		base.Cursor = decoded.Cursor
+	}
+	if present("selection") {
+		base.Selection = decoded.Selection
+	}
+	if present("palette") {
+		if len(decoded.Palette) != 16 {
+			return fmt.Errorf("config: theme.palette must have 16 colors, got %d", len(decoded.Palette))
+		}
+		copy(base.Palette[:], decoded.Palette)
+	}
+	cfg.Theme = Theme{
+		Name:       decoded.Name,
+		File:       decoded.File,
+		Foreground: base.Foreground,
+		Background: base.Background,
+		Cursor:     base.Cursor,
+		Selection:  base.Selection,
+		Palette:    append([]string(nil), base.Palette[:]...),
+	}
+	return nil
+}
+
 // Validate checks ranges and color syntax.
 func (c Config) Validate() error {
 	if c.FontSize < 6 || c.FontSize > 200 {
 		return fmt.Errorf("config: font-size must be between 6 and 200, got %d", c.FontSize)
 	}
+	if c.FontIndex < 0 || c.FontIndex > 1000 {
+		return fmt.Errorf("config: font-index must be between 0 and 1000, got %d", c.FontIndex)
+	}
+	if c.FontFamily != "" && c.FontIndex != 0 {
+		return fmt.Errorf("config: font-index only applies with font-file")
+	}
+	if c.LineHeight < 0.5 || c.LineHeight > 3 {
+		return fmt.Errorf("config: line-height must be between 0.5 and 3, got %g", c.LineHeight)
+	}
 	if c.Scrollback < 0 || c.Scrollback > 1_000_000 {
 		return fmt.Errorf("config: scrollback must be between 0 and 1000000, got %d", c.Scrollback)
+	}
+	if c.ScrollMultiplier < 0.1 || c.ScrollMultiplier > 100 {
+		return fmt.Errorf("config: scroll-multiplier must be between 0.1 and 100, got %g", c.ScrollMultiplier)
+	}
+	if c.Window.Width < 100 || c.Window.Width > 10000 || c.Window.Height < 100 || c.Window.Height > 10000 {
+		return fmt.Errorf("config: window width/height must be between 100 and 10000, got %dx%d", c.Window.Width, c.Window.Height)
+	}
+	if c.Shell.WorkingDirectory != "" && strings.ContainsRune(c.Shell.WorkingDirectory, 0) {
+		return fmt.Errorf("config: shell.working-directory contains NUL")
+	}
+	for key, value := range c.Env {
+		if key == "" || strings.ContainsAny(key, "=\x00") || strings.ContainsRune(value, 0) {
+			return fmt.Errorf("config: invalid env entry %q", key)
+		}
+	}
+	switch c.Cursor.Style {
+	case "block", "bar", "underline":
+	default:
+		return fmt.Errorf("config: cursor.style must be %q, %q or %q, got %q", "block", "bar", "underline", c.Cursor.Style)
+	}
+	if c.Theme.Name == "" && c.Theme.File == "" {
+		return fmt.Errorf("config: theme.name or theme.file is required")
+	}
+	if c.Theme.Name != "" && c.Theme.File != "" {
+		return fmt.Errorf("config: theme.name and theme.file are mutually exclusive")
+	}
+	if c.Theme.Name != "" {
+		if _, ok := themes.Builtin(c.Theme.Name); !ok {
+			return fmt.Errorf("config: unknown theme.name %q", c.Theme.Name)
+		}
 	}
 	switch c.Clipboard.OSC52 {
 	case policy.PolicyAsk, policy.PolicyAllow, policy.PolicyDeny:

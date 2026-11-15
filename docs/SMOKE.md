@@ -93,10 +93,26 @@ in `vt`, `internal/*` and esctest2; this file is the interactive layer.
       layout errors. Record any remaining failure as an issue with the exact
       menu/page.
 
-## Themes and config
+## Config, fonts and themes
 
-- [ ] A custom `theme.foreground/background/cursor/palette` file applies at
-      startup.
-- [ ] `theme.selection = "#ff8800"` changes the selection and search highlight
-      color family; the highlight stays readable on light and dark themes.
-- [ ] Unknown TOML keys and invalid colors fail startup with a clear message.
+- [ ] `term -dump-config > /tmp/config.toml` writes a commented file; running
+      `term -config /tmp/config.toml` works and the generated file is valid
+      TOML.
+- [ ] `font-family = "Menlo"` (or another installed family) changes the font;
+      an unknown family fails with a clear message.
+- [ ] `font-file = "/path/to/font.ttf"` and `font-index` load a file/collection;
+      `line-height = 1.2` changes cell height without clipping.
+- [ ] `font-size` and `-font-size` (CLI override) apply; window size follows.
+- [ ] `[theme] name = "apprentice"` and `name = "noctis"` apply their palettes;
+      inline color keys override the named theme.
+- [ ] `[theme] file = ".../apprentice-default.conf"` works for kitty, Ghostty
+      `.toml`, YAML, iTerm2 `.itermcolors` and Apple `.terminal` files from
+      `ref/themes`.
+- [ ] `theme.selection = "#ff8800"` changes the selection/search highlight;
+      it stays readable on light and dark themes.
+- [ ] `[window] title/width/height`, `[shell] program/args/working-directory`
+      and `[env]` entries take effect; `-e` overrides the shell section.
+- [ ] `[cursor] style/blink`, `scroll-multiplier`, `[selection]
+      copy-on-select` and `clear-on-copy` behave.
+- [ ] Unknown TOML keys, invalid colors, an unknown theme name and a missing
+      theme file fail startup with clear messages.

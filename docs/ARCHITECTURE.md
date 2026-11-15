@@ -361,22 +361,43 @@ placeholders until then.
 
 - TOML loaded from the user config directory or `-config`, decoded over
   defaults with strict unknown-field checking and validated.
-- The theme sets the default foreground/background/cursor, the selection
-  highlight (`theme.selection`, RGB only) and the 16-color palette.
+- `term -dump-config` writes the effective configuration to stdout with a
+  comment for every option; redirecting it produces a valid starting file.
+  Relative theme and font paths are resolved against the config file's
+  directory.
+- Fonts: `font-family` names an installed family (searched in the system and
+  user font directories), `font-file` points at a `.ttf`/`.otf`/`.ttc`/`.otc`
+  and overrides it, `font-index` selects a face in a collection, `font-size` is
+  in points and `line-height` multiplies the natural line height. Empty
+  family/file keeps the embedded Go Mono.
+- Window: `[window] title`, `width` and `height` (device-independent pixels).
+- Shell: `[shell] program` and `args`; empty program uses `$SHELL`, and `-e`
+  overrides the section. Arguments are only defaulted to `-l` for the login
+  shell when none are configured.
+- Theme: `[theme] name` selects a built-in (`default`, `apprentice`, `noctis`)
+  and is mutually exclusive with `file`, which reads a kitty `.conf`, Ghostty
+  TOML, YAML, iTerm2 `.itermcolors` or Apple Terminal `.terminal` theme.
+  Explicit color keys override the selected theme; `selection` is the
+  selection/search-accent color and `palette` holds the 16 ANSI colors.
   `session.Config.Init` applies it to the screen before output is read.
+- Cursor: `[cursor] style` (`block`, `bar`, `underline`) and `blink` set the
+  initial DECSCUSR state; applications can override it.
+- Scrolling: `scrollback` bounds retained lines; `scroll-multiplier` is the
+  number of lines per wheel notch when the application is not using mouse
+  reporting.
 - Safety settings default to the cautious choice:
   - `[clipboard] osc52 = "ask" | "allow" | "deny"` (default `"ask"`). OSC 52
     reads are always denied by the core and have no configuration switch.
-  - `[notifications] enabled = true` (default `true`) gates OSC 9/777 desktop
-    notifications.
-  - `[bell] sound = true` (default `true`) enables audible bell feedback.
-  - `[paste] warn = true` (default `true`) warns before pastes containing
-    newlines or control characters.
+  - `[notifications] enabled = true` gates OSC 9/777 desktop notifications.
+  - `[bell] sound = true` enables audible bell feedback.
+  - `[paste] warn = true` warns before pastes containing newlines or control
+    characters.
+  - `[selection] copy-on-select = false`, `clear-on-copy = false`.
   The pure decisions live in `internal/policy` (clipboard policy, size cap,
   rate limiters, paste rule, sanitization); `internal/platform` performs the
   macOS effects (dialog, notification, beep).
-- Font size, scrollback and `-e` are resolved in `cmd/term`; `vt` never reads
-  config. Keybindings and hot reload are M4.
+- Keybindings, config reload, padding/opacity/background images, per-style font
+  families and theme auto-discovery are future work.
 
 ## Error handling
 

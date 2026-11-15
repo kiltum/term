@@ -46,6 +46,12 @@ type Options struct {
 	Width    unit.Dp
 	Height   unit.Dp
 
+	// FontData selects a custom font; nil uses the embedded Go Mono.
+	FontData  []byte
+	FontIndex int
+	// LineHeight multiplies the font's natural line height (0 or 1 = natural).
+	LineHeight float64
+
 	// ClipboardOSC52 is "ask" (default), "allow" or "deny".
 	ClipboardOSC52 string
 	// NotificationsEnabled controls OSC 9/777 desktop notifications.
@@ -57,6 +63,13 @@ type Options struct {
 	// SelectionColor overrides the selection highlight color. The zero value
 	// uses the renderer's default accent.
 	SelectionColor vt.Color
+	// ScrollMultiplier is the number of lines per wheel notch when the
+	// application is not using mouse reporting. Zero uses 3.
+	ScrollMultiplier float64
+	// CopyOnSelect copies a completed mouse selection automatically.
+	CopyOnSelect bool
+	// ClearOnCopy clears the selection after Cmd+C.
+	ClearOnCopy bool
 	// SessionLabel prefixes notifications and confirmations so a spoofed
 	// message is identifiable.
 	SessionLabel string
@@ -229,7 +242,12 @@ func Run(sess *session.Session, opts Options) error {
 					_ = rnd.Close()
 				}
 				var err error
-				rnd, err = render.New(px)
+				rnd, err = render.NewWithOptions(render.Options{
+					FontPx:     px,
+					FontData:   opts.FontData,
+					FontIndex:  opts.FontIndex,
+					LineHeight: opts.LineHeight,
+				})
 				if err != nil {
 					return err
 				}
@@ -878,13 +896,16 @@ func (a *appState) extendSelection(x, y int) {
 	a.selMoved = true
 }
 
-func (a *appState) finishSelection() {
+func (a *appState) finishSelection(gtx layout.Context) {
 	if !a.selMoved && a.clickChain <= 1 {
 		a.sel.Clear()
 	}
 	a.selSelecting = false
 	a.selMoved = false
 	a.selEdge = 0
+	if a.opts.CopyOnSelect {
+		a.copySelection(gtx)
+	}
 }
 
 // autoScrollSelection scrolls one line every 50 ms while a drag is held above
@@ -927,6 +948,9 @@ func (a *appState) copySelection(gtx layout.Context) {
 		return
 	}
 	gtx.Execute(clipboard.WriteCmd{Type: "application/text", Data: io.NopCloser(strings.NewReader(text))})
+	if a.opts.ClearOnCopy {
+		a.sel.Clear()
+	}
 }
 
 func (a *appState) handlePointer(gtx layout.Context, ev pointer.Event) {
@@ -978,10 +1002,10 @@ func (a *appState) handlePointer(gtx layout.Context, ev pointer.Event) {
 			}
 			return
 		case pointer.Release:
-			a.finishSelection()
+			a.finishSelection(gtx)
 			return
 		case pointer.Cancel:
-			a.finishSelection()
+			a.finishSelection(gtx)
 			return
 		case pointer.Press, pointer.Enter, pointer.Leave, pointer.Scroll:
 			return
@@ -1004,7 +1028,7 @@ func (a *appState) handlePointer(gtx layout.Context, ev pointer.Event) {
 			}
 			return
 		}
-		a.wheelAccum += ev.Scroll.Y * 3
+		a.wheelAccum += ev.Scroll.Y * a.scrollMultiplier()
 		steps := int(a.wheelAccum)
 		a.wheelAccum -= float32(steps)
 		a.scrollUp(-steps)
@@ -1029,6 +1053,13 @@ func (a *appState) handlePointer(gtx layout.Context, ev pointer.Event) {
 	case pointer.Cancel, pointer.Enter, pointer.Leave:
 		// No reporting for these yet.
 	}
+}
+
+func (a *appState) scrollMultiplier() float32 {
+	if a.opts.ScrollMultiplier > 0 {
+		return float32(a.opts.ScrollMultiplier)
+	}
+	return 3
 }
 
 func (a *appState) sendMouse(ev input.MouseEvent, modes vt.Modes) {

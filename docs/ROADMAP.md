@@ -46,7 +46,9 @@ manual step before M3 sign-off.
 
 ## M3 — v1 protocol completeness (in progress)
 
-- [x] Theme configuration (TOML colors + palette) and config file loading
+- [x] Rich configuration: fonts (family/file/index/size/line-height), named
+  and imported themes, window/shell/env/cursor/selection settings, and
+  `-dump-config`
 - [x] Truecolor, 256-color and 16-color rendering with themes
 - [x] Wide chars, emoji, combining marks, mode 2027
 - [x] Underline color and full SGR 4:x styles: single, double, curly, dotted
@@ -85,7 +87,7 @@ no known protocol gaps in the matrix.
 - [ ] Font fallback, ligatures, Nerd Font glyphs, color emoji
 - [ ] Images: kitty graphics, sixel, iTerm2 inline images
 - [ ] Pointer shapes (OSC 22), OSC 50 fonts
-- [ ] Config reload, themes import (iTerm2 `.itermcolors`, Ghostty themes)
+- [ ] Config reload; theme auto-discovery and per-style font variants
 - [ ] Accessibility: VoiceOver, high contrast, reduced motion
 - [ ] Linux port; packaging and notarized releases
 

@@ -6,9 +6,11 @@
 package render
 
 import (
+	"fmt"
 	"image"
 	"image/color"
 	"image/draw"
+	"math"
 	"sync"
 
 	"golang.org/x/image/font"
@@ -21,6 +23,12 @@ import (
 )
 
 const maxGlyphs = 4096
+
+// maxCellHeight bounds the cell height a line-height multiplier may produce.
+// A taller cell buys nothing but oversized glyph masks, and the limit turns a
+// mistyped multiplier into a clear startup error instead of an allocation
+// failure.
+const maxCellHeight = 4096
 
 // selectionAccent is blended over a selected cell's background. A single fixed
 // translucent blue stays readable with both light and dark themes; the UI can
@@ -87,7 +95,12 @@ type View struct {
 // Renderer owns a software frame buffer and a glyph cache.
 type Renderer struct {
 	fontPx int
-	face   font.Face
+	// font is the parsed font backing face. The sfnt font keeps the caller's
+	// font data alive and immutable for as long as the face is used.
+	font *opentype.Font
+	face font.Face
+	// ascent is the baseline offset inside a cell. It includes the vertical
+	// centering shift added by Options.LineHeight.
 	ascent int
 	cellW  int
 	cellH  int
@@ -121,15 +134,58 @@ type Renderer struct {
 	uniforms map[color.NRGBA]*image.Uniform
 }
 
-// New creates a renderer using Go Mono at fontPx device pixels.
+// Options selects the font and cell metrics for a Renderer.
+type Options struct {
+	// FontPx is the font size in device pixels. Values below 6 clamp to 6.
+	FontPx int
+	// FontData is TTF/OTF/TTC/OTC data. A nil or empty slice uses the embedded
+	// Go Mono font, which is also what New selects. The data must stay
+	// unchanged for the life of the renderer.
+	FontData []byte
+	// FontIndex selects a face inside a font collection. It must be in range
+	// for the supplied data and is zero for a single-face font or the
+	// embedded font.
+	FontIndex int
+	// LineHeight scales the font's natural line height. Values <= 0 and 1 use
+	// the font metrics unchanged. Any other value rounds the cell height to
+	// the nearest pixel, clamps it to at least FontPx (so a tight multiplier
+	// may clip descenders) and centers the glyph vertically in the resulting
+	// cell. The cell may not exceed 4096 pixels.
+	LineHeight float64
+}
+
+// New creates a renderer using the embedded Go Mono font at fontPx device
+// pixels with the font's natural line height.
 func New(fontPx int) (*Renderer, error) {
+	return NewWithOptions(Options{FontPx: fontPx})
+}
+
+// NewWithOptions creates a renderer from opts. It is New with a selectable
+// font and line height; with a zero Options it behaves exactly like New.
+func NewWithOptions(opts Options) (*Renderer, error) {
+	fontPx := opts.FontPx
 	if fontPx < 6 {
 		fontPx = 6
 	}
-	f, err := loadFont()
-	if err != nil {
-		return nil, err
+
+	var f *opentype.Font
+	if len(opts.FontData) == 0 {
+		if opts.FontIndex != 0 {
+			return nil, fmt.Errorf("render: font index %d out of range for the embedded font", opts.FontIndex)
+		}
+		var err error
+		f, err = loadFont()
+		if err != nil {
+			return nil, err
+		}
+	} else {
+		var err error
+		f, err = parseFont(opts.FontData, opts.FontIndex)
+		if err != nil {
+			return nil, err
+		}
 	}
+
 	face, err := opentype.NewFace(f, &opentype.FaceOptions{
 		Size:    float64(fontPx),
 		DPI:     72,
@@ -144,6 +200,22 @@ func New(fontPx int) (*Renderer, error) {
 	if cellH < fontPx {
 		cellH = fontPx
 	}
+	baseH := cellH
+	if lh := opts.LineHeight; lh > 0 && lh != 1 {
+		scaled := float64(baseH) * lh
+		if math.IsInf(scaled, 0) || scaled > maxCellHeight {
+			_ = face.Close()
+			return nil, fmt.Errorf("render: line height %v yields a cell taller than %d px", opts.LineHeight, maxCellHeight)
+		}
+		cellH = int(math.Round(scaled))
+		if cellH < fontPx {
+			cellH = fontPx
+		}
+	}
+	// Center the glyph in the (possibly taller or shorter) cell by shifting the
+	// baseline. At the natural line height the shift is zero.
+	ascent := m.Ascent.Ceil() + (cellH-baseH)/2
+
 	adv, ok := face.GlyphAdvance('M')
 	if !ok {
 		adv, _ = face.GlyphAdvance('0')
@@ -158,8 +230,9 @@ func New(fontPx int) (*Renderer, error) {
 
 	return &Renderer{
 		fontPx:      fontPx,
+		font:        f,
 		face:        face,
-		ascent:      m.Ascent.Ceil(),
+		ascent:      ascent,
 		cellW:       cellW,
 		cellH:       cellH,
 		lastCursorY: -1,
@@ -168,12 +241,39 @@ func New(fontPx int) (*Renderer, error) {
 	}, nil
 }
 
-// Close releases the font face.
-func (r *Renderer) Close() error {
-	if r.face != nil {
-		return r.face.Close()
+// parseFont parses a font file and selects one face. ParseCollection also
+// accepts a plain TTF/OTF, so it handles both single fonts and collections
+// without relying on the file extension.
+func parseFont(data []byte, index int) (*opentype.Font, error) {
+	if index < 0 {
+		return nil, fmt.Errorf("render: font index %d is negative", index)
 	}
-	return nil
+	coll, err := opentype.ParseCollection(data)
+	if err != nil {
+		return nil, fmt.Errorf("render: parse font data: %w", err)
+	}
+	if index >= coll.NumFonts() {
+		return nil, fmt.Errorf("render: font index %d out of range (%d face(s))", index, coll.NumFonts())
+	}
+	f, err := coll.Font(index)
+	if err != nil {
+		return nil, fmt.Errorf("render: load font face %d: %w", index, err)
+	}
+	return f, nil
+}
+
+// Close releases the font face and drops the parsed font and caches. The
+// renderer must not be drawn after Close.
+func (r *Renderer) Close() error {
+	var err error
+	if r.face != nil {
+		err = r.face.Close()
+		r.face = nil
+	}
+	r.font = nil
+	clear(r.glyphs)
+	clear(r.uniforms)
+	return err
 }
 
 // FontSize returns the font size in device pixels.

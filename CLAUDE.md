@@ -23,6 +23,7 @@ scrollback. Tabs, splits, search and copy mode are v2.
 | `make esctest2` | headless esctest2 suite, one fresh session per class |
 | `make vtdiff` | curated differential tests against tuitest's emulator |
 | `make vtdiff-random` | seeded randomized differential sweep |
+| `term -dump-config` | print the effective config with comments |
 | `go test ./vt/... -update` | regenerate golden screens — review the diff |
 
 ## Layout
@@ -110,6 +111,12 @@ Run flags: `-e <command>`, `-config <path>`, `-font-size <sp>`;
 - X11 color specs (`rgbi:`, CIEXYZ, CIEuvY, CIExyY, CIELab, CIELuv, TekHVC)
   follow Xlib's Xcms math exactly, including gamut compression; do not
   "simplify" the tables or floating-point order.
+- Config is strict TOML: every new option needs a default, validation, a
+  commented line in `config.Dump`, and a dump→parse round-trip test. Relative
+  theme/font paths resolve against the config file's directory.
+- Custom fonts are cell-grid rendered: document that monospaced fonts are
+  expected. `internal/fonts.Resolve` owns family lookup; the renderer only
+  consumes parsed bytes.
 
 ## Docs
 
