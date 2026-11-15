@@ -160,6 +160,8 @@ func run(cfg config, include, logfile string, deadline time.Duration) result {
 			// xterm-like defaults: esctest's reset assumes these values when
 			// testing OSC 110/111.
 			sc.SetDefaultColors(vt.RGBColor(0, 0, 0), vt.RGBColor(0xff, 0xff, 0xff), vt.RGBColor(0, 0, 0))
+			// A cell size is needed by the window-size reports.
+			sc.SetCellSize(8, 16)
 			return nil
 		},
 	})

@@ -100,6 +100,12 @@ Run flags: `-e <command>`, `-config <path>`, `-font-size <sp>`;
   handle `transfer.DataEvent` in the next `gtx.Event` drain.
 - Resize is three operations that must stay consistent: `vt.Screen.Resize`,
   `pty.Resize`, and the renderer's cell metrics.
+- XTWINOPS run against a virtual display (1920x1080) inside `vt`; call
+  `Screen.SetCellSize` before pixel reports are meaningful. Window resize ops
+  change the grid, and the UI should adopt the new size on its next frame.
+- X11 color specs (`rgbi:`, CIEXYZ, CIEuvY, CIExyY, CIELab, CIELuv, TekHVC)
+  follow Xlib's Xcms math exactly, including gamut compression; do not
+  "simplify" the tables or floating-point order.
 
 ## Docs
 

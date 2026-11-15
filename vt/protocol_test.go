@@ -136,7 +136,7 @@ func TestDeviceAttributes(t *testing.T) {
 	tm.write("\x1b[c")
 	tm.write("\x1b[>c")
 	tm.write("\x1b[=c")
-	want := "\x1b[?62;6;22c\x1b[>1;100;0c\x1b[=1;0;0c"
+	want := "\x1b[?64;1;2;6;9;15;16;17;18;21;22;28;29c\x1b[>41;400;0c\x1b[=1;0;0c"
 	if got := string(tm.replies); got != want {
 		t.Fatalf("DA replies = %q, want %q", got, want)
 	}

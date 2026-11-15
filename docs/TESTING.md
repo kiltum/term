@@ -119,16 +119,12 @@ make esctest2
 Configuration used: `--expected-terminal=xterm`, `--xterm-checksum=334`,
 80x25, and xterm-like default colors from the runner.
 
-Baseline (2026-11-15): **334 passed, 44 known bugs, 189 failed, 0 unknown**.
-The remaining failures are concentrated in:
-
-- window operations (`XtermWinopsTests`, 28)
-- mode reporting (`DECRQMTests`, 22)
-- rectangular editing/copy/fill (`DECCRA`, `DECERA`, `DECFRA`, `DECDc`, `DECIC`, ...)
-- X11 color-space specs (`CIELab`, `CIEuvY`, `TekHVC`, `rgbi`, ...)
-- extended status reports and status strings (`DECDSR`, `DECRQSS`)
-- DECSCA selective protection (`DECSED`, `DECSEL`)
-- xterm reverse-wraparound (mode 45, `BS` tests)
+Baseline (2026-11-15): **526 passed, 41 known bugs, 0 failed, 0 unknown**.
+The remaining 41 are xterm's own documented bugs (`@knownBug(terminal="xterm")`
+in the suite), so any unexpected failure is a regression. Recent work closed
+the DECRQM/DECRQSS/DECDSR clusters, rectangle and column editing, selective
+erase, X11 color spaces, saved-cursor semantics, XTSAVE/XTRESTORE, DECSCL
+conformance levels, window operations and the title stack.
 
 The esctest2 checkout itself is third-party code under `tests/esctest2` and is
 not part of the module.

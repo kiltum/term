@@ -107,6 +107,25 @@ the session, which forwards them to the PTY. Responses must be:
 - bounded in size,
 - never derived from clipboard or config secrets.
 
+### Window operations and the virtual window
+
+The core has no window, but applications still send XTWINOPS. `vt` therefore
+models a small virtual window: a display size (1920x1080 device pixels), cell
+metrics from `SetCellSize`, a window position, an iconified flag, maximize and
+fullscreen save slots, and title stacks. Resize operations (`CSI 8/4 t`,
+DECSLPP, maximize, fullscreen) resize the grid through the normal `Resize`
+path; the UI observes the new dimensions and may apply them to the real window.
+Reports (`CSI 11/13/14/15/16/18/19 t`, push/pop title) answer from this model.
+This keeps window control testable headlessly and out of `vt`'s purity budget.
+
+### Color parsing
+
+`ParseColor` accepts `#RGB...`, `rgb:`, `rgbi:` and the Xcms color spaces
+(CIEXYZ, CIEuvY, CIExyY, CIELab, CIELuv, TekHVC). The conversion ports Xlib's
+default linear-RGB characterization, including its D65-like white point,
+intensity tables and TekHVC gamut compression, because applications round-trip
+and compare these values against xterm.
+
 ### Determinism
 
 No clocks, randomness, goroutines or global mutable state. Blink phases and

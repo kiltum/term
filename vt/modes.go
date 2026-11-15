@@ -63,6 +63,8 @@ type Modes struct {
 	LeftRightMargin    bool
 	MetaSendsEscape    bool
 	AltSendsEscape     bool
+	ReverseWrap        bool
+	MoreFix            bool
 
 	MouseMode     MouseMode
 	MouseEncoding MouseEncoding

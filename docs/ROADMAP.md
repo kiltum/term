@@ -65,9 +65,11 @@ manual step before M3 sign-off.
 - [ ] OSC 52 writes with policy, desktop notifications, bell feedback
 - [ ] Remaining OSC set (50, 1337, images) and security policy wiring
 - [x] Headless esctest2 harness (`tests/esctest2run`, `make esctest2`);
-  baseline 334 passed / 44 known / 189 failed
-- [ ] Close the remaining esctest clusters (DECRQM, DECRQSS, DECDSR, DECSCA
-  selective erase, reverse-wrap, rectangular editing, color spaces)
+  baseline 526 passed / 41 known (xterm bugs) / 0 failed
+- [x] Close the esctest2 clusters: DECRQM, DECRQSS, DECDSR, DECSCA selective
+  erase, reverse-wrap, rectangular/column editing, X11 color spaces,
+  DECSCL conformance, XTSAVE/XTRESTORE, window operations and title stack
+- [ ] Selection and OSC 52 writes remain the notable protocol gaps
 - [ ] vttest manual run; recorded benchmark suite
 
 **Exit:** v1 release candidate. A single pane with modern protocol support and

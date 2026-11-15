@@ -134,12 +134,47 @@ type Screen struct {
 
 	scrollback scrollback
 
-	cursor      cursorState
-	saved       savedState
+	cursor cursorState
+	// Each screen has its own saved cursor state (DECSC/DECRC; xterm
+	// SaveRestoreCursor_AltVsMain).
+	savedMain   savedState
+	savedAlt    savedState
 	cursorStyle CursorStyle
 
 	pen   Pen
 	modes Modes
+
+	// extraModes tracks DEC private modes that have no behavior yet but must
+	// report their state through DECRQM. ansiModes does the same for ANSI modes.
+	extraModes [128]bool
+	ansiModes  [32]bool
+	// savedModes holds mode values captured by XTSAVE (CSI ? Pm s) for
+	// XTRESTORE (CSI ? Pm r). A missing key means nothing was saved.
+	savedModes map[int]bool
+	// XTSMTITLE encodings for OSC title updates and the WINOPS 20/21
+	// title report (hex when set, UTF-8 otherwise).
+	titleSetHex   bool
+	titleQueryHex bool
+	// conformanceLevel is the VT level selected by DECSCL (1–5). It gates
+	// features that were added at higher levels (DECRQM, DECSLRM, DECNCSM).
+	conformanceLevel int
+	// sclControls is the DECSCL 7/8-bit control parameter for DECRQSS.
+	sclControls int
+	// Values tracked only for DECRQSS reporting (DECSLPP, DECSNLS,
+	// DECSASD, DECSSDT, DECSACE).
+	linesPerPage     int
+	linesPerScreen   int
+	statusDisplay    int
+	statusLineType   int
+	attrChangeExtent int
+	// Window state modeled for XTWINOPS: iconified, position, maximize and
+	// fullscreen save slots, and the title stacks.
+	iconified  bool
+	winX, winY int
+	savedCols  int
+	savedRows  int
+	fullscreen bool
+	titleStack []titleSave
 
 	palette       Palette
 	defaultFG     Color
@@ -148,7 +183,10 @@ type Screen struct {
 	initialFG     Color
 	initialBG     Color
 	initialCursor Color
-	special       [16]Color
+	// colorsConfigured is set once a caller (session.Config.Init) supplies
+	// theme colors; a later RIS restores those instead of built-in defaults.
+	colorsConfigured bool
+	special          [16]Color
 
 	tabs []bool
 
@@ -164,6 +202,9 @@ type Screen struct {
 	currentLink uint32
 
 	pending pendingCluster
+	// suppressRevWrap is set by NEL: xterm does not reverse-wrap back over a
+	// line reached by NEL until something is written or the cursor moves.
+	suppressRevWrap bool
 
 	parser parser
 
@@ -406,6 +447,7 @@ func (s *Screen) SetDefaultColors(fg, bg, cursor Color) {
 	s.initialFG = fg
 	s.initialBG = bg
 	s.initialCursor = cursor
+	s.colorsConfigured = true
 	s.fullDirty = true
 }
 
@@ -420,6 +462,8 @@ func (s *Screen) grid() *grid {
 }
 
 func (s *Screen) resetState() {
+	clear(s.extraModes[:])
+	clear(s.ansiModes[:])
 	s.modes = Modes{
 		AutoWrap:           true,
 		Autorepeat:         true,
@@ -429,7 +473,23 @@ func (s *Screen) resetState() {
 	}
 	s.pen.Reset()
 	s.cursor = cursorState{}
-	s.saved = savedState{}
+	s.savedMain = savedState{}
+	s.savedAlt = savedState{}
+	s.savedModes = nil
+	s.titleSetHex = false
+	s.titleQueryHex = false
+	s.conformanceLevel = 5
+	s.sclControls = 0
+	s.linesPerPage = s.rows
+	s.linesPerScreen = s.rows
+	s.statusDisplay = 0
+	s.statusLineType = 0
+	s.attrChangeExtent = 0
+	s.iconified = false
+	s.winX, s.winY = 0, 0
+	s.savedCols, s.savedRows = 0, 0
+	s.fullscreen = false
+	s.titleStack = s.titleStack[:0]
 	s.cursorStyle = CursorBlock
 	s.top, s.bottom = 0, s.rows-1
 	s.left, s.right = 0, s.cols-1
@@ -444,6 +504,11 @@ func (s *Screen) resetState() {
 }
 
 func (s *Screen) reset() {
+	// DECCOLM's 132-column mode is a screen width, so a full reset returns
+	// to the default 80 columns (RIS_ResetDECCOLM).
+	if s.extraModes[3] && s.cols != 80 {
+		s.cols = 80
+	}
 	s.scrollback.clear()
 	s.palette = DefaultPalette()
 	for i := range s.special {
@@ -452,7 +517,11 @@ func (s *Screen) reset() {
 	s.defaultFG = RGBColor(0xe5, 0xe5, 0xe5)
 	s.defaultBG = RGBColor(0x1a, 0x1a, 0x1a)
 	s.defaultCursor = RGBColor(0xe5, 0xe5, 0xe5)
-	s.initialFG, s.initialBG, s.initialCursor = s.defaultFG, s.defaultBG, s.defaultCursor
+	if !s.colorsConfigured {
+		s.initialFG, s.initialBG, s.initialCursor = s.defaultFG, s.defaultBG, s.defaultCursor
+	} else {
+		s.defaultFG, s.defaultBG, s.defaultCursor = s.initialFG, s.initialBG, s.initialCursor
+	}
 	s.title, s.iconTitle, s.cwd = "", "", ""
 	s.charsets = [4]byte{'B', 'B', 'B', 'B'}
 	s.charset = 0
@@ -483,6 +552,12 @@ func (s *Screen) softReset() {
 	s.pending.valid = false
 	s.currentLink = 0
 	s.resetTabs()
+	clear(s.extraModes[:])
+	clear(s.ansiModes[:])
+	// DECSTR resets the saved cursor to home without moving the cursor
+	// (SaveRestoreCursor_Reset).
+	s.savedMain = savedState{}
+	s.savedAlt = savedState{}
 	s.markAllDirty()
 }
 
@@ -546,6 +621,7 @@ func (s *Screen) setCursor(x, y int) {
 	s.clampCursor()
 	s.cursor.pendingWrap = false
 	s.pending.valid = false
+	s.suppressRevWrap = false
 	if oldX != s.cursor.x || oldY != s.cursor.y {
 		s.markRow(oldY)
 		s.markRow(s.cursor.y)
@@ -565,8 +641,17 @@ func (s *Screen) cursorHome() {
 	s.setCursor(0, 0)
 }
 
+// savedSlot returns the saved-cursor slot for the active screen. Main and alt
+// keep independent state, as xterm does.
+func (s *Screen) savedSlot() *savedState {
+	if s.usingAlt {
+		return &s.savedAlt
+	}
+	return &s.savedMain
+}
+
 func (s *Screen) saveCursor() {
-	s.saved = savedState{
+	*s.savedSlot() = savedState{
 		cursor:  s.cursor,
 		pen:     s.pen,
 		charset: s.charset,
@@ -575,12 +660,13 @@ func (s *Screen) saveCursor() {
 }
 
 func (s *Screen) restoreCursor() {
+	saved := s.savedSlot()
 	oldY := s.cursor.y
-	s.cursor = s.saved.cursor
+	s.cursor = saved.cursor
 	s.cursor.pendingWrap = false
-	s.pen = s.saved.pen
-	s.charset = s.saved.charset
-	s.modes.Origin = s.saved.origin
+	s.pen = saved.pen
+	s.charset = saved.charset
+	s.modes.Origin = saved.origin
 	s.clampCursor()
 	s.pending.valid = false
 	s.markRow(oldY)
@@ -589,22 +675,89 @@ func (s *Screen) restoreCursor() {
 
 // --- tabs -----------------------------------------------------------------
 
+// backspace moves left, optionally wrapping to the previous line's right
+// margin when reverse wraparound (mode 45) and autowrap are enabled.
+func (s *Screen) backspace() {
+	s.pending.valid = false
+	suppress := s.suppressRevWrap
+	s.suppressRevWrap = false
+
+	if s.cursor.pendingWrap {
+		s.cursor.pendingWrap = false
+		if s.modes.ReverseWrap && s.modes.AutoWrap {
+			s.markRow(s.cursor.y)
+			return
+		}
+		if s.cursor.x > s.left {
+			s.cursor.x--
+		}
+		s.markRow(s.cursor.y)
+		return
+	}
+	if s.cursor.x > s.left {
+		s.cursor.x--
+		s.markRow(s.cursor.y)
+		return
+	}
+	if s.cursor.x < s.left && s.cursor.x > 0 {
+		s.cursor.x--
+		s.markRow(s.cursor.y)
+		return
+	}
+	if !s.modes.ReverseWrap || !s.modes.AutoWrap || suppress {
+		return
+	}
+	if s.cursor.y == s.top {
+		s.cursor.y = s.bottom
+		s.cursor.x = s.right
+		s.markRow(s.cursor.y)
+		return
+	}
+	if s.cursor.y > 0 {
+		s.cursor.y--
+		s.cursor.x = s.right
+		s.markRow(s.cursor.y)
+	}
+}
+
+// moveBack applies n backspace moves; CUB uses it when reverse wrap is active.
+func (s *Screen) moveBack(n int) {
+	for i := 0; i < n; i++ {
+		s.backspace()
+	}
+}
+
 func (s *Screen) tabForward(n int) {
+	s.pending.valid = false
+	if s.cursor.pendingWrap {
+		if s.modes.MoreFix {
+			s.cursor.pendingWrap = false
+			s.cursor.x = s.left
+			s.lineFeed()
+		} else {
+			// A tab at the wrap position does not wrap the line.
+			s.markRow(s.cursor.y)
+			return
+		}
+	}
 	if n < 1 {
 		n = 1
 	}
+	limit := s.right
+	if limit >= s.cols {
+		limit = s.cols - 1
+	}
 	for i := 0; i < n; i++ {
 		x := s.cursor.x + 1
-		for x < s.cols && !s.tabs[x] {
+		for x < limit && !s.tabs[x] {
 			x++
 		}
-		if x >= s.cols {
-			x = s.cols - 1
+		if x > limit {
+			x = limit
 		}
 		s.cursor.x = x
 	}
 	s.cursor.pendingWrap = false
-	s.pending.valid = false
 	s.markRow(s.cursor.y)
 }
 
@@ -656,6 +809,7 @@ func (s *Screen) markLineWrapped(y int) {
 
 func (s *Screen) lineFeed() {
 	s.pending.valid = false
+	s.suppressRevWrap = false
 	if s.cursor.y == s.bottom {
 		if s.regionalMargins() && (s.cursor.x < s.left || s.cursor.x > s.right) {
 			return
@@ -698,6 +852,7 @@ func (s *Screen) nextLine() {
 	}
 	s.cursor.pendingWrap = false
 	s.pending.valid = false
+	s.suppressRevWrap = true
 
 	if s.cursor.y == s.bottom {
 		if !outside {
@@ -1282,6 +1437,7 @@ func (s *Screen) placeText(r rune, cluster string, w uint8) {
 		s.cursor.pendingWrap = true
 	}
 	s.pending = pendingCluster{valid: true, x: x, y: y, r: r, cluster: cluster, width: w}
+	s.suppressRevWrap = false
 	s.lastPrinted = r
 	s.lastCluster = cluster
 }

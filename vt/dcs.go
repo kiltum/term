@@ -55,6 +55,34 @@ func (s *Screen) dcsReqSS(req []byte) {
 		s.replyf("\x1bP1$r%d;%dr\x1b\\", top+1, bottom+1)
 	case " q":
 		s.replyf("\x1bP1$r%d q\x1b\\", dcsCursorStyleParam(s.cursorStyle, s.modes.CursorBlink))
+	case "\"q": // DECSCA
+		v := 0
+		if s.pen.Attr&AttrDecProtected != 0 {
+			v = 1
+		}
+		s.replyf("\x1bP1$r%d\"q\x1b\\", v)
+	case "\"p": // DECSCL
+		level := s.conformanceLevel
+		if level > 4 {
+			level = 4
+		}
+		s.replyf("\x1bP1$r%d;%d\"p\x1b\\", 60+level, s.sclControls)
+	case "s": // DECSLRM
+		if s.modes.LeftRightMargin {
+			s.replyf("\x1bP1$r%d;%ds\x1b\\", s.left+1, s.right+1)
+		} else {
+			s.replyf("\x1bP0$r\x1b\\")
+		}
+	case "t": // DECSLPP
+		s.replyf("\x1bP1$r%dt\x1b\\", s.linesPerPage)
+	case "$}": // DECSASD
+		s.replyf("\x1bP1$r%d$}\x1b\\", s.statusDisplay)
+	case "$~": // DECSSDT
+		s.replyf("\x1bP1$r%d$~\x1b\\", s.statusLineType)
+	case "*x": // DECSACE
+		s.replyf("\x1bP1$r%d*x\x1b\\", s.attrChangeExtent)
+	case "*|": // DECSNLS
+		s.replyf("\x1bP1$r%d*|\x1b\\", s.linesPerScreen)
 	default:
 		s.replyf("\x1bP0$r\x1b\\")
 	}

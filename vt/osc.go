@@ -1,6 +1,7 @@
 package vt
 
 import (
+	"encoding/hex"
 	"strconv"
 	"strings"
 )
@@ -11,6 +12,42 @@ const (
 	// oscMaxClipboard bounds the payload accepted by OSC 52 writes.
 	oscMaxClipboard = 100 << 10
 )
+
+// dynamicColor returns the current value of a dynamic color (OSC 10/11/12).
+func (s *Screen) dynamicColor(code int) Color {
+	switch code {
+	case 10:
+		return s.defaultFG
+	case 11:
+		return s.defaultBG
+	default:
+		return s.defaultCursor
+	}
+}
+
+// setDynamicColor replaces a dynamic color (OSC 10/11/12).
+func (s *Screen) setDynamicColor(code int, c Color) {
+	switch code {
+	case 10:
+		s.defaultFG = c
+	case 11:
+		s.defaultBG = c
+	default:
+		s.defaultCursor = c
+	}
+}
+
+// oscTitle decodes a title payload. XTSMTITLE can switch title updates to a
+// hex encoding, in which case the payload is decoded before sanitizing.
+func (s *Screen) oscTitle(parts []string) string {
+	text := oscJoin(parts, 1)
+	if s.titleSetHex {
+		if decoded, err := hex.DecodeString(strings.TrimSpace(text)); err == nil {
+			return oscSanitize(string(decoded))
+		}
+	}
+	return oscSanitize(text)
+}
 
 // oscDispatch handles one OSC payload. The payload excludes the "OSC" prefix
 // and the terminator; the parser has already bounded its size.
@@ -29,7 +66,7 @@ func (s *Screen) oscDispatch(payload []byte) {
 		if len(parts) < 2 {
 			return
 		}
-		title := oscSanitize(oscJoin(parts, 1))
+		title := s.oscTitle(parts)
 		s.title = title
 		s.iconTitle = title
 		s.emit(Event{Kind: EventTitle, Text: title})
@@ -38,7 +75,7 @@ func (s *Screen) oscDispatch(payload []byte) {
 		if len(parts) < 2 {
 			return
 		}
-		title := oscSanitize(oscJoin(parts, 1))
+		title := s.oscTitle(parts)
 		s.iconTitle = title
 		s.emit(Event{Kind: EventIconTitle, Text: title})
 
@@ -46,7 +83,7 @@ func (s *Screen) oscDispatch(payload []byte) {
 		if len(parts) < 2 {
 			return
 		}
-		title := oscSanitize(oscJoin(parts, 1))
+		title := s.oscTitle(parts)
 		s.title = title
 		s.emit(Event{Kind: EventTitle, Text: title})
 
@@ -126,36 +163,26 @@ func (s *Screen) oscDispatch(payload []byte) {
 		s.emit(Event{Kind: EventNotification, Body: body})
 
 	case 10, 11, 12:
-		if len(parts) < 2 {
-			return
+		// One spec per code: OSC 10;fg;bg;cursor uses the same command
+		// for the three dynamic colors, advancing with each spec.
+		for i := 1; i < len(parts); i++ {
+			target := code + (i - 1)
+			if target > 12 {
+				break
+			}
+			spec := parts[i]
+			cur := s.dynamicColor(target)
+			if spec == "?" {
+				s.replyf("\x1b]%d;%s\x1b\\", target, formatColorSpec(cur))
+				continue
+			}
+			c, ok := parseColorSpec(spec)
+			if !ok {
+				continue
+			}
+			s.setDynamicColor(target, c)
+			s.markAllDirty()
 		}
-		var cur Color
-		switch code {
-		case 10:
-			cur = s.defaultFG
-		case 11:
-			cur = s.defaultBG
-		case 12:
-			cur = s.defaultCursor
-		}
-		spec := parts[1]
-		if spec == "?" {
-			s.replyf("\x1b]%d;%s\x1b\\", code, formatColorSpec(cur))
-			return
-		}
-		c, ok := parseColorSpec(spec)
-		if !ok {
-			return
-		}
-		switch code {
-		case 10:
-			s.defaultFG = c
-		case 11:
-			s.defaultBG = c
-		case 12:
-			s.defaultCursor = c
-		}
-		s.markAllDirty()
 
 	case 22, 50:
 		// Pointer shape and font selection are v2; accept and ignore.

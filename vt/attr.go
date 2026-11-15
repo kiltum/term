@@ -17,6 +17,9 @@ const (
 	// AttrProtected marks a cell inside a SPA/EPA protected area. It has no
 	// visual effect but blocks erasure.
 	AttrProtected
+	// AttrDecProtected marks a cell protected by DECSCA. Only selective
+	// erase operations (DECSED, DECSEL, DECSERA) honour it.
+	AttrDecProtected
 )
 
 // UnderlineStyle is the decoration used when AttrUnderline is set.

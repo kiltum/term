@@ -155,6 +155,9 @@ func parseColorSpec(s string) (Color, bool) {
 		}
 		return RGBColor(v[0], v[1], v[2]), true
 	}
+	if c, ok := parseX11ColorSpec(strings.ToLower(s)); ok {
+		return c, true
+	}
 	return Color{}, false
 }
 

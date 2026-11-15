@@ -41,12 +41,16 @@ func (s *Screen) escDispatch(inter []byte, final byte) {
 		s.pen.Attr &^= AttrProtected
 	case 'c': // RIS
 		s.reset()
+	case '6': // DECBI
+		s.backIndex()
+	case '9': // DECFI
+		s.forwardIndex()
 	case '=': // DECKPAM
 		s.modes.ApplicationKeypad = true
 	case '>': // DECKPNM
 		s.modes.ApplicationKeypad = false
 	case 'Z': // DECID
-		s.replyf("\x1b[?62;6;22c")
+		s.replyf("\x1b[?64;1;2;6;9;15;16;17;18;21;22;28;29c")
 	case 'N', 'O': // SS2, SS3: single shifts are v2
 	default:
 		// Unknown final bytes are consumed and discarded.

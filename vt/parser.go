@@ -131,9 +131,6 @@ func subparam(params [][]int, group, i, def int) int {
 	return values[i]
 }
 
-// paramCount returns the number of parameter groups.
-func paramCount(params [][]int) int { return len(params) }
-
 func (s *Screen) feed(b byte) {
 	switch s.parser.state {
 	case stGround:
@@ -198,11 +195,7 @@ func (s *Screen) executeC0(b byte) {
 	case 0x07: // BEL
 		s.emit(Event{Kind: EventBell})
 	case 0x08: // BS
-		if s.cursor.x > s.left {
-			s.cursor.x--
-		}
-		s.cursor.pendingWrap = false
-		s.markRow(s.cursor.y)
+		s.backspace()
 	case 0x09: // HT
 		s.tabForward(1)
 	case 0x0a, 0x0b, 0x0c: // LF, VT, FF

@@ -40,8 +40,8 @@ Status legend:
 | ESC-RI | `ESC M` | RI | Reverse index (up, scroll at top) | v1 |
 | ESC-RIS | `ESC c` | RIS | Full reset | v1 |
 | ESC-DECALN | `ESC # 8` | DECALN | Fill screen with `E`; alignment test | v1 |
-| ESC-DECBI | `ESC 6` | DECBI | Back index (left margin scroll) | v2 |
-| ESC-DECFI | `ESC 9` | DECFI | Forward index | v2 |
+| ESC-DECBI | `ESC 6` | DECBI | Back index; scrolls within left/right margins | v1 |
+| ESC-DECFI | `ESC 9` | DECFI | Forward index; scrolls within left/right margins | v1 |
 | ESC-DECKPAM | `ESC =` | DECKPAM | Application keypad | v1 |
 | ESC-DECKPNM | `ESC >` | DECKPNM | Numeric keypad | v1 |
 | ESC-SS2 | `ESC N` | SS2 | Single shift G2 | v2 |
@@ -92,6 +92,14 @@ Status legend:
 | CSI-DECSTBM | `CSI Pt;Pb r` | DECSTBM | Set top/bottom margins | v1 |
 | CSI-DECSLRM | `CSI Pl;Pr s` | DECSLRM | Set left/right margins (mode 69) | v1 |
 | CSI-DECSCUSR | `CSI Ps SP q` | DECSCUSR | Cursor style | v1 |
+| CSI-DECSCA | `CSI Ps " q` | DECSCA | Select character protection (0/2 off, 1 on) | v1 |
+| CSI-DECSCL | `CSI Ps ; Ps " p` | DECSCL | Set VT conformance level; performs a reset | v1 |
+| CSI-DECCRA | `CSI ... $ v` | DECCRA | Copy rectangular area; origin-aware, clipped | v1 |
+| CSI-DECFRA | `CSI Pch;... $ x` | DECFRA | Fill rectangular area with a character | v1 |
+| CSI-DECERA | `CSI ... $ z` | DECERA | Erase rectangular area | v1 |
+| CSI-DECSERA | `CSI ... $ {` | DECSERA | Selective erase; respects DECSCA | v1 |
+| CSI-DECIC | `CSI Ps ' }` | DECIC | Insert columns within margins | v1 |
+| CSI-DECDC | `CSI Ps ' ~` | DECDC | Delete columns within margins | v1 |
 | CSI-SGR | `CSI ... m` | SGR | See the SGR table | v1 |
 | CSI-SM | `CSI Ps h` | SM | Set ANSI mode | v1 |
 | CSI-RM | `CSI Ps l` | RM | Reset ANSI mode | v1 |
@@ -103,18 +111,29 @@ Status legend:
 | ID | Seq | Name | Notes | Status |
 |---|---|---|---|---|
 | CSI-DSR | `CSI Ps n` | DSR | 5 → `CSI 0 n`; 6 → cursor position report | v1 |
-| CSI-DECDSR | `CSI ? Ps n` | DECDSR | Private status reports | v1 |
+| CSI-DECDSR | `CSI ? Ps n` | DECDSR | 6 cursor+page, 15 printer, 25 UDK, 26 keyboard, 55/56 locator, 62 macro space, 63 checksum, 75 integrity, 85 sessions | v1 |
 | CSI-DA1 | `CSI Ps c` | DA | Primary device attributes | v1 |
 | CSI-DA2 | `CSI > Ps c` | DA2 | Secondary device attributes | v1 |
 | CSI-DA3 | `CSI = Ps c` | DA3 | Tertiary device attributes | v1 |
 | CSI-XTVERSION | `CSI > Ps q` | XTVERSION | Reply `DCS > \| name version ST` | v1 |
-| CSI-DECRQM | `CSI Ps $ p` / `CSI ? Ps $ p` | DECRQM | Mode state report | v1 |
+| CSI-DECRQM | `CSI Ps $ p` / `CSI ? Ps $ p` | DECRQM | Mode state report; unanswered below VT300 | v1 |
+| CSI-XTSAVE | `CSI ? Pm s` | XTSAVE | Save DEC private mode state | v1 |
+| CSI-XTRESTORE | `CSI ? Pm r` | XTRESTORE | Restore DEC private mode state | v1 |
 | CSI-DECRQCRA | `CSI Pi;Pp;Pt;Pl;Pb;Pr * y` | Rectangle checksum | Reply `DCS Pi ! ~ xxxx ST`; origin-aware | v1 |
 | CSI-WINOPS-SIZE | `CSI 18 t` | Report text area size in chars | Reply `CSI 8;rows;cols t` | v1 |
 | CSI-WINOPS-PIXELS | `CSI 14 t` | Report text area size in pixels | Reply `CSI 4;h;w t` | v1 |
 | CSI-WINOPS-CELL | `CSI 16 t` | Report cell size in pixels | Reply `CSI 6;h;w t` | v1 |
-| CSI-WINOPS-TITLE | `CSI 22;Ps t` / `CSI 23;Ps t` | Title stack push/pop | v2 |
-| CSI-WINOPS-RESIZE | `CSI 8;rows;cols t` | Resize the window | out — applications must not resize the window |
+| CSI-WINOPS-TITLE | `CSI 22;Ps t` / `CSI 23;Ps t` | Title stack push/pop (0 both, 1 icon, 2 window) | v1 |
+| CSI-WINOPS-RESIZE | `CSI 8;rows;cols t` | Resize text area in characters | 0 = maximum, omitted = keep | v1 |
+| CSI-WINOPS-PIXELRESIZE | `CSI 4;h;w t` | Resize text area in pixels | Converted through the cell size | v1 |
+| CSI-WINOPS-SCREENPIXELS | `CSI 15 t` | Report screen size in pixels | Reply `CSI 5;h;w t` | v1 |
+| CSI-WINOPS-SCREENCHARS | `CSI 19 t` | Report screen size in chars | Reply `CSI 9;rows;cols t` | v1 |
+| CSI-WINOPS-STATE | `CSI 1 t` / `CSI 2 t` / `CSI 11 t` | De-iconify, iconify, report state | Core models the state | v1 |
+| CSI-WINOPS-MOVE | `CSI 3;x;y t` / `CSI 13 t` | Move window / report position | Core models the position | v1 |
+| CSI-WINOPS-MAXIMIZE | `CSI 9;Ps t` | Maximize (H/V/both) or restore | 0 restore, 1 both, 2 vertical, 3 horizontal | v1 |
+| CSI-WINOPS-FULLSCREEN | `CSI 10;Ps t` | Fullscreen enter/exit/toggle | 0 exit, 1 enter, 2 toggle | v1 |
+| CSI-DECSLPP | `CSI Ps t` | Set lines per page | Ps >= 24; resizes the text area | v1 |
+| CSI-XTSMTITLE | `CSI > Pp;Pq t` / `T` | Title encoding modes | Hex or UTF-8 for set and report | v1 |
 | CSI-DECREQTPARM | `CSI Ps x` | DECREQTPARM | Reply with terminal parameters | v2 |
 | CSI-DECLL | `CSI Ps q` | DECLL | Keyboard LEDs | out |
 
@@ -203,21 +222,21 @@ where xterm defines them (`38:2::r:g:b`, `38:5:n`, `4:3`).
 | OSC0 | `OSC 0;t ST` | Icon + window title | Sanitized | v1 |
 | OSC1 | `OSC 1;t ST` | Icon title | Sanitized | v1 |
 | OSC2 | `OSC 2;t ST` | Window title | Sanitized | v1 |
-| OSC4 | `OSC 4;i;spec ST` | Palette set/query | `?` queries; indices 256+ are special colors; X11 color specs | v1 |
+| OSC4 | `OSC 4;i;spec ST` | Palette set/query | `?` queries; indices 256+ are special colors; accepts `#`, `rgb:`, `rgbi:` and the CIE/TekHVC color spaces | v1 |
 | OSC7 | `OSC 7;uri ST` | Current working directory | Display/integration only | v1 |
 | OSC8 | `OSC 8;params;uri ST` | Hyperlinks | Scheme allowlist | v1 |
 | OSC9 | `OSC 9;text ST` | Notification | Rate-limited, sanitized | v1 |
-| OSC10 | `OSC 10;spec ST` | Foreground color set/query | `?` query; `rgb:` spec | v1 |
-| OSC11 | `OSC 11;spec ST` | Background color set/query | | v1 |
-| OSC12 | `OSC 12;spec ST` | Cursor color set/query | | v1 |
+| OSC10 | `OSC 10;spec ST` | Foreground color set/query | Repeated specs set fg, bg, cursor; X11 color spaces | v1 |
+| OSC11 | `OSC 11;spec ST` | Background color set/query | Repeated specs advance to the cursor color | v1 |
+| OSC 12 | `OSC 12;spec ST` | Cursor color set/query | | v1 |
 | OSC22 | `OSC 22;shape ST` | Pointer shape | | v2 |
 | OSC50 | `OSC 50;font ST` | Font change | Security-sensitive | v2 |
 | OSC52 | `OSC 52;c;data ST` | Clipboard | Ask on write; deny reads | v1 |
 | OSC104 | `OSC 104;i ST` | Reset palette entries | Empty list resets all | v1 |
 | OSC105 | `OSC 105;i ST` | Reset special colors | Special-color table | v1 |
-| OSC110 | `OSC 110 ST` | Reset foreground | | v1 |
-| OSC111 | `OSC 111 ST` | Reset background | | v1 |
-| OSC112 | `OSC 112 ST` | Reset cursor color | | v1 |
+| OSC110 | `OSC 110 ST` | Reset foreground | Restores the configured default | v1 |
+| OSC111 | `OSC 111 ST` | Reset background | Restores the configured default | v1 |
+| OSC112 | `OSC 112 ST` | Reset cursor color | Restores the configured default | v1 |
 | OSC133 | `OSC 133;X ST` | Shell integration | A/B/C/D prompt marks | v1 |
 | OSC1337 | `OSC 1337;...` | iTerm2 proprietary | Images, SetUserVar, etc. | v2 |
 | OSC777 | `OSC 777;notify;...` | Desktop notifications | | v2 |
@@ -226,7 +245,7 @@ where xterm defines them (`38:2::r:g:b`, `38:5:n`, `4:3`).
 
 | ID | Seq | Name | Notes | Status |
 |---|---|---|---|---|
-| DCS-DECRQSS | `DCS $ q ... ST` | Request status string | SGR, DECSTBM, DECSCUSR, modes | v1 |
+| DCS-DECRQSS | `DCS $ q ... ST` | Request status string | SGR, DECSTBM, DECSCUSR, DECSCA, DECSCL, DECSLRM, DECSLPP, DECSASD, DECSSDT, DECSACE, DECSNLS | v1 |
 | DCS-XTGETTCAP | `DCS + q ... ST` | Termcap query | Hex-encoded keys; bounded reply | v1 |
 | DCS-DECUDK | `DCS ... \| ... ST` | User-defined keys | Keystroke injection risk | out |
 | DCS-SIXEL | `DCS Ps;Ps;Ps;q ... ST` | Sixel graphics | Caps required | v2 |
@@ -247,8 +266,9 @@ where xterm defines them (`38:2::r:g:b`, `38:5:n`, `4:3`).
 
 ## Emitted responses
 
-The terminal writes these back to the PTY. Exact byte layouts are defined by
-`vt.DefaultDA1`, `vt.DefaultDA2` and covered by golden tests.
+The terminal writes these back to the PTY. DA1 advertises the VT400 feature set
+(64;1;2;6;9;15;16;17;18;21;22;28;29) and DA2 reports `41;400;0`; the layouts are
+covered by unit and esctest2 tests.
 
 | ID | Trigger | Response |
 |---|---|---|
@@ -266,6 +286,7 @@ The terminal writes these back to the PTY. Exact byte layouts are defined by
 | RESP-PALETTE | `OSC 4;i;?` | `OSC 4;i;spec ST` |
 | RESP-KBD | `CSI ? u` (kitty) | `CSI ? flags u` |
 | RESP-CPR | `CSI 6 n` | Cursor position report |
+| RESP-DECXCPR | `CSI ? 6 n` | Cursor position with page (always 1) |
 
 ## Input protocols
 
