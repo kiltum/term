@@ -17,7 +17,7 @@ Keybindings are data:
 
 ```toml
 [keybindings]
-"cmd+t" = "new-tab"          # v2
+new-tab = "cmd+t"           # v2
 "ctrl+shift+c" = "copy"
 ```
 

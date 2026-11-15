@@ -96,6 +96,9 @@ type Source struct {
 	Line     func(absRow int) []vt.Cell
 	CellText func(vt.Cell) string
 	Cols     int
+	// WordChars contains extra runes treated as part of a word in Word mode,
+	// e.g. "-_./" or ":". Empty keeps the default set.
+	WordChars string
 }
 
 func (s Source) line(row int) []vt.Cell {
@@ -245,14 +248,14 @@ func wordBounds(src Source, p Point) (start, end int) {
 			col = len(cells) - 1
 		}
 	}
-	if !wordCell(cells, col, src.cellText) {
+	if !wordCell(cells, col, src.cellText, src.WordChars) {
 		return col, col
 	}
 	start, end = col, col
-	for start > 0 && wordCell(cells, start-1, src.cellText) {
+	for start > 0 && wordCell(cells, start-1, src.cellText, src.WordChars) {
 		start--
 	}
-	for end+1 < len(cells) && wordCell(cells, end+1, src.cellText) {
+	for end+1 < len(cells) && wordCell(cells, end+1, src.cellText, src.WordChars) {
 		end++
 	}
 	// A run can begin on a continuation when the caller clicked one half of a
@@ -265,32 +268,45 @@ func wordBounds(src Source, p Point) (start, end int) {
 
 // wordCell reports whether cells[i] belongs to a word. A wide continuation
 // inherits the classification of its lead cell.
-func wordCell(cells []vt.Cell, i int, cellText func(vt.Cell) string) bool {
+func wordCell(cells []vt.Cell, i int, cellText func(vt.Cell) string, extra string) bool {
 	if i < 0 || i >= len(cells) {
 		return false
 	}
 	if cells[i].Width == 0 {
 		if i > 0 {
-			return wordCell(cells, i-1, cellText)
+			return wordCell(cells, i-1, cellText, extra)
 		}
 		return false
 	}
-	return isWordText(cellText(cells[i]))
+	return isWordText(cellText(cells[i]), extra)
 }
 
 // isWordText classifies a cell's text. Words are letters, digits, underscores
 // and non-ASCII symbols (which covers CJK, emoji and currency), so a CJK or
 // emoji cell is its own word while ASCII punctuation and spaces are not.
-func isWordText(s string) bool {
+// Runes in extra are also word characters, except whitespace, which always
+// terminates a word.
+func isWordText(s, extra string) bool {
 	if s == "" {
 		return false
 	}
 	r, _ := utf8.DecodeRuneInString(s)
+	return isWordRuneIn(r, extra)
+}
+
+// isWordRuneIn reports whether r is a word character. extra supplies extra
+// word runes; whitespace is never a word character even when listed there.
+func isWordRuneIn(r rune, extra string) bool {
 	if unicode.IsSpace(r) {
 		return false
 	}
 	if r == '_' || unicode.IsLetter(r) || unicode.IsDigit(r) {
 		return true
+	}
+	for _, e := range extra {
+		if e == r {
+			return true
+		}
 	}
 	if r < utf8.RuneSelf {
 		return false

@@ -7,10 +7,12 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 
 	"github.com/pelletier/go-toml/v2"
 
+	"github.com/kiltum/term/internal/keybind"
 	"github.com/kiltum/term/internal/policy"
 	"github.com/kiltum/term/internal/themes"
 	"github.com/kiltum/term/vt"
@@ -37,7 +39,7 @@ const (
 
 // Theme maps the terminal's default colors and 16-color palette.
 type Theme struct {
-	// Name selects a built-in theme. Empty when File is used.
+	// Name selects an embedded theme by name. Empty when File is used.
 	Name string `toml:"name"`
 	// File is a theme file path (.conf, .toml, .yaml, .itermcolors, .terminal).
 	// Mutually exclusive with Name.
@@ -80,6 +82,10 @@ type Selection struct {
 	CopyOnSelect bool `toml:"copy-on-select"`
 	// ClearOnCopy clears the selection after Cmd+C.
 	ClearOnCopy bool `toml:"clear-on-copy"`
+	// WordChars lists extra runes treated as part of a word by double-click
+	// selection, in addition to letters, digits, underscore and non-ASCII
+	// non-space cells.
+	WordChars string `toml:"word-chars"`
 }
 
 // Clipboard controls OSC 52 clipboard writes.
@@ -107,6 +113,12 @@ type Paste struct {
 	Warn bool `toml:"warn"`
 }
 
+// Search controls scrollback search behavior.
+type Search struct {
+	// Case is "smart" (the default), "sensitive" or "insensitive".
+	Case string `toml:"case"`
+}
+
 // Config is the resolved user configuration.
 type Config struct {
 	// FontFamily is an installed font family name; empty uses built-in Go Mono.
@@ -125,16 +137,22 @@ type Config struct {
 	// application does not receive mouse reports.
 	ScrollMultiplier float64 `toml:"scroll-multiplier"`
 
-	Window        Window            `toml:"window"`
-	Shell         Shell             `toml:"shell"`
-	Env           map[string]string `toml:"env"`
-	Theme         Theme             `toml:"theme"`
-	Cursor        Cursor            `toml:"cursor"`
-	Clipboard     Clipboard         `toml:"clipboard"`
-	Notifications Notifications     `toml:"notifications"`
-	Bell          Bell              `toml:"bell"`
-	Paste         Paste             `toml:"paste"`
-	Selection     Selection         `toml:"selection"`
+	Window Window            `toml:"window"`
+	Shell  Shell             `toml:"shell"`
+	Env    map[string]string `toml:"env"`
+	// Keybindings is the resolved key-spec -> action table. In TOML the
+	// [keybindings] section is action-first: paste = "cmd+v", or an array of
+	// key specs per action. Each action replaces its previous bindings; "none"
+	// unbinds the action.
+	Keybindings   map[string]any `toml:"keybindings"`
+	Theme         Theme          `toml:"theme"`
+	Cursor        Cursor         `toml:"cursor"`
+	Clipboard     Clipboard      `toml:"clipboard"`
+	Notifications Notifications  `toml:"notifications"`
+	Bell          Bell           `toml:"bell"`
+	Paste         Paste          `toml:"paste"`
+	Selection     Selection      `toml:"selection"`
+	Search        Search         `toml:"search"`
 }
 
 var defaultPalette = [16]string{
@@ -158,8 +176,9 @@ func Default() Config {
 			Width:  DefaultWindowWidth,
 			Height: DefaultWindowHeight,
 		},
-		Shell: Shell{Args: []string{}},
-		Env:   map[string]string{},
+		Shell:       Shell{Args: []string{}},
+		Env:         map[string]string{},
+		Keybindings: defaultKeybindings(),
 		Theme: Theme{
 			Name:       DefaultThemeName,
 			Foreground: "#e5e5e5",
@@ -176,6 +195,7 @@ func Default() Config {
 		Bell:          Bell{Sound: true},
 		Paste:         Paste{Warn: true},
 		Selection:     Selection{},
+		Search:        Search{Case: "smart"},
 	}
 }
 
@@ -226,6 +246,9 @@ func parse(data []byte, baseDir string) (Config, error) {
 	if err := dec.Decode(&cfg); err != nil {
 		return Config{}, fmt.Errorf("config: %w", err)
 	}
+	if err := applyKeybindings(&cfg, data); err != nil {
+		return Config{}, err
+	}
 	if err := applyTheme(&cfg, data, baseDir); err != nil {
 		return Config{}, err
 	}
@@ -233,6 +256,155 @@ func parse(data []byte, baseDir string) (Config, error) {
 		return Config{}, err
 	}
 	return cfg, nil
+}
+
+// defaultKeybindings converts the keybind package defaults into the resolved
+// key-spec -> action representation stored on Config.
+func defaultKeybindings() map[string]any {
+	defaults := keybind.Defaults()
+	table := make(map[string]any, len(defaults))
+	for spec, action := range defaults {
+		table[spec] = action
+	}
+	return table
+}
+
+// BindingTable converts the resolved key-spec -> action map for the keybind
+// package and the UI.
+func (c Config) BindingTable() (map[string]string, error) {
+	table := make(map[string]string, len(c.Keybindings))
+	for spec, raw := range c.Keybindings {
+		action, ok := raw.(string)
+		if !ok {
+			return nil, fmt.Errorf("config: keybindings: binding for %q is not an action string", spec)
+		}
+		table[spec] = action
+	}
+	return table, nil
+}
+
+// bindingSpecs reads one action-first keybinding value: a key spec string, an
+// array of key specs, or the string "none" to unbind the action.
+func bindingSpecs(raw any) (specs []string, unbind bool, err error) {
+	switch value := raw.(type) {
+	case string:
+		if strings.EqualFold(strings.TrimSpace(value), string(keybind.ActionNone)) {
+			return nil, true, nil
+		}
+		return []string{value}, false, nil
+	case []string:
+		specs = value
+	case []any:
+		for _, item := range value {
+			spec, ok := item.(string)
+			if !ok {
+				return nil, false, fmt.Errorf("key spec must be a string")
+			}
+			specs = append(specs, spec)
+		}
+	default:
+		return nil, false, fmt.Errorf("value must be a key spec string or an array of key specs")
+	}
+	if len(specs) == 0 {
+		return nil, false, fmt.Errorf("value must name at least one key")
+	}
+	for _, spec := range specs {
+		if strings.EqualFold(strings.TrimSpace(spec), string(keybind.ActionNone)) {
+			return nil, false, fmt.Errorf("%q is only valid as the whole value", keybind.ActionNone)
+		}
+	}
+	return specs, false, nil
+}
+
+// applyKeybindings merges the user's action-first [keybindings] table over the
+// defaults. Each action replaces all its previous keys, and "none" removes the
+// action. Different actions may not claim the same key.
+func applyKeybindings(cfg *Config, data []byte) error {
+	effective := keybind.Defaults()
+	var tree map[string]any
+	if err := toml.Unmarshal(data, &tree); err != nil {
+		return fmt.Errorf("config: %w", err)
+	}
+	raw, _ := tree["keybindings"].(map[string]any)
+
+	actions := make([]string, 0, len(raw))
+	for action := range raw {
+		actions = append(actions, action)
+	}
+	sort.Strings(actions)
+	for _, name := range actions {
+		action, err := keybind.ParseAction(name)
+		if err != nil {
+			return fmt.Errorf("config: keybindings %q: %w", name, err)
+		}
+		if action == keybind.ActionNone {
+			return fmt.Errorf("config: keybindings: %q is not an action to bind", name)
+		}
+		specs, unbind, err := bindingSpecs(raw[name])
+		if err != nil {
+			return fmt.Errorf("config: keybindings %q: %w", name, err)
+		}
+		for spec, bound := range effective {
+			if bound == string(action) {
+				delete(effective, spec)
+			}
+		}
+		if unbind {
+			continue
+		}
+		for _, spec := range specs {
+			if existing, ok := effective[spec]; ok && existing != string(action) {
+				return fmt.Errorf("config: keybindings %q: key %q is already bound to %q", name, spec, existing)
+			}
+			effective[spec] = string(action)
+		}
+	}
+	if _, err := keybind.ParseTable(effective); err != nil {
+		return fmt.Errorf("config: %w", err)
+	}
+	table := make(map[string]any, len(effective))
+	for spec, action := range effective {
+		table[spec] = action
+	}
+	cfg.Keybindings = table
+	return nil
+}
+
+// findThemeFile looks for a theme file named after a non-built-in theme in the
+// config's themes directory and the user's themes directory.
+func findThemeFile(name, baseDir string) (string, bool) {
+	var dirs []string
+	add := func(dir string) {
+		if dir == "" {
+			return
+		}
+		for _, existing := range dirs {
+			if existing == dir {
+				return
+			}
+		}
+		dirs = append(dirs, dir)
+	}
+	add(filepath.Join(baseDir, "themes"))
+	if def := DefaultPath(); def != "" {
+		add(filepath.Join(filepath.Dir(def), "themes"))
+	}
+	exts := []string{"", ".conf", ".toml", ".yaml", ".yml", ".itermcolors", ".terminal"}
+	for _, dir := range dirs {
+		for _, ext := range exts {
+			path := filepath.Join(dir, name+ext)
+			if info, err := os.Stat(path); err == nil && info.Mode().IsRegular() {
+				return path, true
+			}
+			lower := filepath.Join(dir, strings.ToLower(name)+ext)
+			if lower != path {
+				if info, err := os.Stat(lower); err == nil && info.Mode().IsRegular() {
+					return lower, true
+				}
+			}
+		}
+	}
+	return "", false
 }
 
 // applyTheme selects the named built-in theme or loads the theme file, then
@@ -283,11 +455,21 @@ func applyTheme(cfg *Config, data []byte, baseDir string) error {
 		}
 		t, ok := themes.Builtin(name)
 		if !ok {
-			return fmt.Errorf("config: unknown theme.name %q (available: %s)",
-				name, strings.Join(themes.Names(), ", "))
+			path, found := findThemeFile(name, baseDir)
+			if !found {
+				return fmt.Errorf("config: unknown theme.name %q (run `term -list-themes` for the embedded catalogue; also searched theme directories)", name)
+			}
+			loaded, err := themes.LoadFile(path)
+			if err != nil {
+				return fmt.Errorf("config: theme %q: %w", path, err)
+			}
+			base = loaded
+			decoded.Name = ""
+			decoded.File = path
+			break
 		}
 		base = t
-		decoded.Name = strings.ToLower(name)
+		decoded.Name = t.Name
 	default:
 		t, _ := themes.Builtin(DefaultThemeName)
 		base = t
@@ -350,6 +532,13 @@ func (c Config) Validate() error {
 	if c.Shell.WorkingDirectory != "" && strings.ContainsRune(c.Shell.WorkingDirectory, 0) {
 		return fmt.Errorf("config: shell.working-directory contains NUL")
 	}
+	table, err := c.BindingTable()
+	if err != nil {
+		return err
+	}
+	if _, err := keybind.ParseTable(table); err != nil {
+		return fmt.Errorf("config: %w", err)
+	}
 	for key, value := range c.Env {
 		if key == "" || strings.ContainsAny(key, "=\x00") || strings.ContainsRune(value, 0) {
 			return fmt.Errorf("config: invalid env entry %q", key)
@@ -360,6 +549,19 @@ func (c Config) Validate() error {
 	default:
 		return fmt.Errorf("config: cursor.style must be %q, %q or %q, got %q", "block", "bar", "underline", c.Cursor.Style)
 	}
+	if len([]rune(c.Selection.WordChars)) > 64 {
+		return fmt.Errorf("config: selection.word-chars is limited to 64 runes")
+	}
+	for _, r := range c.Selection.WordChars {
+		if r == 0 || r < 0x20 || r == 0x7f {
+			return fmt.Errorf("config: selection.word-chars must not contain control characters")
+		}
+	}
+	switch c.Search.Case {
+	case "smart", "sensitive", "insensitive":
+	default:
+		return fmt.Errorf("config: search.case must be %q, %q or %q, got %q", "smart", "sensitive", "insensitive", c.Search.Case)
+	}
 	if c.Theme.Name == "" && c.Theme.File == "" {
 		return fmt.Errorf("config: theme.name or theme.file is required")
 	}
@@ -368,7 +570,7 @@ func (c Config) Validate() error {
 	}
 	if c.Theme.Name != "" {
 		if _, ok := themes.Builtin(c.Theme.Name); !ok {
-			return fmt.Errorf("config: unknown theme.name %q", c.Theme.Name)
+			return fmt.Errorf("config: unknown theme.name %q (run `term -list-themes`)", c.Theme.Name)
 		}
 	}
 	switch c.Clipboard.OSC52 {

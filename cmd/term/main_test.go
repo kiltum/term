@@ -71,3 +71,13 @@ func TestConfigDir(t *testing.T) {
 		t.Fatal("default configDir is empty")
 	}
 }
+
+func TestResolveFontDefaultsToEmbedded(t *testing.T) {
+	face, err := resolveFont(config.Default(), "")
+	if err != nil {
+		t.Fatalf("resolveFont(default): %v", err)
+	}
+	if face.Data != nil || face.Index != 0 {
+		t.Fatalf("default face = %+v, want the embedded font", face)
+	}
+}

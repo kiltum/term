@@ -258,6 +258,180 @@ func TestSelectionWordClusterText(t *testing.T) {
 	}
 }
 
+func TestSelectionWordDefaultPunctuationStops(t *testing.T) {
+	d := newDoc("foo-bar.baz/qux")
+	src := d.source(15)
+
+	// ASCII punctuation is not part of a word by default: a click on it
+	// selects only that cell and runs stop at it.
+	cases := []struct {
+		col  int
+		want Range
+	}{
+		{0, Range{Anchor: Point{0, 0}, Focus: Point{0, 2}}},    // foo
+		{3, Range{Anchor: Point{0, 3}, Focus: Point{0, 3}}},    // -
+		{5, Range{Anchor: Point{0, 4}, Focus: Point{0, 6}}},    // bar
+		{7, Range{Anchor: Point{0, 7}, Focus: Point{0, 7}}},    // .
+		{9, Range{Anchor: Point{0, 8}, Focus: Point{0, 10}}},   // baz
+		{11, Range{Anchor: Point{0, 11}, Focus: Point{0, 11}}}, // /
+		{13, Range{Anchor: Point{0, 12}, Focus: Point{0, 14}}}, // qux
+	}
+	for _, tc := range cases {
+		var s Selection
+		s.Start(src, Word, Point{Row: 0, Col: tc.col})
+		if s.Range != tc.want {
+			t.Errorf("col %d range = %+v, want %+v", tc.col, s.Range, tc.want)
+		}
+	}
+}
+
+func TestSelectionWordCharsExtendsWords(t *testing.T) {
+	d := newDoc("foo-bar.baz/qux")
+	src := d.source(15)
+	src.WordChars = "-_./"
+
+	// Every default word cell and every listed extra rune belong to the same
+	// run, from either a letter or an extra character.
+	for _, col := range []int{0, 2, 3, 5, 7, 9, 11, 13, 14} {
+		var s Selection
+		s.Start(src, Word, Point{Row: 0, Col: col})
+		want := Range{Anchor: Point{0, 0}, Focus: Point{0, 14}}
+		if s.Range != want {
+			t.Errorf("col %d range = %+v, want %+v", col, s.Range, want)
+		}
+	}
+	if got, want := textOf(func() Selection {
+		var s Selection
+		s.Start(src, Word, Point{Row: 0, Col: 5})
+		return s
+	}(), d), "foo-bar.baz/qux"; got != want {
+		t.Fatalf("word text = %q, want %q", got, want)
+	}
+}
+
+func TestSelectionWordCharsEmptyMatchesDefault(t *testing.T) {
+	d := newDoc("foo-bar.baz/qux")
+	zero := d.source(15)
+	empty := d.source(15)
+	empty.WordChars = ""
+
+	for col := 0; col < 15; col++ {
+		var a, b Selection
+		a.Start(zero, Word, Point{Row: 0, Col: col})
+		b.Start(empty, Word, Point{Row: 0, Col: col})
+		if a.Range != b.Range {
+			t.Errorf("col %d: empty WordChars range %+v != zero-value %+v", col, b.Range, a.Range)
+		}
+	}
+	// And the old punctuation-stopping expectations still hold.
+	var s Selection
+	s.Start(empty, Word, Point{Row: 0, Col: 5})
+	if want := (Range{Anchor: Point{0, 4}, Focus: Point{0, 6}}); s.Range != want {
+		t.Fatalf("empty WordChars range = %+v, want %+v", s.Range, want)
+	}
+}
+
+func TestSelectionWordCharsSpaceStillTerminates(t *testing.T) {
+	d := newDoc("foo-bar baz-qux")
+	src := d.source(15)
+	// Whitespace listed in WordChars must not join the words around it.
+	src.WordChars = " -"
+
+	var s Selection
+	s.Start(src, Word, Point{Row: 0, Col: 7}) // space
+	if s.Range != (Range{Anchor: Point{0, 7}, Focus: Point{0, 7}}) {
+		t.Fatalf("space range = %+v", s.Range)
+	}
+	s.Start(src, Word, Point{Row: 0, Col: 3}) // -
+	if s.Range != (Range{Anchor: Point{0, 0}, Focus: Point{0, 6}}) {
+		t.Fatalf("- range = %+v", s.Range)
+	}
+	s.Start(src, Word, Point{Row: 0, Col: 14}) // x
+	if s.Range != (Range{Anchor: Point{0, 8}, Focus: Point{0, 14}}) {
+		t.Fatalf("baz-qux range = %+v", s.Range)
+	}
+}
+
+func TestSelectionWordCharsWideAndCJKUnchanged(t *testing.T) {
+	d := newDoc("你好 世界", "😀!")
+	src := d.source(9)
+	src.WordChars = "-_./"
+
+	var s Selection
+	s.Start(src, Word, Point{Row: 0, Col: 3}) // continuation of 好
+	if s.Range != (Range{Anchor: Point{0, 0}, Focus: Point{0, 3}}) {
+		t.Fatalf("CJK range = %+v", s.Range)
+	}
+	if got, want := textOf(s, d), "你好"; got != want {
+		t.Fatalf("CJK text = %q, want %q", got, want)
+	}
+	s.Start(src, Word, Point{Row: 0, Col: 4}) // space
+	if s.Range != (Range{Anchor: Point{0, 4}, Focus: Point{0, 4}}) {
+		t.Fatalf("space range = %+v", s.Range)
+	}
+	s.Start(src, Word, Point{Row: 0, Col: 7}) // 界
+	if s.Range != (Range{Anchor: Point{0, 5}, Focus: Point{0, 8}}) {
+		t.Fatalf("second CJK word = %+v", s.Range)
+	}
+	s.Start(src, Word, Point{Row: 1, Col: 2}) // ! is not in WordChars
+	if s.Range != (Range{Anchor: Point{1, 2}, Focus: Point{1, 2}}) {
+		t.Fatalf("punctuation range = %+v", s.Range)
+	}
+}
+
+func TestSelectionWordCharsMultiByteRune(t *testing.T) {
+	// U+00B7 MIDDLE DOT is non-ASCII punctuation, so it is not a word by
+	// default but can be added.
+	d := newDoc("α·β")
+	src := d.source(3)
+
+	var s Selection
+	s.Start(src, Word, Point{Row: 0, Col: 1})
+	if s.Range != (Range{Anchor: Point{0, 1}, Focus: Point{0, 1}}) {
+		t.Fatalf("default middle-dot range = %+v", s.Range)
+	}
+
+	src.WordChars = "·"
+	for _, col := range []int{0, 1, 2} {
+		s.Start(src, Word, Point{Row: 0, Col: col})
+		if s.Range != (Range{Anchor: Point{0, 0}, Focus: Point{0, 2}}) {
+			t.Errorf("col %d range = %+v", col, s.Range)
+		}
+	}
+	if got, want := textOf(s, d), "α·β"; got != want {
+		t.Fatalf("multi-byte word text = %q, want %q", got, want)
+	}
+}
+
+func TestSelectionWordCharsExtendBothEndpoints(t *testing.T) {
+	d := newDoc("foo-bar.baz qux-quux")
+	src := d.source(20)
+	src.WordChars = "-_./"
+
+	var s Selection
+	s.Start(src, Word, Point{Row: 0, Col: 2}) // bar
+	if s.Range != (Range{Anchor: Point{0, 0}, Focus: Point{0, 10}}) {
+		t.Fatalf("start range = %+v", s.Range)
+	}
+	s.Extend(src, Point{Row: 0, Col: 18}) // quux
+	if s.Range != (Range{Anchor: Point{0, 0}, Focus: Point{0, 19}}) {
+		t.Fatalf("extended range = %+v", s.Range)
+	}
+	if got, want := textOf(s, d), "foo-bar.baz qux-quux"; got != want {
+		t.Fatalf("word text = %q, want %q", got, want)
+	}
+
+	// Dragging backwards re-expands the anchor side with the same WordChars.
+	s.Start(src, Word, Point{Row: 0, Col: 18})
+	s.Extend(src, Point{Row: 0, Col: 2})
+	if s.Range != (Range{Anchor: Point{0, 19}, Focus: Point{0, 0}}) {
+		t.Fatalf("backward range = %+v", s.Range)
+	}
+	if got, want := textOf(s, d), "foo-bar.baz qux-quux"; got != want {
+		t.Fatalf("backward word text = %q, want %q", got, want)
+	}
+}
+
 func TestSelectionLine(t *testing.T) {
 	src := newDoc("abcdef", "ghijkl", "mnopqr", "stuvwx").source(10)
 

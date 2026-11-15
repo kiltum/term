@@ -54,6 +54,7 @@ Data flow:
 | `internal/session` | reader loop, write-back, resize orchestration, damage wakeups | renderer, UI |
 | `internal/render` | software frame rendering, glyph mask cache, damage repaint | PTY, Gio, config |
 | `internal/input` | keyboard/mouse encoding and keymaps | PTY, renderer |
+| `internal/keybind` | key-spec parsing, action vocabulary, defaults, lookup | vt, UI, Gio |
 | `internal/ui` | Gio window, event loop, key mapping, image presentation, IME commit | `vt` internals |
 | `internal/config` | TOML schema, defaults, validation, themes | UI, `vt` |
 | `internal/platform` | cgo, macOS APIs, clipboard, notifications (as needed) | `vt` |
@@ -269,7 +270,9 @@ and `Contains` answers cell membership. `Selection.Start`, `Extend` and `Clear`
 own the active state and expand the range for the mode. Character mode keeps
 the two cells, word mode expands each endpoint to a run of letters, digits,
 underscores and non-space non-punctuation non-ASCII cells (CJK and emoji
-therefore form words), and line mode expands each endpoint to its whole row.
+therefore form words), plus any runes in `Source.WordChars`
+(`[selection] word-chars`), and line mode expands each endpoint to its whole
+row. Whitespace always terminates a word.
 
 `Text` extracts clipboard text through caller-supplied row and wrapped-row
 accessors. Soft-wrapped rows are joined without a newline, hard rows are
@@ -317,16 +320,16 @@ damage list, so scrolling or moving the highlight repaints with empty terminal
 damage. Search colors are fixed for now; the selection accent is themeable with
 `theme.selection`.
 
-The UI opens a temporary query prompt with Cmd+F. It calls
+The UI opens a query prompt when the `search` action fires (Cmd+F by
+default). It calls
 `platform.PromptText` off the event loop (the dialog blocks), passes the result
 to `Find` with a `Source` built over `Screen.ScrollbackRow`/`Screen.Row` plus
 `CellText` and the wrapped flags, stores the matches, focuses one, and scrolls
 the viewport so it starts at the top of the view. Cmd+G and Shift+Cmd+G move to
 the next/previous match; Escape clears the highlight instead of being sent to
 the application, and the results are dropped when a resize, an alternate-screen
-switch or new scrollback changes the document. Keybindings, including Cmd+F,
-will move into the configurable keybinding engine later; these bindings are
-placeholders until then.
+switch or new scrollback changes the document. These keys are defaults in
+`[keybindings]` and can be rebound.
 
 ## Input
 
@@ -355,14 +358,19 @@ placeholders until then.
   events with `gtx.Event` using explicit filters for Tab/Return/arrows/function
   keys plus a catch-all for printable keys. Without the focus filter Gio drops
   `EditEvent` and the platform beeps on command keys.
-- Cmd+Q / Cmd+W close the window; other Command shortcuts are not forwarded.
+- Window-local shortcuts are looked up in `[keybindings]` before key routing;
+  Cmd+Q / Cmd+W close the window by default, and other Command shortcuts are
+  not forwarded.
 
 ## Config
 
 - TOML loaded from the user config directory or `-config`, decoded over
   defaults with strict unknown-field checking and validated.
 - `term -dump-config` writes the effective configuration to stdout with a
-  comment for every option; redirecting it produces a valid starting file.
+  comment for every option. Values that still match their default are
+  commented out and the active lines reproduce the current settings, so
+  redirecting the dump produces a valid starting file and re-dumping a config
+  shows the defaults it has not set.
   Relative theme and font paths are resolved against the config file's
   directory.
 - Fonts: `font-family` names an installed family (searched in the system and
@@ -374,9 +382,12 @@ placeholders until then.
 - Shell: `[shell] program` and `args`; empty program uses `$SHELL`, and `-e`
   overrides the section. Arguments are only defaulted to `-l` for the login
   shell when none are configured.
-- Theme: `[theme] name` selects a built-in (`default`, `apprentice`, `noctis`)
-  and is mutually exclusive with `file`, which reads a kitty `.conf`, Ghostty
-  TOML, YAML, iTerm2 `.itermcolors` or Apple Terminal `.terminal` theme.
+- Theme: `[theme] name` selects a theme from the embedded Ghostty catalogue
+  (`default` and `apprentice` are hand-written; every file in `themes/` is
+  compiled in and selected by its name, case-insensitively). `term
+  -list-themes` prints the catalogue. A name is mutually exclusive with `file`,
+  which reads a kitty `.conf`, Ghostty TOML, YAML, iTerm2 `.itermcolors` or
+  Apple Terminal `.terminal` theme.
   Explicit color keys override the selected theme; `selection` is the
   selection/search-accent color and `palette` holds the 16 ANSI colors.
   `session.Config.Init` applies it to the screen before output is read.
@@ -385,6 +396,17 @@ placeholders until then.
 - Scrolling: `scrollback` bounds retained lines; `scroll-multiplier` is the
   number of lines per wheel notch when the application is not using mouse
   reporting.
+- Search: `[search] case` is `"smart"` (ignore case unless the query contains
+  an uppercase letter), `"sensitive"` or `"insensitive"`.
+- Keybindings: `[keybindings]` is action-first, so `paste = "cmd+v"` reads as
+  "paste is bound to Cmd+V"; a value may be an array of key specs and `"none"`
+  unbinds the action. An action replaces all its previous keys. The parser
+  accepts specs such as `"ctrl+shift+left"` and `"f5"`, canonicalizes modifier
+  aliases (`cmd`/`super`) and matches exact modifiers. The UI consults the
+  resolved table before normal key routing and consumes the chord, so a bound
+  modified key cannot also reach the application as text or an escape sequence.
+  Defaults cover copy, paste, search/navigation, new/close/quit window,
+  line/page/top/bottom scrolling and font zoom. Profiles are future work.
 - Safety settings default to the cautious choice:
   - `[clipboard] osc52 = "ask" | "allow" | "deny"` (default `"ask"`). OSC 52
     reads are always denied by the core and have no configuration switch.
@@ -396,8 +418,8 @@ placeholders until then.
   The pure decisions live in `internal/policy` (clipboard policy, size cap,
   rate limiters, paste rule, sanitization); `internal/platform` performs the
   macOS effects (dialog, notification, beep).
-- Keybindings, config reload, padding/opacity/background images, per-style font
-  families and theme auto-discovery are future work.
+- Config reload, padding/opacity/background images, per-style font families and
+  keybinding profiles are future work.
 
 ## Error handling
 

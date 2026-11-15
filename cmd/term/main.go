@@ -9,13 +9,16 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 
 	"gioui.org/app"
 	"gioui.org/unit"
 
 	"github.com/kiltum/term/internal/config"
 	"github.com/kiltum/term/internal/fonts"
+	"github.com/kiltum/term/internal/keybind"
 	"github.com/kiltum/term/internal/session"
+	"github.com/kiltum/term/internal/themes"
 	"github.com/kiltum/term/internal/ui"
 	"github.com/kiltum/term/vt"
 )
@@ -31,10 +34,17 @@ func main() {
 	configPath := flag.String("config", "", "config file (default: user config dir/term/config.toml)")
 	fontSize := flag.Int("font-size", 0, "font size in sp (overrides config)")
 	dumpConfig := flag.Bool("dump-config", false, "print the effective configuration and exit")
+	listThemes := flag.Bool("list-themes", false, "list the embedded theme names and exit")
 	flag.Parse()
 
 	if *showVersion {
 		fmt.Printf("term %s\n", version)
+		return
+	}
+	if *listThemes {
+		for _, name := range themes.Names() {
+			fmt.Println(name)
+		}
 		return
 	}
 
@@ -55,13 +65,87 @@ func main() {
 		return
 	}
 
+	table, err := cfg.BindingTable()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "term: %v\n", err)
+		os.Exit(1)
+	}
+	bindings, err := keybind.ParseTable(table)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "term: %v\n", err)
+		os.Exit(1)
+	}
+
 	font, err := resolveFont(cfg, *configPath)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "term: %v\n", err)
 		os.Exit(1)
 	}
 
-	name, args := shellCommand(*execCmd, cfg.Shell)
+	opts := ui.Options{
+		Title:                cfg.Window.Title,
+		FontSize:             unit.Sp(cfg.FontSize),
+		Width:                unit.Dp(cfg.Window.Width),
+		Height:               unit.Dp(cfg.Window.Height),
+		ClipboardOSC52:       cfg.Clipboard.OSC52,
+		NotificationsEnabled: cfg.Notifications.Enabled,
+		BellSound:            cfg.Bell.Sound,
+		PasteWarn:            cfg.Paste.Warn,
+		SelectionColor:       cfg.Theme.SelectionColor(),
+		ScrollMultiplier:     cfg.ScrollMultiplier,
+		CopyOnSelect:         cfg.Selection.CopyOnSelect,
+		ClearOnCopy:          cfg.Selection.ClearOnCopy,
+		SelectionWordChars:   cfg.Selection.WordChars,
+		FontData:             font.Data,
+		FontIndex:            font.Index,
+		LineHeight:           cfg.LineHeight,
+		SessionLabel:         "term",
+		Keybindings:          bindings,
+		SearchCase:           cfg.Search.Case,
+	}
+
+	var (
+		wg       sync.WaitGroup
+		errMu    sync.Mutex
+		firstErr error
+	)
+	startWindow := func(execCmd string) {
+		defer wg.Done()
+		if err := runWindow(cfg, opts, execCmd); err != nil {
+			slog.Error("window", "err", err)
+			errMu.Lock()
+			if firstErr == nil {
+				firstErr = err
+			}
+			errMu.Unlock()
+		}
+	}
+	opts.NewWindow = func() {
+		wg.Add(1)
+		go startWindow("")
+	}
+
+	wg.Add(1)
+	go startWindow(*execCmd)
+	go func() {
+		wg.Wait()
+		errMu.Lock()
+		failed := firstErr != nil
+		errMu.Unlock()
+		if failed {
+			os.Exit(1)
+		}
+		os.Exit(0)
+	}()
+
+	app.Main()
+}
+
+// runWindow starts a PTY session and runs one terminal window until it closes.
+// The first window honors -e; windows opened with the new-window action use
+// the configured shell.
+func runWindow(cfg config.Config, opts ui.Options, execCmd string) error {
+	name, args := shellCommand(execCmd, cfg.Shell)
 	cwd, _ := os.Getwd()
 	if cfg.Shell.WorkingDirectory != "" {
 		cwd = cfg.Shell.WorkingDirectory
@@ -80,42 +164,18 @@ func main() {
 		},
 	})
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "term: %v\n", err)
-		os.Exit(1)
+		return fmt.Errorf("session: %w", err)
 	}
-
-	go func() {
-		err := ui.Run(sess, ui.Options{
-			Title:                cfg.Window.Title,
-			FontSize:             unit.Sp(cfg.FontSize),
-			Width:                unit.Dp(cfg.Window.Width),
-			Height:               unit.Dp(cfg.Window.Height),
-			ClipboardOSC52:       cfg.Clipboard.OSC52,
-			NotificationsEnabled: cfg.Notifications.Enabled,
-			BellSound:            cfg.Bell.Sound,
-			PasteWarn:            cfg.Paste.Warn,
-			SelectionColor:       cfg.Theme.SelectionColor(),
-			ScrollMultiplier:     cfg.ScrollMultiplier,
-			CopyOnSelect:         cfg.Selection.CopyOnSelect,
-			ClearOnCopy:          cfg.Selection.ClearOnCopy,
-			FontData:             font.Data,
-			FontIndex:            font.Index,
-			LineHeight:           cfg.LineHeight,
-			SessionLabel:         "term",
-		})
-		if err != nil {
-			slog.Error("ui", "err", err)
-			os.Exit(1)
-		}
-		os.Exit(0)
-	}()
-
-	app.Main()
+	return ui.Run(sess, opts)
 }
 
 // resolveFont loads the configured font, or returns the zero Face for the
 // embedded default. Relative font files are resolved against the config file.
 func resolveFont(cfg config.Config, configPath string) (fonts.Face, error) {
+	if cfg.FontFamily == "" && cfg.FontFile == "" {
+		// Both empty selects the embedded Go Mono in the renderer.
+		return fonts.Face{}, nil
+	}
 	file := cfg.FontFile
 	if file != "" && !filepath.IsAbs(file) {
 		file = filepath.Join(configDir(configPath), file)

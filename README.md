@@ -50,8 +50,11 @@ The fastest starting point is the built-in dumper:
 # or ~/.config/term/config.toml on Linux
 ```
 
-It prints every option with a comment and the effective default. Edit only what
-you need; unknown keys and invalid values fail startup with a clear message.
+It prints every option with a comment. Values still at their default are
+commented out, while the active lines reproduce the current settings, so you
+can pass an existing config back through `-dump-config` to expand it with the
+defaults you have not changed. Edit only what you need; unknown keys and
+invalid values fail startup with a clear message.
 [config.example.toml](config.example.toml) is a checked-in copy.
 
 Settings cover:
@@ -59,15 +62,21 @@ Settings cover:
 - **Fonts** — `font-family` (installed family), `font-file`/`font-index` for a
   `.ttf`/`.otf`/`.ttc`/`.otc`, `font-size`, `line-height`. Monospaced fonts are
   recommended; empty keeps the embedded Go Mono.
-- **Themes** — `[theme] name = "default" | "apprentice" | "noctis"` or
-  `file = "..."` with a kitty `.conf`, Ghostty `.toml`, YAML, iTerm2
-  `.itermcolors` or Apple Terminal `.terminal` theme. Inline color keys override
-  the selected theme; `selection` sets the highlight accent.
+- **Themes** — `[theme] name` selects an embedded theme from the bundled
+  Ghostty catalogue, for example `"Rose Pine Moon"`, `"Kanagawa Wave"` or
+  `"default"`; `./bin/term -list-themes` prints every name. `file = "..."` loads
+  a kitty `.conf`, Ghostty `.toml`, YAML, iTerm2 `.itermcolors` or Apple
+  Terminal `.terminal` theme instead. Inline color keys override the selected
+  theme; `selection` sets the highlight accent.
 - **Window and shell** — `[window] title/width/height`, `[shell]
   program/args/working-directory`, `[env]`, `[cursor] style/blink`.
 - **Behavior** — `scrollback`, `scroll-multiplier`, `[selection]
-  copy-on-select/clear-on-copy`, `[clipboard] osc52`, `[notifications]`,
-  `[bell]` and `[paste] warn`.
+  copy-on-select/clear-on-copy/word-chars`, `[clipboard] osc52`,
+  `[notifications]`, `[bell]`, `[paste] warn` and `[search] case`.
+- **Keybindings** — `[keybindings]` is written action first, for example
+  `paste = "cmd+v"`, `new-window = "cmd+n"` or
+  `font-increase = ["cmd+equal", "cmd+shift+plus"]`; `"none"` unbinds an
+  action. Unknown keys or actions fail startup.
 
 `-font-size` and `-config` override file values.
 

@@ -67,15 +67,26 @@ in `vt`, `internal/*` and esctest2; this file is the interactive layer.
       duplicate characters appear under kitty flag 8.
 - [ ] `vim`, `htop`, `less`, `fzf`, `tmux` and the shell all behave normally.
 
-## Search (temporary bindings)
+## Search and keybindings
 
 - [ ] `Cmd+F` prompts for text; a match in scrollback scrolls into view and is
       highlighted, with all visible matches highlighted.
 - [ ] `Cmd+G` / `Cmd+Shift+G` move to the next/previous match.
 - [ ] `Escape` clears the search highlight; typing does not affect the query.
 - [ ] Search works across a soft-wrapped line and with CJK/emoji.
-- [ ] Keybindings are hard-coded for now; configurability lands with the
-      keybinding engine.
+- [ ] `[search] case = "sensitive"` makes `Foo` differ from `foo`;
+      `"insensitive"` matches either; the default `"smart"` ignores case until
+      the query has an uppercase letter.
+- [ ] `[keybindings]` can rebind search, for example
+      `search = "ctrl+shift+k"`; the old key stops working and the new one
+      opens the prompt.
+- [ ] `copy = "none"` unbinds the action without failing startup; an unknown
+      key or action fails startup with a clear message.
+- [ ] `new-window = "cmd+n"` opens a second terminal window with its own shell;
+      `close-window = "cmd+w"` closes only the focused window and `quit =
+      "cmd+q"` closes all of them.
+- [ ] `Cmd+=` / `Cmd+-` change the font size and `Cmd+0` resets it; the grid
+      resizes to the window and the shell sees the new dimensions.
 
 ## Window operations and reflow
 
@@ -95,19 +106,21 @@ in `vt`, `internal/*` and esctest2; this file is the interactive layer.
 
 ## Config, fonts and themes
 
-- [ ] `term -dump-config > /tmp/config.toml` writes a commented file; running
-      `term -config /tmp/config.toml` works and the generated file is valid
-      TOML.
+- [ ] `term -dump-config > /tmp/config.toml` writes a commented file with
+      unchanged defaults commented out; running `term -config
+      /tmp/config.toml` works and the generated file is valid TOML.
+- [ ] Re-dumping a config that sets only a few values keeps those lines active,
+      comments the rest, and preserves behavior.
 - [ ] `font-family = "Menlo"` (or another installed family) changes the font;
       an unknown family fails with a clear message.
 - [ ] `font-file = "/path/to/font.ttf"` and `font-index` load a file/collection;
       `line-height = 1.2` changes cell height without clipping.
 - [ ] `font-size` and `-font-size` (CLI override) apply; window size follows.
-- [ ] `[theme] name = "apprentice"` and `name = "noctis"` apply their palettes;
-      inline color keys override the named theme.
-- [ ] `[theme] file = ".../apprentice-default.conf"` works for kitty, Ghostty
-      `.toml`, YAML, iTerm2 `.itermcolors` and Apple `.terminal` files from
-      `ref/themes`.
+- [ ] `term -list-themes` prints the embedded catalogue (800+ names).
+- [ ] `[theme] name = "Rose Pine Moon"` (or another embedded name, in any
+      case) applies its palette; inline color keys override the named theme.
+- [ ] `[theme] file = "/path/to/theme"` works for kitty `.conf`, Ghostty
+      `.toml`, YAML, iTerm2 `.itermcolors` and Apple `.terminal` files.
 - [ ] `theme.selection = "#ff8800"` changes the selection/search highlight;
       it stays readable on light and dark themes.
 - [ ] `[window] title/width/height`, `[shell] program/args/working-directory`

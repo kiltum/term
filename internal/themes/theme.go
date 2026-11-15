@@ -65,36 +65,32 @@ var builtins = map[string]Theme{
 			"#87afd7", "#8787af", "#5fafaf", "#ffffff",
 		},
 	},
-	"noctis": {
-		Name:       "noctis",
-		Foreground: "#b2cacd",
-		Background: "#03191b",
-		Cursor:     "#b2cacd",
-		Selection:  "#083d44",
-		Palette: [16]string{
-			"#324a4d", "#e66533", "#49e9a6", "#e4b781",
-			"#49ace9", "#df769b", "#49d6e9", "#b2cacd",
-			"#47686c", "#e97749", "#60ebb1", "#e69533",
-			"#60b6eb", "#e798b3", "#60dbeb", "#c1d4d7",
-		},
-	},
 }
 
-// Builtin returns a built-in theme by name. Names are case-insensitive and
-// surrounding whitespace is ignored. The known names are "default",
-// "apprentice" and "noctis".
+// Builtin returns an embedded or hand-written built-in theme by name. Names
+// are case-insensitive and surrounding whitespace is ignored. The embedded
+// collection is selected by its Ghostty theme names, for example "Rose Pine
+// Moon"; "default" and "apprentice" remain hand-written.
 func Builtin(name string) (Theme, bool) {
-	t, ok := builtins[strings.ToLower(strings.TrimSpace(name))]
-	return t, ok
+	theme, err := LoadBuiltin(name)
+	return theme, err == nil
 }
 
-// Names returns the sorted names of the built-in themes.
+// Names returns the sorted names of every selectable theme: the hand-written
+// defaults plus the embedded Ghostty collection.
 func Names() []string {
-	names := make([]string, 0, len(builtins))
+	names := make([]string, 0, len(builtins)+len(embeddedNames))
 	for name := range builtins {
 		names = append(names, name)
 	}
-	sort.Strings(names)
+	names = append(names, embeddedNames...)
+	sort.Slice(names, func(i, j int) bool {
+		a, b := strings.ToLower(names[i]), strings.ToLower(names[j])
+		if a != b {
+			return a < b
+		}
+		return names[i] < names[j]
+	})
 	return names
 }
 

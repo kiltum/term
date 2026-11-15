@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"sort"
 	"strings"
 	"testing"
 )
@@ -62,6 +63,9 @@ func TestBuiltinLookup(t *testing.T) {
 		{"apprentice", true},
 		{"APPRENTICE", true},
 		{"  Noctis  ", true},
+		{"rose pine moon", true},
+		{"Witches' Brew", true},
+		{"Witches Brew", true},
 		{"default", true},
 		{"missing", false},
 		{"", false},
@@ -81,20 +85,70 @@ func TestBuiltinLookup(t *testing.T) {
 		t.Fatalf("apprentice builtin = %#v, kitty import = %#v", apprentice, kitty)
 	}
 
-	noctis, _ := Builtin("noctis")
-	ghostty, err := LoadFile("testdata/ghostty/noctis.toml")
+	noctis, err := LoadBuiltin("noctis")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !reflect.DeepEqual(noctis, ghostty) {
-		t.Fatalf("noctis builtin = %#v, ghostty import = %#v", noctis, ghostty)
+	if noctis.Name != "Noctis" || noctis.Background != "#052529" || noctis.Selection != "#0f3a3f" {
+		t.Fatalf("Noctis = %#v", noctis)
+	}
+
+	// The apostrophe is omitted from the embedded file name, but both the
+	// upstream spelling and the safe name select the same theme.
+	canonical, ok := Builtin("Witches' Brew")
+	if !ok {
+		t.Fatal("Witches' Brew not found")
+	}
+	safe, ok := Builtin("Witches Brew")
+	if !ok || !reflect.DeepEqual(canonical, safe) {
+		t.Fatalf("apostrophe alias = %#v / %#v", canonical, safe)
 	}
 }
 
 func TestNames(t *testing.T) {
-	want := []string{"apprentice", "default", "noctis"}
-	if got := Names(); !reflect.DeepEqual(got, want) {
-		t.Fatalf("Names() = %v, want %v", got, want)
+	names := Names()
+	if len(names) < 800 {
+		t.Fatalf("Names() has %d themes, want the embedded catalogue", len(names))
+	}
+	if !sort.SliceIsSorted(names, func(i, j int) bool {
+		a, b := strings.ToLower(names[i]), strings.ToLower(names[j])
+		if a != b {
+			return a < b
+		}
+		return names[i] < names[j]
+	}) {
+		t.Fatal("Names() is not sorted case-insensitively")
+	}
+	for i := 1; i < len(names); i++ {
+		if names[i] == names[i-1] {
+			t.Fatalf("Names() repeats %q", names[i])
+		}
+	}
+	want := map[string]bool{
+		"apprentice":       true,
+		"default":          true,
+		"Noctis Minimus":   true,
+		"Rose Pine Moon":   true,
+		"Witches' Brew":    true,
+		"Gruvbox Material": true,
+	}
+	for _, name := range names {
+		delete(want, name)
+	}
+	if len(want) != 0 {
+		t.Fatalf("Names() is missing %v", want)
+	}
+}
+
+func TestEmbeddedThemesLoad(t *testing.T) {
+	for _, name := range Names() {
+		theme, err := LoadBuiltin(name)
+		if err != nil {
+			t.Fatalf("LoadBuiltin(%q): %v", name, err)
+		}
+		if theme.Name != name || theme.Background == "" || theme.Foreground == "" {
+			t.Fatalf("LoadBuiltin(%q) = %#v", name, theme)
+		}
 	}
 }
 

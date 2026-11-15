@@ -8,6 +8,7 @@ import (
 	"io"
 	"log/slog"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 
@@ -24,6 +25,7 @@ import (
 	"gioui.org/unit"
 
 	"github.com/kiltum/term/internal/input"
+	"github.com/kiltum/term/internal/keybind"
 	"github.com/kiltum/term/internal/platform"
 	"github.com/kiltum/term/internal/policy"
 	"github.com/kiltum/term/internal/render"
@@ -70,9 +72,20 @@ type Options struct {
 	CopyOnSelect bool
 	// ClearOnCopy clears the selection after Cmd+C.
 	ClearOnCopy bool
+	// SelectionWordChars lists extra runes treated as part of a word by
+	// double-click selection.
+	SelectionWordChars string
 	// SessionLabel prefixes notifications and confirmations so a spoofed
 	// message is identifiable.
 	SessionLabel string
+	// Keybindings are the effective window-local shortcuts. Nil uses the
+	// defaults.
+	Keybindings []keybind.Binding
+	// SearchCase is "smart" (default), "sensitive" or "insensitive".
+	SearchCase string
+	// NewWindow opens another terminal window with the same settings. Nil
+	// makes the action a no-op.
+	NewWindow func()
 }
 
 type appState struct {
@@ -115,6 +128,12 @@ type appState struct {
 	selTotal     int
 	selSB        int
 
+	// fontZoom is a device-pixel delta from the configured font size, changed
+	// by the keybinding actions.
+	fontZoom int
+	// bindings is the parsed shortcut table consulted before key routing.
+	bindings []keybind.Binding
+
 	clickValid bool
 	clickTime  time.Duration
 	clickPoint selection.Point
@@ -154,6 +173,39 @@ type confirmResult struct {
 	ok   bool
 }
 
+// windowSet tracks every live terminal window in the process so the quit
+// action can close them all. A window unregisters when its event loop exits.
+var windowSet = struct {
+	sync.Mutex
+	windows map[*app.Window]struct{}
+}{windows: map[*app.Window]struct{}{}}
+
+func registerWindow(w *app.Window) {
+	windowSet.Lock()
+	windowSet.windows[w] = struct{}{}
+	windowSet.Unlock()
+}
+
+func unregisterWindow(w *app.Window) {
+	windowSet.Lock()
+	delete(windowSet.windows, w)
+	windowSet.Unlock()
+}
+
+// closeAllWindows asks every live window to close. Sessions are closed by each
+// window's Run defer, so the process exits only after they have cleaned up.
+func closeAllWindows() {
+	windowSet.Lock()
+	windows := make([]*app.Window, 0, len(windowSet.windows))
+	for w := range windowSet.windows {
+		windows = append(windows, w)
+	}
+	windowSet.Unlock()
+	for _, w := range windows {
+		go w.Perform(system.ActionClose)
+	}
+}
+
 // Run opens the terminal window and blocks until it is closed.
 func Run(sess *session.Session, opts Options) error {
 	if opts.Title == "" {
@@ -170,6 +222,8 @@ func Run(sess *session.Session, opts Options) error {
 	}
 
 	w := new(app.Window)
+	registerWindow(w)
+	defer unregisterWindow(w)
 	w.Option(app.Title(opts.Title), app.Size(opts.Width, opts.Height))
 	defer sess.Close()
 
@@ -179,6 +233,14 @@ func Run(sess *session.Session, opts Options) error {
 	if opts.SessionLabel == "" {
 		opts.SessionLabel = opts.Title
 	}
+	bindings := opts.Keybindings
+	if len(bindings) == 0 {
+		var err error
+		bindings, err = keybind.ParseTable(keybind.Defaults())
+		if err != nil {
+			return err
+		}
+	}
 	a := &appState{
 		win:            w,
 		sess:           sess,
@@ -186,6 +248,7 @@ func Run(sess *session.Session, opts Options) error {
 		rows:           24,
 		focused:        true,
 		opts:           opts,
+		bindings:       bindings,
 		sys:            platform.Default(),
 		bellLimiter:    policy.NewBellLimiter(nil),
 		notifLimiter:   policy.NewNotificationLimiter(nil),
@@ -233,9 +296,12 @@ func Run(sess *session.Session, opts Options) error {
 				gtx.Execute(key.FocusCmd{Tag: a.tag})
 			}
 
-			px := gtx.Sp(opts.FontSize)
+			px := gtx.Sp(opts.FontSize) + a.fontZoom
 			if px < 6 {
 				px = 6
+			}
+			if px > 400 {
+				px = 400
 			}
 			if rnd == nil || px != fontPx {
 				if rnd != nil {
@@ -512,66 +578,37 @@ func (a *appState) flushHeld(held **key.EditEvent) {
 }
 
 func (a *appState) handleKey(gtx layout.Context, e key.Event, held **key.EditEvent, claimEdit *bool) {
-	if e.Modifiers.Contain(key.ModCommand) {
-		// Command shortcuts are local to the window and are never forwarded.
-		a.flushHeld(held)
-		if e.State == key.Press {
-			if e.Name == "Q" || e.Name == "W" {
-				go a.win.Perform(system.ActionClose)
-				return
-			}
-			if e.Name == "V" {
-				gtx.Execute(clipboard.ReadCmd{Tag: a.tag})
-			}
-			if e.Name == "C" {
-				a.copySelection(gtx)
-			}
-			// Temporary search bindings; these move to the keybinding engine
-			// when configuration supports it.
-			if e.Name == "F" {
-				a.openSearchPrompt()
-			}
-			if e.Name == "G" {
-				step := 1
-				if e.Modifiers.Contain(key.ModShift) {
-					step = -1
-				}
-				a.advanceSearch(step)
-			}
+	if action, ok := a.lookupBinding(e); ok {
+		if action == keybind.ActionNone {
+			// An explicit unbinding lets the key through to normal routing.
+			ok = false
 		}
+		if ok {
+			// The chord was consumed, so any composed text queued for it must
+			// not reach the PTY. An edit delivered after the key event is rare
+			// for modified chords; dropping the held one covers macOS.
+			if *held != nil {
+				*held = nil
+			}
+			if e.State == key.Press {
+				a.runAction(gtx, action)
+			}
+			return
+		}
+	}
+
+	if e.Modifiers.Contain(key.ModCommand) {
+		// Command shortcuts are local to the window and are never forwarded,
+		// even when unbound.
+		a.flushHeld(held)
 		return
 	}
 
 	// Escape dismisses the search highlight instead of being sent to the
-	// application while a search is showing. Temporary until the search UI
-	// has its own bar.
+	// application while a search is showing, unless a binding handled it.
 	if e.State == key.Press && e.Name == key.NameEscape && len(a.searchMatches) > 0 {
 		a.clearSearch()
 		return
-	}
-
-	// Scrollback navigation. Shift is the conventional modifier for this.
-	if e.State == key.Press && e.Modifiers.Contain(key.ModShift) {
-		if e.Name == key.NamePageUp {
-			a.flushHeld(held)
-			a.scrollUp(a.rows - 1)
-			return
-		}
-		if e.Name == key.NamePageDown {
-			a.flushHeld(held)
-			a.scrollUp(-(a.rows - 1))
-			return
-		}
-		if e.Name == key.NameHome {
-			a.flushHeld(held)
-			a.scrollUp(a.sess.ScrollbackLen())
-			return
-		}
-		if e.Name == key.NameEnd {
-			a.flushHeld(held)
-			a.scrollUp(-a.scrollOffset)
-			return
-		}
 	}
 
 	modes := a.sess.Modes()
@@ -661,8 +698,153 @@ func selectionNRGBA(c vt.Color) color.NRGBA {
 
 // --- scrollback search -----------------------------------------------------
 //
-// Cmd+F, Cmd+G and Escape are temporary hard-coded bindings. They move to the
-// configurable keybinding engine once that exists.
+// lookupBinding converts a Gio key event to the binding table's canonical
+// key and modifiers. ok is false for bare modifiers and keys the table cannot
+// name.
+func (a *appState) lookupBinding(e key.Event) (keybind.Action, bool) {
+	key, mods, ok := bindingSpec(e)
+	if !ok {
+		return keybind.ActionNone, false
+	}
+	return keybind.Lookup(a.bindings, key, mods)
+}
+
+// bindingSpec converts Gio's platform key event into the canonical key name
+// and modifier set used by internal/keybind.
+func bindingSpec(e key.Event) (string, keybind.Mods, bool) {
+	var name string
+	switch e.Name {
+	case key.NameReturn, key.NameEnter:
+		name = "enter"
+	case key.NameTab:
+		name = "tab"
+	case key.NameEscape:
+		name = "escape"
+	case key.NameSpace:
+		name = "space"
+	case key.NameDeleteBackward:
+		name = "backspace"
+	case key.NameDeleteForward:
+		name = "delete"
+	case key.NameHome:
+		name = "home"
+	case key.NameEnd:
+		name = "end"
+	case key.NamePageUp:
+		name = "page-up"
+	case key.NamePageDown:
+		name = "page-down"
+	case key.NameUpArrow:
+		name = "up"
+	case key.NameDownArrow:
+		name = "down"
+	case key.NameLeftArrow:
+		name = "left"
+	case key.NameRightArrow:
+		name = "right"
+	case key.NameF1:
+		name = "f1"
+	case key.NameF2:
+		name = "f2"
+	case key.NameF3:
+		name = "f3"
+	case key.NameF4:
+		name = "f4"
+	case key.NameF5:
+		name = "f5"
+	case key.NameF6:
+		name = "f6"
+	case key.NameF7:
+		name = "f7"
+	case key.NameF8:
+		name = "f8"
+	case key.NameF9:
+		name = "f9"
+	case key.NameF10:
+		name = "f10"
+	case key.NameF11:
+		name = "f11"
+	case key.NameF12:
+		name = "f12"
+	case key.NameCtrl, key.NameShift, key.NameAlt, key.NameSuper, key.NameCommand, key.NameBack:
+		return "", 0, false
+	default:
+		text := string(e.Name)
+		if text == "" {
+			return "", 0, false
+		}
+		if len([]rune(text)) != 1 {
+			return "", 0, false
+		}
+		name = strings.ToLower(text)
+	}
+	var mods keybind.Mods
+	if e.Modifiers.Contain(key.ModShift) {
+		mods |= keybind.ModShift
+	}
+	if e.Modifiers.Contain(key.ModAlt) {
+		mods |= keybind.ModAlt
+	}
+	if e.Modifiers.Contain(key.ModCtrl) {
+		mods |= keybind.ModCtrl
+	}
+	if e.Modifiers.Contain(key.ModCommand) || e.Modifiers.Contain(key.ModSuper) ||
+		e.Modifiers.Contain(key.ModShortcut) {
+		mods |= keybind.ModSuper
+	}
+	return name, mods, true
+}
+
+// runAction performs a configured window action. The caller consumes the key.
+func (a *appState) runAction(gtx layout.Context, action keybind.Action) {
+	switch action {
+	case keybind.ActionCopy:
+		a.copySelection(gtx)
+	case keybind.ActionPaste:
+		gtx.Execute(clipboard.ReadCmd{Tag: a.tag})
+	case keybind.ActionSearch:
+		a.openSearchPrompt()
+	case keybind.ActionSearchNext:
+		a.advanceSearch(1)
+	case keybind.ActionSearchPrev:
+		a.advanceSearch(-1)
+	case keybind.ActionClearSearch:
+		a.clearSearch()
+		if a.win != nil {
+			a.win.Invalidate()
+		}
+	case keybind.ActionNewWindow:
+		if a.opts.NewWindow != nil {
+			go a.opts.NewWindow()
+		}
+	case keybind.ActionCloseWindow:
+		go a.win.Perform(system.ActionClose)
+	case keybind.ActionQuit:
+		closeAllWindows()
+	case keybind.ActionScrollUp:
+		a.scrollUp(1)
+	case keybind.ActionScrollDown:
+		a.scrollUp(-1)
+	case keybind.ActionScrollPageUp:
+		a.scrollUp(a.rows - 1)
+	case keybind.ActionScrollPageDown:
+		a.scrollUp(-(a.rows - 1))
+	case keybind.ActionScrollTop:
+		a.scrollUp(a.sess.ScrollbackLen())
+	case keybind.ActionScrollBottom:
+		a.scrollUp(-a.scrollOffset)
+	case keybind.ActionFontIncrease:
+		a.zoomFont(gtx.Sp(1))
+	case keybind.ActionFontDecrease:
+		a.zoomFont(-gtx.Sp(1))
+	case keybind.ActionFontReset:
+		a.fontZoom = 0
+		if a.win != nil {
+			a.win.Invalidate()
+		}
+	case keybind.ActionNone:
+	}
+}
 
 func (a *appState) clearSearch() {
 	a.searchQuery = ""
@@ -738,7 +920,19 @@ func (a *appState) findMatches(sc *vt.Screen, query string) []selection.Range {
 		CellText: sel.CellText,
 		Wrapped:  func(row int) bool { return a.selectionWrapped(sc, row) },
 	}
-	return search.Find(src, query, search.Options{})
+	return search.Find(src, query, search.Options{Case: searchCase(a.opts.SearchCase)})
+}
+
+// searchCase maps the configured name to the search model's mode.
+func searchCase(name string) search.CaseMode {
+	switch name {
+	case "sensitive":
+		return search.CaseSensitive
+	case "insensitive":
+		return search.CaseInsensitive
+	default:
+		return search.SmartCase
+	}
 }
 
 func (a *appState) advanceSearch(step int) {
@@ -790,8 +984,9 @@ func (a *appState) selectionSource(sc *vt.Screen) selection.Source {
 				return sc.Row(row - sb)
 			}
 		},
-		CellText: sc.CellText,
-		Cols:     cols,
+		CellText:  sc.CellText,
+		Cols:      cols,
+		WordChars: a.opts.SelectionWordChars,
 	}
 }
 
@@ -1052,6 +1247,14 @@ func (a *appState) handlePointer(gtx layout.Context, ev pointer.Event) {
 
 	case pointer.Cancel, pointer.Enter, pointer.Leave:
 		// No reporting for these yet.
+	}
+}
+
+// zoomFont changes the rendered font size by delta device pixels.
+func (a *appState) zoomFont(delta int) {
+	a.fontZoom += delta
+	if a.win != nil {
+		a.win.Invalidate()
 	}
 }
 

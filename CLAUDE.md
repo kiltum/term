@@ -24,6 +24,7 @@ scrollback. Tabs, splits, search and copy mode are v2.
 | `make vtdiff` | curated differential tests against tuitest's emulator |
 | `make vtdiff-random` | seeded randomized differential sweep |
 | `term -dump-config` | print the effective config with comments |
+| `term -list-themes` | print the embedded theme catalogue |
 | `go test ./vt/... -update` | regenerate golden screens — review the diff |
 
 ## Layout

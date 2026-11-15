@@ -46,9 +46,9 @@ manual step before M3 sign-off.
 
 ## M3 — v1 protocol completeness (in progress)
 
-- [x] Rich configuration: fonts (family/file/index/size/line-height), named
-  and imported themes, window/shell/env/cursor/selection settings, and
-  `-dump-config`
+- [x] Rich configuration: fonts (family/file/index/size/line-height),
+  embedded Ghostty theme catalogue by name plus imported themes,
+  window/shell/env/cursor/selection settings, and `-dump-config`
 - [x] Truecolor, 256-color and 16-color rendering with themes
 - [x] Wide chars, emoji, combining marks, mode 2027
 - [x] Underline color and full SGR 4:x styles: single, double, curly, dotted
@@ -72,8 +72,11 @@ manual step before M3 sign-off.
   erase, reverse-wrap, rectangular/column editing, X11 color spaces,
   DECSCL conformance, XTSAVE/XTRESTORE, window operations and title stack
 - [x] Selection/copy and OSC 52 policy are wired; no v1 protocol rows remain open
-- [x] Scrollback search with temporary Cmd+F / Cmd+G / Escape bindings
-  (configurable keybindings later)
+- [x] Scrollback search (Cmd+F / Cmd+G / Escape by default)
+- [x] Configurable keybindings: action-first `[keybindings]`, multiple key
+  specs per action, aliases and `"none"` unbinding
+- [x] Multiple terminal windows: `new-window` opens a window with its own
+  shell/PTY; `close-window` closes one; `quit` closes all
 - [x] vttest manual run (2026-11-15; includes screen features, DECSCNM)
 - [ ] Recorded benchmark suite
 
@@ -82,8 +85,8 @@ no known protocol gaps in the matrix.
 
 ## M4 — Post-v1
 
-- [ ] Tabs and splits, window management, keybinding engine with profiles
-- [ ] Copy mode (vi-style); move search onto configurable keybindings
+- [ ] Tabs and splits, window layout management, named keybinding profiles
+- [ ] Copy mode (vi-style)
 - [ ] Font fallback, ligatures, Nerd Font glyphs, color emoji
 - [ ] Images: kitty graphics, sixel, iTerm2 inline images
 - [ ] Pointer shapes (OSC 22), OSC 50 fonts

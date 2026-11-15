@@ -47,6 +47,7 @@ func TestDumpRoundTripCustom(t *testing.T) {
 	cfg.Bell.Sound = false
 	cfg.Paste.Warn = false
 	cfg.Selection = Selection{CopyOnSelect: true, ClearOnCopy: true}
+	cfg.Search = Search{Case: "sensitive"}
 
 	dump := Dump(cfg)
 	got, err := Parse([]byte(dump))
@@ -86,6 +87,9 @@ blink = true
 [selection]
 copy-on-select = true
 clear-on-copy = true
+
+[search]
+case = "insensitive"
 `))
 	if err != nil {
 		t.Fatal(err)
@@ -108,6 +112,9 @@ clear-on-copy = true
 	if !cfg.Selection.CopyOnSelect || !cfg.Selection.ClearOnCopy {
 		t.Fatalf("selection = %+v", cfg.Selection)
 	}
+	if cfg.Search.Case != "insensitive" {
+		t.Fatalf("search = %+v", cfg.Search)
+	}
 }
 
 func TestValidateNewOptions(t *testing.T) {
@@ -116,6 +123,7 @@ func TestValidateNewOptions(t *testing.T) {
 		"scroll-multiplier = 0",
 		"[window]\nwidth = 10",
 		"[cursor]\nstyle = \"blink\"",
+		"[search]\ncase = \"fuzzy\"",
 		"[theme]\nfile = \"/tmp/x\"",
 	}
 	for _, data := range bad {
@@ -141,6 +149,26 @@ func TestNamedThemeAndOverrides(t *testing.T) {
 	}
 	if cfg.Theme.Palette[1] != "#af5f5f" || cfg.Theme.Palette[9] != "#ff8700" {
 		t.Fatalf("apprentice palette = %v", cfg.Theme.Palette)
+	}
+}
+
+func TestEmbeddedThemeByName(t *testing.T) {
+	cfg, err := Parse([]byte("[theme]\nname = \"rose pine moon\"\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Theme.Name != "Rose Pine Moon" || cfg.Theme.File != "" {
+		t.Fatalf("selectors = %+v", cfg.Theme)
+	}
+	if cfg.Theme.Background != "#232136" || cfg.Theme.Palette[1] != "#eb6f92" {
+		t.Fatalf("theme colors = %+v", cfg.Theme)
+	}
+	got, err := Parse([]byte(Dump(cfg)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(got, cfg) {
+		t.Fatalf("embedded theme round trip:\ngot  %+v\nwant %+v", got, cfg)
 	}
 }
 
@@ -223,5 +251,242 @@ func TestLoadResolvesThemeRelativeToConfig(t *testing.T) {
 	}
 	if cfg.Theme.Background != "#445566" || cfg.Theme.Foreground != "#112233" {
 		t.Fatalf("theme = %+v", cfg.Theme)
+	}
+}
+
+func TestThemeNameAutoDiscovery(t *testing.T) {
+	dir := t.TempDir()
+	themesDir := filepath.Join(dir, "themes")
+	if err := os.MkdirAll(themesDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(themesDir, "mine.toml"),
+		[]byte("[colors.primary]\nforeground = \"#abcdef\"\nbackground = \"#123456\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "config.toml")
+	if err := os.WriteFile(path, []byte("[theme]\nname = \"mine\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Theme.Name != "" || cfg.Theme.File != filepath.Join(themesDir, "mine.toml") {
+		t.Fatalf("selectors = %+v", cfg.Theme)
+	}
+	if cfg.Theme.Foreground != "#abcdef" || cfg.Theme.Background != "#123456" {
+		t.Fatalf("theme = %+v", cfg.Theme)
+	}
+}
+
+func TestKeybindingsMerge(t *testing.T) {
+	// An action-first assignment replaces every default key for that action.
+	cfg, err := Parse([]byte("[keybindings]\ncopy = \"super+c\"\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if action := cfg.Keybindings["super+c"]; action != "copy" {
+		t.Fatalf("super+c = %q", action)
+	}
+	if _, ok := cfg.Keybindings["cmd+c"]; ok {
+		t.Fatalf("old copy key left bound: %v", cfg.Keybindings)
+	}
+	if cfg.Keybindings["cmd+v"] != "paste" {
+		t.Fatalf("other defaults changed: %v", cfg.Keybindings)
+	}
+
+	// "none" removes an action.
+	cfg, err = Parse([]byte("[keybindings]\ncopy = \"none\"\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := cfg.Keybindings["cmd+c"]; ok {
+		t.Fatalf("cmd+c still bound: %v", cfg.Keybindings)
+	}
+	if cfg.Keybindings["cmd+v"] != "paste" {
+		t.Fatalf("other defaults changed: %v", cfg.Keybindings)
+	}
+
+	// Action names normalize, and arrays bind several keys to one action.
+	cfg, err = Parse([]byte("[keybindings]\nClear_Search = \"ctrl+shift+k\"\nfont-increase = [\"cmd+equal\", \"cmd+shift+plus\"]\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := cfg.Keybindings["ctrl+shift+k"]; got != "clear-search" {
+		t.Fatalf("ctrl+shift+k = %q", got)
+	}
+	if cfg.Keybindings["cmd+equal"] != "font-increase" || cfg.Keybindings["cmd+shift+plus"] != "font-increase" {
+		t.Fatalf("font-increase keys = %v", cfg.Keybindings)
+	}
+	if _, ok := cfg.Keybindings["cmd+plus"]; ok {
+		t.Fatalf("replaced font default left bound: %v", cfg.Keybindings)
+	}
+}
+
+func TestKeybindingsDumpRoundTrip(t *testing.T) {
+	cfg, err := Parse([]byte(`
+[keybindings]
+copy = "none"
+paste = "super+v"
+new-window = "super+n"
+clear-search = "ctrl+shift+k"
+font-increase = ["cmd+equal", "cmd+shift+plus"]
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	dump := Dump(cfg)
+	if !strings.Contains(dump, "[keybindings]") {
+		t.Fatalf("dump lacks keybindings:\n%s", dump)
+	}
+	if !strings.Contains(dump, "copy = \"none\"") {
+		t.Fatalf("dump lacks unbinding:\n%s", dump)
+	}
+	if !strings.Contains(dump, `clear-search = "ctrl+shift+k"`) ||
+		!strings.Contains(dump, `font-increase = ["cmd+equal", "cmd+shift+plus"]`) {
+		t.Fatalf("dump lacks action-first bindings:\n%s", dump)
+	}
+	got, err := Parse([]byte(dump))
+	if err != nil {
+		t.Fatalf("parse dumped config: %v\n%s", err, dump)
+	}
+	if !reflect.DeepEqual(got.Keybindings, cfg.Keybindings) {
+		t.Fatalf("keybindings round trip:\ngot  %v\nwant %v", got.Keybindings, cfg.Keybindings)
+	}
+}
+
+func TestKeybindingsErrors(t *testing.T) {
+	for _, data := range []string{
+		"[keybindings]\ncopy = \"cmd+notakey\"\n",
+		"[keybindings]\nexplode = \"cmd+x\"\n",
+		"[keybindings]\ncopy = \"cmd+x\"\npaste = \"cmd+x\"\n",
+		"[keybindings]\ncopy = 3\n",
+		"[keybindings]\nnone = \"cmd+x\"\n",
+		"[keybindings]\ncopy = []\n",
+		"[keybindings]\n\"cmd+c\" = \"copy\"\n",
+	} {
+		if _, err := Parse([]byte(data)); err == nil {
+			t.Errorf("accepted %q", data)
+		}
+	}
+}
+
+func TestDumpCommentsUnchangedDefaults(t *testing.T) {
+	dump := Dump(Default())
+	for _, want := range []string{
+		"# font-family = \"\"",
+		"# font-size = 14",
+		"# scrollback = 10000",
+		"# title = \"term\"",
+		"# width = 900",
+		"# style = \"block\"",
+		"# osc52 = \"ask\"",
+		"# case = \"smart\"",
+		"# copy = \"cmd+c\"",
+		"# font-increase = [\"cmd+equal\", \"cmd+plus\", \"cmd+shift+equal\", \"cmd+shift+plus\"]",
+	} {
+		if !strings.Contains(dump, want) {
+			t.Errorf("default dump lacks commented %q:\n%s", want, dump)
+		}
+	}
+	for _, bad := range []string{
+		"\nfont-size = 14\n",
+		"\ncopy = \"cmd+c\"\n",
+		"\ntitle = \"term\"\n",
+	} {
+		if strings.Contains(dump, bad) {
+			t.Errorf("default dump has an active default %q:\n%s", bad, dump)
+		}
+	}
+	if _, err := Parse([]byte(dump)); err != nil {
+		t.Fatalf("parse default dump: %v", err)
+	}
+}
+
+func TestDumpKeepsChangesActiveAndCommentsDerivedThemeColors(t *testing.T) {
+	cfg, err := Parse([]byte(`
+font-size = 18
+[window]
+title = "dev"
+[theme]
+name = "rose pine moon"
+[selection]
+copy-on-select = true
+[keybindings]
+copy = "super+c"
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	dump := Dump(cfg)
+	for _, want := range []string{
+		"font-size = 18",
+		"title = \"dev\"",
+		"name = \"Rose Pine Moon\"",
+		"copy-on-select = true",
+		"copy = \"super+c\"",
+	} {
+		if !strings.Contains(dump, want) {
+			t.Errorf("dump lacks active %q:\n%s", want, dump)
+		}
+	}
+	for _, want := range []string{
+		"# foreground = \"#e0def4\"",
+		"# background = \"#232136\"",
+		"# palette = [",
+		"# width = 900",
+		"# paste = \"cmd+v\"",
+	} {
+		if !strings.Contains(dump, want) {
+			t.Errorf("dump lacks commented derived/default %q:\n%s", want, dump)
+		}
+	}
+	got, err := Parse([]byte(dump))
+	if err != nil {
+		t.Fatalf("parse expanded dump: %v", err)
+	}
+	if !reflect.DeepEqual(got, cfg) {
+		t.Fatalf("expanded dump changed behavior:\ngot  %+v\nwant %+v", got, cfg)
+	}
+}
+
+func TestDumpCommentsExplicitDefaults(t *testing.T) {
+	cfg, err := Parse([]byte(`
+font-size = 14
+scrollback = 10000
+
+[window]
+title = "term"
+width = 900
+height = 600
+
+[selection]
+copy-on-select = false
+clear-on-copy = false
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	dump := Dump(cfg)
+	for _, want := range []string{
+		"# font-size = 14",
+		"# scrollback = 10000",
+		"# title = \"term\"",
+		"# width = 900",
+		"# height = 600",
+		"# copy-on-select = false",
+		"# clear-on-copy = false",
+	} {
+		if !strings.Contains(dump, want) {
+			t.Errorf("dump lacks commented explicit default %q:\n%s", want, dump)
+		}
+	}
+	got, err := Parse([]byte(dump))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(got, cfg) {
+		t.Fatalf("explicit defaults round trip:\ngot  %+v\nwant %+v", got, cfg)
 	}
 }

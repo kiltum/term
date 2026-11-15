@@ -23,7 +23,7 @@ scrollback = 10000
 
 # Lines scrolled per wheel notch when the application is not using
 # mouse reporting. Shift+wheel always scrolls the viewport.
-scroll-multiplier = 3.0
+scroll-multiplier = 1.0
 
 [window]
 # Initial window title.
@@ -47,32 +47,32 @@ working-directory = ""
 
 [theme]
 # Built-in theme: "default", "apprentice" or "noctis".
-name = "default"
+name = "homebrew"
 # Individual colors override the selected theme.
-foreground = "#e5e5e5"
-background = "#1a1a1a"
-cursor = "#e5e5e5"
-selection = "#3b82f6"
+#foreground = "#e5e5e5"
+#background = "#1a1a1a"
+#cursor = "#e5e5e5"
+#selection = "#3b82f6"
 # ANSI palette: black, red, green, yellow, blue, magenta, cyan, white,
 # then the bright variants.
-palette = [
-  "#000000",
-  "#cd0000",
-  "#00cd00",
-  "#cdcd00",
-  "#0000ee",
-  "#cd00cd",
-  "#00cdcd",
-  "#e5e5e5",
-  "#7f7f7f",
-  "#ff0000",
-  "#00ff00",
-  "#ffff00",
-  "#5c5cff",
-  "#ff00ff",
-  "#00ffff",
-  "#ffffff"
-]
+#palette = [
+#  "#000000",
+#  "#cd0000",
+#  "#00cd00",
+#  "#cdcd00",
+#  "#0000ee",
+#  "#cd00cd",
+#  "#00cdcd",
+#  "#e5e5e5",
+#  "#7f7f7f",
+#  "#ff0000",
+#  "#00ff00",
+#  "#ffff00",
+#  "#5c5cff",
+#  "#ff00ff",
+#  "#00ffff",
+#  "#ffffff"
+#]
 
 [cursor]
 # Initial cursor style: "block", "bar" or "underline".
@@ -83,23 +83,23 @@ blink = true
 [clipboard]
 # OSC 52 clipboard writes: "ask", "allow" or "deny". Reads are
 # always denied.
-osc52 = "ask"
+#osc52 = "ask"
 
 [notifications]
 # Desktop notifications from OSC 9 and OSC 777 (rate-limited).
-enabled = true
+#enabled = true
 
 [bell]
 # Audible bell feedback for BEL (rate-limited).
-sound = true
+#sound = true
 
 [paste]
 # Ask before sending a paste containing newlines or control
 # characters.
-warn = true
+#warn = true
 
 [selection]
 # Copy a completed mouse selection automatically.
-copy-on-select = false
+#copy-on-select = false
 # Clear the selection after Cmd+C.
-clear-on-copy = false
+#clear-on-copy = false
