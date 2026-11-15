@@ -851,6 +851,8 @@ func (s *Screen) setMode(private bool, mode int, on bool) {
 		s.modes.ApplicationCursor = on
 	case 5: // DECSCNM
 		s.modes.ReverseVideo = on
+		// The whole screen changes presentation, so repaint it.
+		s.markAllDirty()
 	case 6: // DECOM
 		s.modes.Origin = on
 		s.cursorHome()

@@ -167,7 +167,14 @@ func (r *Renderer) Draw(s *vt.Screen, d vt.Damage, view View) {
 	cursorDrawn := view.CursorOn && cur.Visible && offset == 0
 
 	fgDef, bgDef, cursorDef := s.DefaultColors()
+	// DECSCNM (reverse video) swaps the default foreground and background
+	// and, like xterm, also swaps each cell's colors (an SGR 7 cell in
+	// reverse-video mode cancels out).
+	reverse := s.Modes().ReverseVideo
 	bgDefault := resolve(s, bgDef, bgDef)
+	if reverse {
+		bgDefault = resolve(s, fgDef, fgDef)
+	}
 
 	bounds := r.img.Bounds()
 	imgRows := (bounds.Dy() + r.cellH - 1) / r.cellH
@@ -235,7 +242,7 @@ func (r *Renderer) Draw(s *vt.Screen, d vt.Damage, view View) {
 			if c.Attr&vt.AttrBold != 0 && c.FG.Mode == vt.ColorIndexed && c.FG.Index() < 8 {
 				fg = resolve(s, vt.IndexedColor(c.FG.Index()+8), fgDef)
 			}
-			if c.Attr&vt.AttrReverse != 0 {
+			if (c.Attr&vt.AttrReverse != 0) != reverse {
 				fg, cellBG = cellBG, fg
 			}
 

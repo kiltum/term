@@ -407,3 +407,12 @@ func TestIndexClearsPendingWrap(t *testing.T) {
 		t.Errorf("after LF row 1 = %q, want Z in the last column", got)
 	}
 }
+
+func TestReverseVideoMarksFullDamage(t *testing.T) {
+	tm := newTerm(4, 2)
+	tm.s.TakeDamage()
+	tm.write("\x1b[?5h")
+	if !tm.s.TakeDamage().Full {
+		t.Error("DECSCNM did not mark the screen fully damaged")
+	}
+}

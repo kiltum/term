@@ -161,3 +161,48 @@ func pixelRow(img *image.RGBA, y, cellW, cellH int) []byte {
 	}
 	return out
 }
+
+func TestRendererReverseVideoSwapsDefaults(t *testing.T) {
+	s := vt.New(4, 2)
+	s.SetDefaultColors(vt.RGBColor(0xe6, 0xe6, 0xe6), vt.RGBColor(0x14, 0x14, 0x14), vt.RGBColor(0xe6, 0xe6, 0xe6))
+	s.Write([]byte("\x1b[?25l\x1b[?5h"))
+	r, cw, ch := testRenderer(t, s, 16)
+	defer r.Close()
+
+	r.Draw(s, vt.Damage{Full: true}, View{})
+	got := r.Image().RGBAAt(cw/2, ch/2)
+	want := color.RGBA{R: 0xe6, G: 0xe6, B: 0xe6, A: 255}
+	if got != want {
+		t.Fatalf("reverse-video background = %+v, want %+v", got, want)
+	}
+}
+
+func TestRendererReverseVideoCancelsSGRReverse(t *testing.T) {
+	s := vt.New(4, 2)
+	s.SetDefaultColors(vt.RGBColor(0xe6, 0xe6, 0xe6), vt.RGBColor(0x14, 0x14, 0x14), vt.RGBColor(0xe6, 0xe6, 0xe6))
+	s.Write([]byte("\x1b[?25l\x1b[?5h\x1b[7m "))
+	r, cw, ch := testRenderer(t, s, 16)
+	defer r.Close()
+
+	r.Draw(s, vt.Damage{Full: true}, View{})
+	got := r.Image().RGBAAt(cw/2, ch/2)
+	want := color.RGBA{R: 0x14, G: 0x14, B: 0x14, A: 255}
+	if got != want {
+		t.Fatalf("double reverse background = %+v, want %+v", got, want)
+	}
+}
+
+func TestRendererReverseVideoSwapsExplicitColors(t *testing.T) {
+	s := vt.New(4, 2)
+	s.Write([]byte("\x1b[?25l\x1b[?5h\x1b[31;42m "))
+	r, cw, ch := testRenderer(t, s, 16)
+	defer r.Close()
+
+	r.Draw(s, vt.Damage{Full: true}, View{})
+	got := r.Image().RGBAAt(cw/2, ch/2)
+	pal := s.PaletteColor(1) // red becomes the background
+	want := color.RGBA{R: pal.R, G: pal.G, B: pal.B, A: 255}
+	if got != want {
+		t.Fatalf("swapped cell background = %+v, want %+v", got, want)
+	}
+}

@@ -180,6 +180,12 @@ Synchronized output (DECSET 2026) is enforced by the UI damage watcher: frames
 are coalesced while the mode is set, with a one-second safety timeout, and a
 normal frame is scheduled as soon as the application resets it.
 
+Reverse video (DECSCNM, mode 5) is a presentation state: the renderer swaps
+each cell's resolved foreground and background, XORed with the cell's SGR 7
+attribute (so a reversed cell in reverse-video mode looks normal), and uses the
+default foreground as the row background. Changing the mode marks the screen
+fully damaged.
+
 The renderer is a concrete software renderer, not a backend interface:
 
 ```go
