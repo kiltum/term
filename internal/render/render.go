@@ -14,11 +14,13 @@ import (
 	"math"
 	"sort"
 	"sync"
+	"unicode/utf8"
 
 	xdraw "golang.org/x/image/draw"
 	"golang.org/x/image/font"
 	"golang.org/x/image/font/gofont/gomono"
 	"golang.org/x/image/font/opentype"
+	"golang.org/x/image/font/sfnt"
 	"golang.org/x/image/math/fixed"
 
 	"github.com/kiltum/term/internal/selection"
@@ -202,6 +204,11 @@ type Renderer struct {
 	glyphLRU   *list.List
 	glyphElems map[glyphKey]*list.Element
 	uniforms   map[color.NRGBA]*image.Uniform
+	// fallbackFaces/fallbackFonts are the ordered fallback chain. runeFace
+	// caches which face (nil = primary) serves each first rune.
+	fallbackFaces []font.Face
+	fallbackFonts []*opentype.Font
+	runeFace      map[rune]font.Face
 	// imageOrder is a scratch slice for z-ordering placements without a
 	// per-frame allocation; imagePresent is the matching scratch set.
 	imageOrder   []Image
@@ -213,6 +220,13 @@ type Renderer struct {
 	imageLRU   *list.List
 	imageBytes int
 	imageLimit int
+}
+
+// FallbackFont is one parsed fallback font file. Index selects a face inside a
+// collection and is zero for a single-face font.
+type FallbackFont struct {
+	Data  []byte
+	Index int
 }
 
 // Options selects the font and cell metrics for a Renderer.
@@ -227,6 +241,10 @@ type Options struct {
 	// for the supplied data and is zero for a single-face font or the
 	// embedded font.
 	FontIndex int
+	// FallbackFonts are tried in order when the primary face has no glyph for
+	// a cell's first rune. They are parsed at FontPx and owned by the
+	// renderer for its lifetime.
+	FallbackFonts []FallbackFont
 	// LineHeight scales the font's natural line height. Values <= 0 and 1 use
 	// the font metrics unchanged. Any other value rounds the cell height to
 	// the nearest pixel, clamps it to at least FontPx (so a tight multiplier
@@ -309,22 +327,75 @@ func NewWithOptions(opts Options) (*Renderer, error) {
 		cellW = 1
 	}
 
+	fallbackFaces, fallbackFonts, err := parseFallbackFonts(opts.FallbackFonts, fontPx)
+	if err != nil {
+		_ = face.Close()
+		return nil, err
+	}
+
 	return &Renderer{
-		fontPx:      fontPx,
-		font:        f,
-		face:        face,
-		ascent:      ascent,
-		cellW:       cellW,
-		cellH:       cellH,
-		lastCursorY: -1,
-		glyphs:      make(map[glyphKey]*image.Alpha),
-		glyphLRU:    list.New(),
-		glyphElems:  make(map[glyphKey]*list.Element),
-		uniforms:    make(map[color.NRGBA]*image.Uniform),
-		imageCache:  make(map[scaledImageKey]*list.Element),
-		imageLRU:    list.New(),
-		imageLimit:  maxScaledImageBytes,
+		fontPx:        fontPx,
+		font:          f,
+		face:          face,
+		fallbackFaces: fallbackFaces,
+		fallbackFonts: fallbackFonts,
+		runeFace:      make(map[rune]font.Face),
+		ascent:        ascent,
+		cellW:         cellW,
+		cellH:         cellH,
+		lastCursorY:   -1,
+		glyphs:        make(map[glyphKey]*image.Alpha),
+		glyphLRU:      list.New(),
+		glyphElems:    make(map[glyphKey]*list.Element),
+		uniforms:      make(map[color.NRGBA]*image.Uniform),
+		imageCache:    make(map[scaledImageKey]*list.Element),
+		imageLRU:      list.New(),
+		imageLimit:    maxScaledImageBytes,
 	}, nil
+}
+
+// parseFallbackFonts parses the fallback chain at fontPx. It closes any faces
+// it already created if a later font is malformed.
+func parseFallbackFonts(fonts []FallbackFont, fontPx int) ([]font.Face, []*opentype.Font, error) {
+	faces := make([]font.Face, 0, len(fonts))
+	parsed := make([]*opentype.Font, 0, len(fonts))
+	closeAll := func() {
+		for _, face := range faces {
+			_ = face.Close()
+		}
+	}
+	for i, fb := range fonts {
+		if len(fb.Data) == 0 {
+			continue
+		}
+		coll, err := opentype.ParseCollection(fb.Data)
+		if err != nil {
+			closeAll()
+			return nil, nil, fmt.Errorf("render: fallback font %d: %w", i, err)
+		}
+		if fb.Index < 0 || fb.Index >= coll.NumFonts() {
+			closeAll()
+			return nil, nil, fmt.Errorf("render: fallback font %d: index %d out of range (%d faces)",
+				i, fb.Index, coll.NumFonts())
+		}
+		f, err := coll.Font(fb.Index)
+		if err != nil {
+			closeAll()
+			return nil, nil, fmt.Errorf("render: fallback font %d: %w", i, err)
+		}
+		face, err := opentype.NewFace(f, &opentype.FaceOptions{
+			Size:    float64(fontPx),
+			DPI:     72,
+			Hinting: font.HintingFull,
+		})
+		if err != nil {
+			closeAll()
+			return nil, nil, fmt.Errorf("render: fallback font %d: %w", i, err)
+		}
+		faces = append(faces, face)
+		parsed = append(parsed, f)
+	}
+	return faces, parsed, nil
 }
 
 // parseFont parses a font file and selects one face. ParseCollection also
@@ -356,6 +427,11 @@ func (r *Renderer) Close() error {
 		err = r.face.Close()
 		r.face = nil
 	}
+	for _, face := range r.fallbackFaces {
+		_ = face.Close()
+	}
+	r.fallbackFaces = nil
+	r.fallbackFonts = nil
 	r.font = nil
 	clear(r.glyphs)
 	clear(r.glyphElems)
@@ -771,7 +847,11 @@ func (r *Renderer) drawGlyph(ch rune, text string, cells int, dst image.Rectangl
 			r.glyphLRU.MoveToFront(elem)
 		}
 	} else {
-		mask = r.rasterize(text, ch, cells)
+		face := r.face
+		if probe := firstRune(ch, text); probe != 0 {
+			face = r.faceFor(probe)
+		}
+		mask = r.rasterize(face, text, ch, cells)
 		if len(r.glyphs) >= maxGlyphs {
 			if back := r.glyphLRU.Back(); back != nil {
 				old := back.Value.(glyphKey)
@@ -796,7 +876,55 @@ func (r *Renderer) drawGlyph(ch rune, text string, cells int, dst image.Rectangl
 	}
 }
 
-func (r *Renderer) rasterize(text string, ch rune, cells int) *image.Alpha {
+// firstRune returns the rune used to choose a face for a cell: the explicit
+// rune, or the first rune of a cluster.
+func firstRune(ch rune, text string) rune {
+	if ch != 0 {
+		return ch
+	}
+	if text == "" {
+		return 0
+	}
+	r, _ := utf8.DecodeRuneInString(text)
+	return r
+}
+
+// faceFor returns the primary face when it has a glyph for r, otherwise the
+// first fallback font that does. Results are cached per rune; a nil entry
+// means the primary face.
+func (r *Renderer) faceFor(ch rune) font.Face {
+	if face, ok := r.runeFace[ch]; ok {
+		return face
+	}
+	face := r.face
+	if !hasGlyph(r.font, ch) {
+		for i, fb := range r.fallbackFonts {
+			if hasGlyph(fb, ch) {
+				face = r.fallbackFaces[i]
+				break
+			}
+		}
+	}
+	if len(r.runeFace) >= maxGlyphs {
+		clear(r.runeFace)
+	}
+	r.runeFace[ch] = face
+	return face
+}
+
+// hasGlyph reports whether f has a real glyph for r. Glyph index zero is the
+// .notdef entry, which several fonts return without an error for a missing
+// rune.
+func hasGlyph(f *opentype.Font, r rune) bool {
+	if f == nil {
+		return false
+	}
+	var buf sfnt.Buffer
+	g, err := f.GlyphIndex(&buf, r)
+	return err == nil && g != 0
+}
+
+func (r *Renderer) rasterize(face font.Face, text string, ch rune, cells int) *image.Alpha {
 	w := r.cellW * cells
 	if w < 1 {
 		w = 1
@@ -808,7 +936,7 @@ func (r *Renderer) rasterize(text string, ch rune, cells int) *image.Alpha {
 	d := font.Drawer{
 		Dst:  mask,
 		Src:  image.White,
-		Face: r.face,
+		Face: face,
 		Dot:  fixed.P(0, r.ascent),
 	}
 	d.DrawString(text)

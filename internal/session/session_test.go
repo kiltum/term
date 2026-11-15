@@ -132,15 +132,21 @@ func TestStartMissingCommand(t *testing.T) {
 }
 
 func TestMergeEnv(t *testing.T) {
-	env := mergeEnv([]string{"PATH=/bin", "TERM=dumb", "FOO=bar"})
+	env := mergeEnv([]string{"PATH=/bin", "TERM=dumb", "FORCE_HYPERLINK=0", "FOO=bar"})
 	joined := strings.Join(env, "\n")
-	for _, want := range []string{"PATH=/bin", "FOO=bar", "TERM=xterm-256color", "COLORTERM=truecolor", "TERM_PROGRAM=term"} {
+	for _, want := range []string{
+		"PATH=/bin", "FOO=bar", "TERM=xterm-256color", "COLORTERM=truecolor",
+		"TERM_PROGRAM=term", "FORCE_HYPERLINK=1",
+	} {
 		if !strings.Contains(joined, want) {
 			t.Errorf("env missing %q:\n%s", want, joined)
 		}
 	}
 	if strings.Contains(joined, "TERM=dumb") {
 		t.Errorf("old TERM was not replaced:\n%s", joined)
+	}
+	if strings.Contains(joined, "FORCE_HYPERLINK=0") {
+		t.Errorf("old FORCE_HYPERLINK was not replaced:\n%s", joined)
 	}
 }
 

@@ -142,6 +142,12 @@ type Config struct {
 	FontFile string `toml:"font-file"`
 	// FontIndex selects a face inside a .ttc/.otc collection.
 	FontIndex int `toml:"font-index"`
+	// FontFallback enables the platform's default fallback fonts for glyphs
+	// the primary font lacks.
+	FontFallback bool `toml:"font-fallback"`
+	// FallbackFonts lists extra installed families tried before the platform
+	// default list, in order.
+	FallbackFonts []string `toml:"fallback-fonts"`
 	// FontSize is the font size in sp.
 	FontSize int `toml:"font-size"`
 	// LineHeight multiplies the font's natural line height.
@@ -183,6 +189,8 @@ func Default() Config {
 	copy(palette, defaultPalette[:])
 	return Config{
 		FontSize:         DefaultFontSize,
+		FontFallback:     true,
+		FallbackFonts:    []string{},
 		LineHeight:       DefaultLineHeight,
 		Scrollback:       DefaultScrollback,
 		ScrollMultiplier: DefaultScrollMultiplier,
@@ -586,6 +594,14 @@ func (c Config) Validate() error {
 	// valid combination; only an index without any file is meaningless.
 	if c.FontFile == "" && c.FontIndex != 0 {
 		return fmt.Errorf("config: font-index only applies with font-file")
+	}
+	if len(c.FallbackFonts) > 16 {
+		return fmt.Errorf("config: fallback-fonts supports at most 16 families, got %d", len(c.FallbackFonts))
+	}
+	for _, family := range c.FallbackFonts {
+		if strings.TrimSpace(family) == "" || strings.ContainsRune(family, 0) {
+			return fmt.Errorf("config: fallback-fonts contains an empty or invalid family")
+		}
 	}
 	if math.IsNaN(c.LineHeight) || math.IsInf(c.LineHeight, 0) ||
 		c.LineHeight < 0.5 || c.LineHeight > 3 {

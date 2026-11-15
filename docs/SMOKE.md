@@ -61,9 +61,10 @@ in `vt`, `internal/*` and esctest2; this file is the interactive layer.
       `[bell] sound = false`.
 - [ ] Control characters and bidirectional overrides in titles/notifications are
       not displayed.
-- [ ] OSC 8 links are underlined; Command-click (Ctrl-click on Linux) shows the
-      full URI and only opens after confirmation. `file:` and other non-web
-      schemes are not stored/opened.
+- [ ] `sh tests/hyperlink-demo.sh` underlines the OSC 8 links; Command-click
+      (Ctrl-click where that is the shortcut) shows the full URI and opens only
+      after confirmation. The bare URL and the `file:`/`javascript:` lines stay
+      plain and are not clickable.
 
 ## Keyboard protocols
 
@@ -139,6 +140,11 @@ in `vt`, `internal/*` and esctest2; this file is the interactive layer.
       comments the rest, and preserves behavior.
 - [ ] `font-family = "Menlo"` (or another installed family) changes the font;
       an unknown family fails with a clear message.
+- [ ] With `font-family = "Fira Code"` (or another limited font), paste
+      `ƙʝƙʝ𝗁ƙʝƙ` and CJK text: the glyphs render through the fallback chain
+      instead of tofu. `font-fallback = false` restores tofu for missing glyphs;
+      `fallback-fonts = ["Menlo"]` is tried first; an unknown fallback family
+      fails startup.
 - [ ] `font-file = "/path/to/font.ttf"` and `font-index` load a file/collection;
       `line-height = 1.2` changes cell height without clipping.
 - [ ] `font-size` and `-font-size` (CLI override) apply; window size follows.

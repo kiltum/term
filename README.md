@@ -9,8 +9,8 @@ A GPU-accelerated terminal emulator written in Go, targeting macOS first.
 > conformance, xterm window operations, selection and Cmd+C copy, reflow on
 > resize (including saved cursors), scrollback search, kitty/modifyOtherKeys
 > encoding, OSC 52 policy, notifications, bell, the unsafe-paste warning, the
-> embedded Dock icon and inline images (iTerm2 OSC 1337 and kitty graphics) are
-> implemented. The headless esctest2 baseline is
+> embedded Dock icon, configurable font fallback and inline images (iTerm2 OSC
+> 1337 and kitty graphics) are implemented. The headless esctest2 baseline is
 > 526 passed, 41 known xterm bugs, 0 failed, and vttest screen features pass.
 > Remaining before release: recorded benchmarks and release packaging. See
 > [docs/ROADMAP.md](docs/ROADMAP.md).
@@ -75,6 +75,8 @@ Settings cover:
 - **Behavior** — `scrollback`, `scroll-multiplier`, `[selection]
   copy-on-select/clear-on-copy/word-chars`, `[clipboard] osc52`,
   `[notifications]`, `[bell]`, `[paste] warn/max-bytes` and `[search] case`.
+- **Font fallback** — `font-fallback = true` (default) and
+  `fallback-fonts = ["Family", ...]` cover glyphs the primary font lacks.
 - **Keybindings** — `[keybindings]` is written action first, for example
   `paste = "cmd+v"`, `new-window = "cmd+n"` or
   `font-increase = ["cmd+equal", "cmd+shift+plus"]`; `"none"` unbinds an

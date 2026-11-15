@@ -23,7 +23,7 @@ GOIMPORTS_VERSION ?= v0.52.0
 # vendored tuitest checkout under tests/ is not reformatted or linted here.
 PKGDIRS := $(shell $(GO) list -f '{{.Dir}}' ./...)
 
-.PHONY: all build run test test-race bench vet lint fmt fmt-check fuzz-short fuzz-all conformance esctest2 vtdiff vtdiff-random tools clean
+.PHONY: all build run test test-race bench vet lint fmt fmt-check fuzz-short fuzz-all conformance esctest2 vtdiff vtdiff-random hyperlink-demo tools clean
 
 all: fmt-check vet test build
 
@@ -73,6 +73,10 @@ fuzz-all:
 	$(GO) test ./internal/themes -run '^$$' -fuzz FuzzSniffContent -fuzztime $(FUZZTIME)
 	$(GO) test ./internal/search -run '^$$' -fuzz FuzzFind -fuzztime $(FUZZTIME)
 	$(GO) test ./internal/config -run '^$$' -fuzz FuzzDecode -fuzztime $(FUZZTIME)
+
+# Print OSC 8 links for an interactive hyperlink check (see docs/SMOKE.md).
+hyperlink-demo:
+	sh tests/hyperlink-demo.sh
 
 conformance:
 	$(GO) test ./vt/... -run 'TestConformance' -v

@@ -42,6 +42,16 @@ func Dump(c Config) string {
 	value(&b, c.FontIndex != defaults.FontIndex, "font-index = %d", c.FontIndex)
 	b.WriteString("\n")
 
+	b.WriteString("# Use the platform's default fallback fonts for glyphs the primary\n")
+	b.WriteString("# font lacks (Menlo, STIX Two Math, Apple Symbols and Hiragino on\n")
+	b.WriteString("# macOS; DejaVu/Noto on Linux).\n")
+	value(&b, c.FontFallback != defaults.FontFallback, "font-fallback = %t", c.FontFallback)
+	b.WriteString("# Extra installed fallback families, tried before the defaults in\n")
+	b.WriteString("# order. Example: [\"Arial Unicode MS\", \"Symbola\"].\n")
+	value(&b, !reflect.DeepEqual(c.FallbackFonts, defaults.FallbackFonts),
+		"fallback-fonts = %s", stringArray(c.FallbackFonts))
+	b.WriteString("\n")
+
 	b.WriteString("# Font size in points.\n")
 	value(&b, c.FontSize != defaults.FontSize, "font-size = %d", c.FontSize)
 	b.WriteString("\n")

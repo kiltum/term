@@ -97,7 +97,9 @@ no known protocol gaps in the matrix.
 
 - [ ] Tabs and splits, window layout management, named keybinding profiles
 - [ ] Copy mode (vi-style)
-- [ ] Font fallback, ligatures, Nerd Font glyphs, color emoji
+- [x] Basic font fallback: configurable per-rune chain (Menlo, STIX Two Math,
+  Apple Symbols, Hiragino on macOS; DejaVu/Noto elsewhere)
+- [ ] Ligatures, Nerd Font glyphs, color emoji
 - [ ] Sixel graphics and kitty animation/unicode-placeholder features
 - [ ] Pointer shapes (OSC 22), OSC 50 fonts
 - [ ] Config reload; theme auto-discovery and per-style font variants

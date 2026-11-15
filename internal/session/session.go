@@ -377,8 +377,9 @@ func mergeEnv(env []string) []string {
 		"COLORTERM":            true,
 		"TERM_PROGRAM":         true,
 		"TERM_PROGRAM_VERSION": true,
+		"FORCE_HYPERLINK":      true,
 	}
-	out := make([]string, 0, len(env)+4)
+	out := make([]string, 0, len(env)+5)
 	for _, kv := range env {
 		if k, _, ok := strings.Cut(kv, "="); ok && skip[k] {
 			continue
@@ -390,6 +391,9 @@ func mergeEnv(env []string) []string {
 		"COLORTERM=truecolor",
 		"TERM_PROGRAM=term",
 		"TERM_PROGRAM_VERSION=0.1.0",
+		// Tools often gate OSC 8 on a known terminal; this is the standard
+		// capability override and the core understands the sequences.
+		"FORCE_HYPERLINK=1",
 	)
 	return out
 }

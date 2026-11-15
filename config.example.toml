@@ -12,6 +12,14 @@
 # Face index inside a font collection (.ttc/.otc).
 # font-index = 0
 
+# Use the platform's default fallback fonts for glyphs the primary font
+# lacks (Menlo, STIX Two Math, Apple Symbols and Hiragino on macOS;
+# DejaVu/Noto on Linux).
+# font-fallback = true
+
+# Extra installed fallback families, tried before the defaults in order.
+# fallback-fonts = []
+
 # Font size in points.
 # font-size = 14
 

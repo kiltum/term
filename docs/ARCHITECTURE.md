@@ -410,7 +410,10 @@ affecting surrounding text.
 - OSC 8 links are scheme-allowlisted and sanitized in the core, underlined by
   the renderer, and opened only after a Command/Ctrl-click confirmation that
   shows the full URI; the macOS backend re-checks the scheme before calling
-  `/usr/bin/open`.
+  `/usr/bin/open`. The child environment advertises
+  `TERM=xterm-256color`, `COLORTERM=truecolor`, `TERM_PROGRAM=term` and
+  `FORCE_HYPERLINK=1`; the last is the standard override for tools that gate
+  OSC 8 emission on recognizing the terminal.
 - Focus events (DECSET 1004) are sent on key focus changes.
 - Bracketed paste wraps clipboard data; Cmd+V reads the clipboard through Gio's
   asynchronous transfer API. A paste containing newlines or control characters
@@ -445,6 +448,13 @@ affecting surrounding text.
   and overrides it, `font-index` selects a face in a collection, `font-size` is
   in points and `line-height` multiplies the natural line height. Empty
   family/file keeps the embedded Go Mono.
+- Fallback: with `font-fallback = true` (the default) the renderer resolves a
+  missing glyph against an ordered system chain (Menlo, STIX Two Math, Apple
+  Symbols and Hiragino on macOS; DejaVu/Noto on Linux). `fallback-fonts` adds
+  installed families tried first, and an unknown family is a startup error. The
+  choice is cached per first rune; fallback glyphs use the primary cell width
+  and baseline, so mixed text stays on the grid. Color emoji fonts are not
+  rendered yet.
 - Window: `[window] title`, `width` and `height` (device-independent pixels).
   `quit-on-last-close = true` exits the process when the last window closes;
   with `false` the app stays running, a Dock click reopens a window, and the

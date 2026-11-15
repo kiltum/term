@@ -59,6 +59,9 @@ type Options struct {
 	FontIndex int
 	// LineHeight multiplies the font's natural line height (0 or 1 = natural).
 	LineHeight float64
+	// FallbackFonts are parsed fallback faces used for glyphs the primary font
+	// lacks, in order.
+	FallbackFonts []render.FallbackFont
 
 	// ClipboardOSC52 is "ask" (default), "allow" or "deny".
 	ClipboardOSC52 string
@@ -426,10 +429,11 @@ func Run(sess *session.Session, opts Options) error {
 				}
 				var err error
 				rnd, err = render.NewWithOptions(render.Options{
-					FontPx:     px,
-					FontData:   opts.FontData,
-					FontIndex:  opts.FontIndex,
-					LineHeight: opts.LineHeight,
+					FontPx:        px,
+					FontData:      opts.FontData,
+					FontIndex:     opts.FontIndex,
+					FallbackFonts: opts.FallbackFonts,
+					LineHeight:    opts.LineHeight,
 				})
 				if err != nil {
 					return err

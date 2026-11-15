@@ -23,6 +23,7 @@ import (
 	"github.com/kiltum/term/internal/fonts"
 	"github.com/kiltum/term/internal/keybind"
 	"github.com/kiltum/term/internal/platform"
+	"github.com/kiltum/term/internal/render"
 	"github.com/kiltum/term/internal/session"
 	"github.com/kiltum/term/internal/themes"
 	"github.com/kiltum/term/internal/ui"
@@ -90,6 +91,16 @@ func main() {
 		fmt.Fprintf(os.Stderr, "term: %v\n", err)
 		os.Exit(1)
 	}
+	fallbackFaces, err := fonts.Fallbacks(cfg.FallbackFonts, cfg.FontFallback)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "term: %v\n", err)
+		os.Exit(1)
+	}
+	fallbackFonts := make([]render.FallbackFont, len(fallbackFaces))
+	for i, face := range fallbackFaces {
+		fallbackFonts[i] = render.FallbackFont{Data: face.Data, Index: face.Index}
+	}
+	slog.Debug("font fallbacks", "count", len(fallbackFonts))
 
 	opts := ui.Options{
 		Title:                cfg.Window.Title,
@@ -108,6 +119,7 @@ func main() {
 		SelectionWordChars:   cfg.Selection.WordChars,
 		FontData:             font.Data,
 		FontIndex:            font.Index,
+		FallbackFonts:        fallbackFonts,
 		LineHeight:           cfg.LineHeight,
 		SessionLabel:         "term",
 		Keybindings:          bindings,

@@ -31,10 +31,13 @@ const maxFileSize = 64 << 20
 const maxSearchDepth = 8
 
 // Face is a resolved font: the raw file bytes plus the index of the face
-// inside a TTC/OTC collection. Index is zero for a single-font file.
+// inside a TTC/OTC collection. Index is zero for a single-font file. Path is
+// set when the face came from a file (it lets fallback resolution deduplicate
+// the same face).
 type Face struct {
 	Data  []byte
 	Index int
+	Path  string
 }
 
 // Resolve loads a font either from an explicit file or by family name.
@@ -62,7 +65,7 @@ func Resolve(family, file string, index int) (Face, error) {
 		if err := validate(data, index); err != nil {
 			return Face{}, fmt.Errorf("fonts: %s: %w", file, err)
 		}
-		return Face{Data: data, Index: index}, nil
+		return Face{Data: data, Index: index, Path: file}, nil
 	}
 	if family == "" {
 		return Face{}, errors.New("fonts: no font family or font file specified")
@@ -122,6 +125,76 @@ func ResolveDirs(family string, dirs []string) (Face, error) {
 		return Face{}, fmt.Errorf("fonts: family %q not found: no font directories specified", family)
 	}
 	return Face{}, fmt.Errorf("fonts: family %q not found in %s", family, strings.Join(searched, ", "))
+}
+
+// Fallbacks returns the ordered fallback faces for glyphs the primary font
+// lacks. Families in extra are resolved first and an unknown family is an
+// error, so a typo in fallback-fonts is visible at startup. When useDefaults
+// is set the platform's built-in list follows, with missing files skipped.
+func Fallbacks(extra []string, useDefaults bool) ([]Face, error) {
+	var out []Face
+	seen := make(map[string]bool)
+	add := func(f Face) {
+		key := f.Path + "#" + fmt.Sprint(f.Index)
+		if seen[key] {
+			return
+		}
+		seen[key] = true
+		out = append(out, f)
+	}
+	for _, family := range extra {
+		face, err := ResolveDirs(family, DefaultDirs())
+		if err != nil {
+			return nil, fmt.Errorf("fonts: fallback %q: %w", family, err)
+		}
+		add(face)
+	}
+	if useDefaults {
+		for _, face := range defaultFallbackFaces() {
+			add(face)
+		}
+	}
+	return out, nil
+}
+
+// defaultFallbackFaces returns a small, ordered set of installed fonts that
+// covers the gaps users hit most often: Latin Extended/IPA (Menlo), math
+// alphanumerics (STIX Two Math), symbols (Apple Symbols) and CJK (Hiragino
+// Sans). Missing files are skipped, so this also works on trimmed systems.
+func defaultFallbackFaces() []Face {
+	if runtime.GOOS != "darwin" {
+		var out []Face
+		for _, family := range []string{
+			"DejaVu Sans", "Noto Sans", "Liberation Sans", "Noto Sans CJK SC",
+		} {
+			if face, err := ResolveDirs(family, DefaultDirs()); err == nil {
+				out = append(out, face)
+			}
+		}
+		return out
+	}
+
+	specs := []struct {
+		path  string
+		index int
+	}{
+		{"/System/Library/Fonts/Menlo.ttc", 0},
+		{"/System/Library/Fonts/Supplemental/STIXTwoMath.otf", 0},
+		{"/System/Library/Fonts/Apple Symbols.ttf", 0},
+		{"/System/Library/Fonts/ヒラギノ角ゴシック W3.ttc", 0},
+	}
+	var out []Face
+	for _, spec := range specs {
+		data, err := readFile(spec.path)
+		if err != nil {
+			continue
+		}
+		if err := validate(data, spec.index); err != nil {
+			continue
+		}
+		out = append(out, Face{Data: data, Index: spec.index, Path: spec.path})
+	}
+	return out
 }
 
 // DefaultDirs returns the platform's font directories in search order.
@@ -248,7 +321,7 @@ func matchFile(path, family string) (*Face, bool) {
 		if !fontMatches(f, &buf, family) {
 			continue
 		}
-		face := Face{Data: data, Index: i}
+		face := Face{Data: data, Index: i, Path: path}
 		if isRegular(f, &buf) {
 			return &face, true
 		}

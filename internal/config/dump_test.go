@@ -30,6 +30,8 @@ func TestDumpRoundTripCustom(t *testing.T) {
 	cfg.FontFile = ""
 	cfg.FontIndex = 0
 	cfg.FontSize = 18
+	cfg.FontFallback = false
+	cfg.FallbackFonts = []string{"Menlo", "Arial Unicode MS"}
 	cfg.LineHeight = 1.25
 	cfg.Scrollback = 5000
 	cfg.ScrollMultiplier = 2.5

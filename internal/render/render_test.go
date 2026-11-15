@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"image"
 	"image/color"
+	"os"
 	"strings"
 	"testing"
 
@@ -63,6 +64,44 @@ func TestGlyphCacheIsLRU(t *testing.T) {
 	}
 	if r.glyphLRU.Len() != len(r.glyphs) {
 		t.Fatalf("LRU has %d entries for %d glyphs", r.glyphLRU.Len(), len(r.glyphs))
+	}
+}
+
+// TestFallbackFaceSelection checks that a rune missing from the primary face
+// uses a fallback font, while a covered rune keeps the primary.
+func TestFallbackFaceSelection(t *testing.T) {
+	const stixPath = "/System/Library/Fonts/Supplemental/STIXTwoMath.otf"
+	data, err := os.ReadFile(stixPath)
+	if err != nil {
+		t.Skip("STIX Two Math is not installed")
+	}
+	r, err := NewWithOptions(Options{
+		FontPx:        16,
+		FallbackFonts: []FallbackFont{{Data: data}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+
+	// U+1D5C1 MATHEMATICAL SANS-SERIF BOLD SMALL H is not in Go Mono.
+	if got := r.faceFor(0x1D5C1); got == r.face {
+		t.Fatal("missing rune used the primary face")
+	}
+	if got := r.faceFor('A'); got != r.face {
+		t.Fatal("covered rune did not use the primary face")
+	}
+	// The fallback mask must actually contain ink.
+	mask := r.rasterize(r.faceFor(0x1D5C1), "", 0x1D5C1, 1)
+	ink := false
+	for _, v := range mask.Pix {
+		if v != 0 {
+			ink = true
+			break
+		}
+	}
+	if !ink {
+		t.Fatal("fallback glyph rasterized empty")
 	}
 }
 

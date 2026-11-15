@@ -88,6 +88,29 @@ quit-on-last-close = false
 	}
 }
 
+func TestFontFallbackValidation(t *testing.T) {
+	cfg := Default()
+	cfg.FallbackFonts = []string{"Menlo", "Arial Unicode MS"}
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("valid fallback list: %v", err)
+	}
+	cfg.FallbackFonts = append(cfg.FallbackFonts, make([]string, 20)...)
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("a fallback list over the cap was accepted")
+	}
+	cfg = Default()
+	cfg.FallbackFonts = []string{" "}
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("an empty fallback family was accepted")
+	}
+	cfg = Default()
+	cfg.FontFallback = false
+	cfg.FallbackFonts = nil
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("disabling fallback failed validation: %v", err)
+	}
+}
+
 func TestParsePartialPolicyKeepsDefaults(t *testing.T) {
 	cfg, err := Parse([]byte("[clipboard]\nosc52 = \"deny\"\n"))
 	if err != nil {
