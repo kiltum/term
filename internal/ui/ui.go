@@ -62,6 +62,11 @@ type Options struct {
 	// FallbackFonts are parsed fallback faces used for glyphs the primary font
 	// lacks, in order.
 	FallbackFonts []render.FallbackFont
+	// ColorGlyph renders emoji clusters. Nil uses the platform default.
+	ColorGlyph func(text string, width, height int) (image.Image, bool)
+	// EmojiFont selects a specific color emoji family. Empty uses the system
+	// emoji font.
+	EmojiFont string
 
 	// ClipboardOSC52 is "ask" (default), "allow" or "deny".
 	ClipboardOSC52 string
@@ -301,6 +306,12 @@ func Run(sess *session.Session, opts Options) error {
 	if opts.PasteMaxBytes <= 0 {
 		opts.PasteMaxBytes = maxPasteSize
 	}
+	if opts.ColorGlyph == nil {
+		family := opts.EmojiFont
+		opts.ColorGlyph = func(text string, width, height int) (image.Image, bool) {
+			return platform.ColorGlyph(text, width, height, family)
+		}
+	}
 
 	w := new(app.Window)
 	registerWindow(w)
@@ -433,7 +444,17 @@ func Run(sess *session.Session, opts Options) error {
 					FontData:      opts.FontData,
 					FontIndex:     opts.FontIndex,
 					FallbackFonts: opts.FallbackFonts,
-					LineHeight:    opts.LineHeight,
+					ColorGlyph:    opts.ColorGlyph,
+					Invalidate: func() {
+						select {
+						case <-a.closed:
+						default:
+							if a.win != nil {
+								a.win.Invalidate()
+							}
+						}
+					},
+					LineHeight: opts.LineHeight,
 				})
 				if err != nil {
 					return err

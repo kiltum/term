@@ -454,8 +454,18 @@ affecting surrounding text.
   installed families tried first, and an unknown family is a startup error. The
   choice is cached per first rune; fallback glyphs use the primary cell width
   and baseline, so mixed text stays on the grid. Nerd Fonts add private-use
-  icon glyphs and are useful in `fallback-fonts`, but they are not color emoji.
-  Color emoji fonts are not rendered yet.
+  icon glyphs and are useful in `fallback-fonts`.
+- Color emoji: emoji-presentation clusters (Emoji_Presentation ranges or VS16)
+  are rasterised by the platform through `Options.ColorGlyph`. On macOS a
+  CoreText/CoreGraphics shim draws the shaped cluster into a cell-sized
+  premultiplied RGBA image; `emoji-font` selects a family such as
+  `"Noto Color Emoji"` and empty uses the system emoji font. Rasterisation runs
+  on a worker goroutine (with the OS thread locked) and wakes the window when
+  an image is ready, so a slow color font cannot stall the event loop. Results
+  are cached and negative results are remembered. The system Apple emoji font
+  is fast; Noto Color Emoji's first paint can take about a second on macOS,
+  after which its glyphs are cached. VS15 and text-presentation symbols stay
+  monochrome. Linux has no color rasterizer yet (the interface is in place).
 - Window: `[window] title`, `width` and `height` (device-independent pixels).
   `quit-on-last-close = true` exits the process when the last window closes;
   with `false` the app stays running, a Dock click reopens a window, and the

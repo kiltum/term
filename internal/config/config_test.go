@@ -106,8 +106,13 @@ func TestFontFallbackValidation(t *testing.T) {
 	cfg = Default()
 	cfg.FontFallback = false
 	cfg.FallbackFonts = nil
+	cfg.EmojiFont = "Noto Color Emoji"
 	if err := cfg.Validate(); err != nil {
 		t.Fatalf("disabling fallback failed validation: %v", err)
+	}
+	cfg.EmojiFont = "bad\x00font"
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("an emoji font with NUL was accepted")
 	}
 }
 

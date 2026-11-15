@@ -51,6 +51,9 @@ func Dump(c Config) string {
 	b.WriteString("# example: [\"FiraCode Nerd Font Mono\"].\n")
 	value(&b, !reflect.DeepEqual(c.FallbackFonts, defaults.FallbackFonts),
 		"fallback-fonts = %s", stringArray(c.FallbackFonts))
+	b.WriteString("# Color emoji family. Empty uses the system emoji font; for example\n")
+	b.WriteString("# \"Noto Color Emoji\" or \"Apple Color Emoji\".\n")
+	value(&b, c.EmojiFont != defaults.EmojiFont, "emoji-font = %s", quote(c.EmojiFont))
 	b.WriteString("\n")
 
 	b.WriteString("# Font size in points.\n")

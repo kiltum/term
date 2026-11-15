@@ -100,6 +100,12 @@ func main() {
 	for i, face := range fallbackFaces {
 		fallbackFonts[i] = render.FallbackFont{Data: face.Data, Index: face.Index}
 	}
+	if cfg.EmojiFont != "" {
+		if _, err := fonts.Resolve(cfg.EmojiFont, "", 0); err != nil {
+			fmt.Fprintf(os.Stderr, "term: emoji-font: %v\n", err)
+			os.Exit(1)
+		}
+	}
 	slog.Debug("font fallbacks", "count", len(fallbackFonts))
 
 	opts := ui.Options{
@@ -120,6 +126,7 @@ func main() {
 		FontData:             font.Data,
 		FontIndex:            font.Index,
 		FallbackFonts:        fallbackFonts,
+		EmojiFont:            cfg.EmojiFont,
 		LineHeight:           cfg.LineHeight,
 		SessionLabel:         "term",
 		Keybindings:          bindings,

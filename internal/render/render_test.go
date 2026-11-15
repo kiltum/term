@@ -7,6 +7,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"golang.org/x/image/font/gofont/gomono"
 
@@ -102,6 +103,124 @@ func TestFallbackFaceSelection(t *testing.T) {
 	}
 	if !ink {
 		t.Fatal("fallback glyph rasterized empty")
+	}
+}
+
+func TestEmojiPresentation(t *testing.T) {
+	cases := map[string]bool{
+		"😀": true, "🚀": true, "❤️": true, "👍🏽": true, "🇺🇦": true,
+		"❤": false, "★": false, "A": false, "①": false,
+	}
+	for text, want := range cases {
+		if got := emojiPresentation(text); got != want {
+			t.Errorf("emojiPresentation(%q) = %v, want %v", text, got, want)
+		}
+	}
+}
+
+func TestColorEmojiDrawsAndCaches(t *testing.T) {
+	s := vt.New(6, 1)
+	s.Write([]byte("😀"))
+	calls := 0
+	r, err := NewWithOptions(Options{
+		FontPx: 16,
+		ColorGlyph: func(_ string, width, height int) (image.Image, bool) {
+			calls++
+			img := image.NewRGBA(image.Rect(0, 0, width, height))
+			for i := 0; i < len(img.Pix); i += 4 {
+				img.Pix[i] = 255
+				img.Pix[i+1] = 20
+				img.Pix[i+2] = 30
+				img.Pix[i+3] = 255
+			}
+			return img, true
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	cw, ch := r.CellSize()
+	r.Resize(6*cw, ch)
+	r.Draw(s, vt.Damage{Full: true}, View{CursorOn: false})
+	got := r.Image().RGBAAt(cw/2, ch/2)
+	if got.R < 200 || got.G > 60 || got.B > 60 {
+		t.Fatalf("emoji pixel = %+v, want the color raster", got)
+	}
+	// A second frame must reuse the cached glyph.
+	r.Draw(s, vt.Damage{Full: true}, View{CursorOn: false})
+	if calls != 1 {
+		t.Fatalf("color provider called %d times, want 1", calls)
+	}
+}
+
+func TestColorEmojiSkipsText(t *testing.T) {
+	s := vt.New(4, 1)
+	s.Write([]byte("A"))
+	called := false
+	r, err := NewWithOptions(Options{
+		FontPx: 16,
+		ColorGlyph: func(_ string, _ int, _ int) (image.Image, bool) {
+			called = true
+			return nil, false
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	cw, ch := r.CellSize()
+	r.Resize(4*cw, ch)
+	r.Draw(s, vt.Damage{Full: true}, View{CursorOn: false})
+	if called {
+		t.Fatal("color glyph provider was called for plain text")
+	}
+}
+
+func TestColorEmojiAsyncDoesNotBlock(t *testing.T) {
+	s := vt.New(4, 1)
+	s.Write([]byte("😀"))
+	ready := make(chan struct{}, 1)
+	r, err := NewWithOptions(Options{
+		FontPx: 16,
+		ColorGlyph: func(_ string, width, height int) (image.Image, bool) {
+			time.Sleep(80 * time.Millisecond)
+			img := image.NewRGBA(image.Rect(0, 0, width, height))
+			for i := 0; i < len(img.Pix); i += 4 {
+				img.Pix[i] = 255
+				img.Pix[i+1] = 10
+				img.Pix[i+2] = 20
+				img.Pix[i+3] = 255
+			}
+			return img, true
+		},
+		Invalidate: func() {
+			select {
+			case ready <- struct{}{}:
+			default:
+			}
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	cw, ch := r.CellSize()
+	r.Resize(4*cw, ch)
+	start := time.Now()
+	r.Draw(s, vt.Damage{Full: true}, View{CursorOn: false})
+	if elapsed := time.Since(start); elapsed > 50*time.Millisecond {
+		t.Fatalf("Draw blocked for %v on a slow emoji provider", elapsed)
+	}
+	select {
+	case <-ready:
+	case <-time.After(2 * time.Second):
+		t.Fatal("color worker never finished")
+	}
+	r.Draw(s, vt.Damage{Full: true}, View{CursorOn: false})
+	got := r.Image().RGBAAt(cw/2, ch/2)
+	if got.R < 200 || got.G > 40 {
+		t.Fatalf("emoji pixel after worker = %+v", got)
 	}
 }
 

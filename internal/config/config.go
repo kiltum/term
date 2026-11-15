@@ -148,6 +148,9 @@ type Config struct {
 	// FallbackFonts lists extra installed families tried before the platform
 	// default list, in order.
 	FallbackFonts []string `toml:"fallback-fonts"`
+	// EmojiFont selects a specific color emoji family; empty uses the system
+	// emoji font.
+	EmojiFont string `toml:"emoji-font"`
 	// FontSize is the font size in sp.
 	FontSize int `toml:"font-size"`
 	// LineHeight multiplies the font's natural line height.
@@ -602,6 +605,9 @@ func (c Config) Validate() error {
 		if strings.TrimSpace(family) == "" || strings.ContainsRune(family, 0) {
 			return fmt.Errorf("config: fallback-fonts contains an empty or invalid family")
 		}
+	}
+	if strings.ContainsRune(c.EmojiFont, 0) {
+		return fmt.Errorf("config: emoji-font contains NUL")
 	}
 	if math.IsNaN(c.LineHeight) || math.IsInf(c.LineHeight, 0) ||
 		c.LineHeight < 0.5 || c.LineHeight > 3 {

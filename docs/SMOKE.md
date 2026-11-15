@@ -148,7 +148,14 @@ in `vt`, `internal/*` and esctest2; this file is the interactive layer.
 - [ ] With `font-family = "Fira Code"`, add
       `fallback-fonts = ["FiraCode Nerd Font Mono"]`: private-use Nerd icons
       (for example `printf ' \n'`) render instead of tofu. Nerd
-      Fonts do not contain color emoji; actual emoji are still unsupported.
+      Fonts do not contain emoji themselves; color emoji come from the separate
+      emoji rasterizer.
+- [ ] Paste `😀 🚀 ❤️ 🇺🇦 👨‍👩‍👧‍👦` with `font-family = "Fira Code"`:
+      the emoji render in color, upright and in two cells; the window stays
+      responsive while they rasterise. `emoji-font = "Noto Color Emoji"`
+      switches the artwork (the first Noto paint can take about a second);
+      empty uses the fast system Apple emoji font. VS15 text presentation and
+      plain `❤` stay monochrome.
 - [ ] `font-file = "/path/to/font.ttf"` and `font-index` load a file/collection;
       `line-height = 1.2` changes cell height without clipping.
 - [ ] `font-size` and `-font-size` (CLI override) apply; window size follows.

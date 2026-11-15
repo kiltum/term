@@ -23,6 +23,10 @@
 # fallback-fonts = ["FiraCode Nerd Font Mono"]
 # fallback-fonts = []
 
+# Color emoji family. Empty uses the system emoji font; for example
+# "Noto Color Emoji" (if installed) or "Apple Color Emoji".
+# emoji-font = ""
+
 # Font size in points.
 # font-size = 14
 

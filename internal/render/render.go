@@ -12,8 +12,10 @@ import (
 	"image/color"
 	"image/draw"
 	"math"
+	"runtime"
 	"sort"
 	"sync"
+	"sync/atomic"
 	"unicode/utf8"
 
 	xdraw "golang.org/x/image/draw"
@@ -29,6 +31,9 @@ import (
 
 const (
 	maxGlyphs = 4096
+	// maxColorGlyphs bounds the rasterized emoji cache. Each entry is one
+	// cell-sized RGBA image; clearing the map releases all of them.
+	maxColorGlyphs = 256
 	// maxUniforms bounds the solid-color cache. Truecolor output can produce an
 	// unbounded number of distinct colors; when the cap is reached the cache is
 	// dropped rather than growing without limit.
@@ -82,6 +87,13 @@ type glyphKey struct {
 	text  string
 	r     rune
 	cells int
+}
+
+// colorJob is one pending emoji rasterization handed to the worker.
+type colorJob struct {
+	key           glyphKey
+	text          string
+	width, height int
 }
 
 // ScreenSource is the read-only screen state Draw needs. Both a live
@@ -209,6 +221,16 @@ type Renderer struct {
 	fallbackFaces []font.Face
 	fallbackFonts []*opentype.Font
 	runeFace      map[rune]font.Face
+	colorGlyph    func(text string, width, height int) (image.Image, bool)
+	invalidate    func()
+	colorMu       sync.Mutex
+	colorGlyphs   map[glyphKey]*image.RGBA
+	colorMiss     map[glyphKey]struct{}
+	colorPending  map[glyphKey]bool
+	colorCh       chan colorJob
+	colorStop     chan struct{}
+	colorStopOnce sync.Once
+	colorReady    atomic.Bool
 	// imageOrder is a scratch slice for z-ordering placements without a
 	// per-frame allocation; imagePresent is the matching scratch set.
 	imageOrder   []Image
@@ -245,6 +267,14 @@ type Options struct {
 	// a cell's first rune. They are parsed at FontPx and owned by the
 	// renderer for its lifetime.
 	FallbackFonts []FallbackFont
+	// ColorGlyph renders an emoji cluster into a width x height premultiplied
+	// RGBA image. Nil disables color emoji. The returned image may be scaled.
+	ColorGlyph func(text string, width, height int) (image.Image, bool)
+	// Invalidate schedules another frame. When set, color glyphs are
+	// rasterised on a worker goroutine so a slow system emoji font cannot
+	// stall the event loop; Draw uses a monochrome placeholder until the
+	// image arrives. Nil makes color glyph rendering synchronous.
+	Invalidate func()
 	// LineHeight scales the font's natural line height. Values <= 0 and 1 use
 	// the font metrics unchanged. Any other value rounds the cell height to
 	// the nearest pixel, clamps it to at least FontPx (so a tight multiplier
@@ -333,13 +363,18 @@ func NewWithOptions(opts Options) (*Renderer, error) {
 		return nil, err
 	}
 
-	return &Renderer{
+	r := &Renderer{
 		fontPx:        fontPx,
 		font:          f,
 		face:          face,
 		fallbackFaces: fallbackFaces,
 		fallbackFonts: fallbackFonts,
 		runeFace:      make(map[rune]font.Face),
+		colorGlyph:    opts.ColorGlyph,
+		invalidate:    opts.Invalidate,
+		colorGlyphs:   make(map[glyphKey]*image.RGBA),
+		colorMiss:     make(map[glyphKey]struct{}),
+		colorPending:  make(map[glyphKey]bool),
 		ascent:        ascent,
 		cellW:         cellW,
 		cellH:         cellH,
@@ -351,7 +386,13 @@ func NewWithOptions(opts Options) (*Renderer, error) {
 		imageCache:    make(map[scaledImageKey]*list.Element),
 		imageLRU:      list.New(),
 		imageLimit:    maxScaledImageBytes,
-	}, nil
+	}
+	if r.colorGlyph != nil && r.invalidate != nil {
+		r.colorCh = make(chan colorJob, 64)
+		r.colorStop = make(chan struct{})
+		go r.colorWorker()
+	}
+	return r, nil
 }
 
 // parseFallbackFonts parses the fallback chain at fontPx. It closes any faces
@@ -432,6 +473,14 @@ func (r *Renderer) Close() error {
 	}
 	r.fallbackFaces = nil
 	r.fallbackFonts = nil
+	if r.colorStop != nil {
+		r.colorStopOnce.Do(func() { close(r.colorStop) })
+	}
+	r.colorMu.Lock()
+	clear(r.colorGlyphs)
+	clear(r.colorMiss)
+	clear(r.colorPending)
+	r.colorMu.Unlock()
 	r.font = nil
 	clear(r.glyphs)
 	clear(r.glyphElems)
@@ -489,6 +538,11 @@ func (r *Renderer) Draw(s ScreenSource, d vt.Damage, view View) {
 	// Release scaled copies of placements that are no longer in the view before
 	// drawing the current set.
 	r.pruneScaledImages(view.Images)
+	if r.colorReady.Swap(false) {
+		// An emoji finished rasterising since the last frame; repaint every
+		// row so the placeholder is replaced.
+		r.needFull = true
+	}
 	if r.needFull {
 		d.Full = true
 		r.needFull = false
@@ -668,11 +722,13 @@ func (r *Renderer) Draw(s ScreenSource, d vt.Damage, view View) {
 				ch = 0
 			}
 			if text != "" || ch != 0 {
-				alpha := uint8(255)
-				if c.Attr&vt.AttrFaint != 0 {
-					alpha = 140
+				if !r.drawColorGlyph(ch, text, w, rect) {
+					alpha := uint8(255)
+					if c.Attr&vt.AttrFaint != 0 {
+						alpha = 140
+					}
+					r.drawGlyph(ch, text, w, rect, fg, alpha, c.Attr&vt.AttrBold != 0)
 				}
-				r.drawGlyph(ch, text, w, rect, fg, alpha, c.Attr&vt.AttrBold != 0)
 			}
 
 			if c.Attr&vt.AttrUnderline != 0 {
@@ -874,6 +930,213 @@ func (r *Renderer) drawGlyph(ch rune, text string, cells int, dst image.Rectangl
 		boldRect := image.Rect(rect.Min.X+1, rect.Min.Y, rect.Max.X+1, rect.Max.Y)
 		draw.DrawMask(r.img, boldRect, src, image.Point{}, mask, image.Point{}, draw.Over)
 	}
+}
+
+// drawColorGlyph draws an emoji cluster when the platform supplies a color
+// image. It returns false for text presentation and for clusters the
+// monochrome chain already covers, keeping normal text on the fast path. With
+// an Invalidate callback the raster happens on a worker goroutine and this
+// frame keeps the monochrome placeholder.
+func (r *Renderer) drawColorGlyph(ch rune, text string, cells int, rect image.Rectangle) bool {
+	if r.colorGlyph == nil {
+		return false
+	}
+	cluster := text
+	if cluster == "" {
+		if ch == 0 {
+			return false
+		}
+		cluster = string(ch)
+	}
+	probe := firstRune(ch, text)
+	presentation := emojiPresentation(cluster)
+	if !presentation && r.covered(probe) {
+		return false
+	}
+	key := glyphKey{text: cluster, r: ch, cells: cells}
+
+	r.colorMu.Lock()
+	if img, ok := r.colorGlyphs[key]; ok {
+		r.colorMu.Unlock()
+		draw.Draw(r.img, rect, img, img.Bounds().Min, draw.Over)
+		return true
+	}
+	if _, missed := r.colorMiss[key]; missed {
+		r.colorMu.Unlock()
+		return false
+	}
+	if r.colorCh != nil {
+		if r.colorPending[key] {
+			r.colorMu.Unlock()
+			return false
+		}
+		r.colorPending[key] = true
+		r.colorMu.Unlock()
+		job := colorJob{key: key, text: cluster, width: rect.Dx(), height: rect.Dy()}
+		select {
+		case r.colorCh <- job:
+		case <-r.colorStop:
+			r.colorMu.Lock()
+			delete(r.colorPending, key)
+			r.colorMu.Unlock()
+		default:
+			// Queue full: drop the request; the next frame can retry.
+			r.colorMu.Lock()
+			delete(r.colorPending, key)
+			r.colorMu.Unlock()
+		}
+		return false
+	}
+	r.colorMu.Unlock()
+
+	// Synchronous path: no event loop to wake, so the frame waits.
+	src, ok := r.colorGlyph(cluster, rect.Dx(), rect.Dy())
+	if !ok {
+		// Remember that this cluster has no color glyph so a rare missing
+		// character does not call CoreText again on every frame.
+		r.colorMu.Lock()
+		if len(r.colorMiss) >= maxColorGlyphs {
+			clear(r.colorMiss)
+		}
+		r.colorMiss[key] = struct{}{}
+		r.colorMu.Unlock()
+		return false
+	}
+	img := colorImage(src, rect.Dx(), rect.Dy())
+	r.colorMu.Lock()
+	if len(r.colorGlyphs) >= maxColorGlyphs {
+		clear(r.colorGlyphs)
+	}
+	r.colorGlyphs[key] = img
+	r.colorMu.Unlock()
+	draw.Draw(r.img, rect, img, img.Bounds().Min, draw.Over)
+	return true
+}
+
+// colorImage normalizes a provider result to a width x height RGBA image.
+func colorImage(src image.Image, width, height int) *image.RGBA {
+	if rgba, ok := src.(*image.RGBA); ok && rgba.Bounds().Dx() == width && rgba.Bounds().Dy() == height {
+		return rgba
+	}
+	dst := image.NewRGBA(image.Rect(0, 0, width, height))
+	xdraw.ApproxBiLinear.Scale(dst, dst.Bounds(), src, src.Bounds(), draw.Over, nil)
+	return dst
+}
+
+// colorWorker rasterises emoji off the frame goroutine. One worker per
+// renderer keeps platform font APIs single-threaded.
+func (r *Renderer) colorWorker() {
+	// Keep the platform font APIs on one OS thread. CoreText's font and strike
+	// caches are per-thread; hopping threads made some emoji take a second to
+	// initialise again.
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	for {
+		select {
+		case job := <-r.colorCh:
+			src, ok := r.colorGlyph(job.text, job.width, job.height)
+			var img *image.RGBA
+			if ok {
+				img = colorImage(src, job.width, job.height)
+			}
+			r.colorMu.Lock()
+			delete(r.colorPending, job.key)
+			if img != nil {
+				if len(r.colorGlyphs) >= maxColorGlyphs {
+					clear(r.colorGlyphs)
+				}
+				r.colorGlyphs[job.key] = img
+				r.colorReady.Store(true)
+			} else {
+				if len(r.colorMiss) >= maxColorGlyphs {
+					clear(r.colorMiss)
+				}
+				r.colorMiss[job.key] = struct{}{}
+			}
+			r.colorMu.Unlock()
+			if img != nil && r.invalidate != nil {
+				r.invalidate()
+			}
+		case <-r.colorStop:
+			return
+		}
+	}
+}
+
+// covered reports whether the primary or a fallback monochrome font has a
+// glyph for ch.
+func (r *Renderer) covered(ch rune) bool {
+	if hasGlyph(r.font, ch) {
+		return true
+	}
+	for _, f := range r.fallbackFonts {
+		if hasGlyph(f, ch) {
+			return true
+		}
+	}
+	return false
+}
+
+// emojiPresentation reports whether a cluster should use the color emoji
+// rasterizer. VS15 forces text presentation, VS16 forces emoji presentation,
+// and otherwise the Unicode default-emoji ranges decide.
+func emojiPresentation(text string) bool {
+	first := rune(0)
+	hasVS15, hasVS16 := false, false
+	for i, r := range text {
+		if i == 0 {
+			first = r
+		}
+		switch r {
+		case 0xFE0E:
+			hasVS15 = true
+		case 0xFE0F:
+			hasVS16 = true
+		}
+	}
+	if hasVS15 {
+		return false
+	}
+	if hasVS16 {
+		return true
+	}
+	return isEmojiRune(first)
+}
+
+// isEmojiRune reports the Emoji_Presentation ranges plus the astral emoji
+// blocks. Text-presentation symbols such as heart or star need VS16 to become
+// color emoji, which the caller checks separately.
+func isEmojiRune(r rune) bool {
+	if r >= 0x1F000 && r <= 0x1FAFF {
+		return true
+	}
+	switch {
+	case r == 0x231A || r == 0x231B,
+		r >= 0x23E9 && r <= 0x23EC,
+		r == 0x23F0 || r == 0x23F3,
+		r >= 0x25FD && r <= 0x25FE,
+		r >= 0x2614 && r <= 0x2615,
+		r >= 0x2648 && r <= 0x2653,
+		r == 0x267F || r == 0x2693,
+		r == 0x26A1,
+		r == 0x26AA || r == 0x26AB,
+		r == 0x26BD || r == 0x26BE,
+		r == 0x26C4 || r == 0x26C5,
+		r == 0x26CE || r == 0x26D4 || r == 0x26EA,
+		r == 0x26F2 || r == 0x26F3 || r == 0x26F5 || r == 0x26FA || r == 0x26FD,
+		r == 0x2705,
+		r == 0x270A || r == 0x270B,
+		r == 0x2728,
+		r == 0x274C || r == 0x274E,
+		r >= 0x2753 && r <= 0x2755,
+		r == 0x2757,
+		r >= 0x2795 && r <= 0x2797,
+		r == 0x27B0 || r == 0x27BF,
+		r == 0x2B1B || r == 0x2B1C,
+		r == 0x2B50 || r == 0x2B55:
+		return true
+	}
+	return false
 }
 
 // firstRune returns the rune used to choose a face for a cell: the explicit

@@ -40,9 +40,14 @@ primary cell width and baseline, so the grid does not move.
   covered but whose combining marks are not still uses the primary face. This
   is acceptable for a cell-grid terminal and keeps the mask cache keyed by
   text/cells.
-- Color emoji fonts are not used: `x/image/font` has no sbix/COLR rasterizer,
-  so emoji would render blank or monochrome. Color glyph rasterisation is
-  future work.
+- Color emoji are handled separately from the monochrome chain. The renderer
+  calls an optional `ColorGlyph` callback for emoji-presentation clusters; on
+  macOS a CoreText/CoreGraphics shim draws the shaped cluster into a cell-sized
+  RGBA image, and `emoji-font` selects a color family. Rasterisation happens on
+  a worker goroutine so even Noto Color Emoji's ~1 s first paint cannot freeze
+  the window; the frame keeps a placeholder until the image arrives and is then
+  invalidated. Linux still needs a color rasterizer (Noto Color Emoji is
+  usually CBDT/COLR), but the renderer interface does not change.
 
 ## Alternatives considered
 

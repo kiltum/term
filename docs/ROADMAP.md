@@ -99,7 +99,9 @@ no known protocol gaps in the matrix.
 - [ ] Copy mode (vi-style)
 - [x] Basic font fallback: configurable per-rune chain (Menlo, STIX Two Math,
   Apple Symbols, Hiragino on macOS; DejaVu/Noto elsewhere)
-- [ ] Ligatures, Nerd Font glyphs, color emoji
+- [x] Color emoji on macOS through CoreText/CoreGraphics; `emoji-font` selects
+  the family (system default or e.g. Noto Color Emoji)
+- [ ] Ligatures and Nerd Font glyphs through shaping; color emoji on Linux
 - [ ] Sixel graphics and kitty animation/unicode-placeholder features
 - [ ] Pointer shapes (OSC 22), OSC 50 fonts
 - [ ] Config reload; theme auto-discovery and per-style font variants

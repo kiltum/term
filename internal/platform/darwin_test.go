@@ -5,6 +5,7 @@ package platform
 import (
 	"context"
 	"errors"
+	"image"
 	"strings"
 	"testing"
 	"time"
@@ -271,6 +272,73 @@ func TestNotifySanitizesAndWrapperError(t *testing.T) {
 	r.err = errors.New("boom")
 	if err := sys.Notify("term", "body"); err == nil || !strings.Contains(err.Error(), "platform: notify") {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestColorGlyph(t *testing.T) {
+	img, ok := ColorGlyph("😀", 34, 34, "")
+	if !ok {
+		t.Fatal("system color emoji rasterization failed")
+	}
+	rgba := img.(*image.RGBA)
+	if rgba.Bounds().Dx() != 34 || rgba.Bounds().Dy() != 34 {
+		t.Fatalf("image bounds = %v", rgba.Bounds())
+	}
+	opaque, colored := 0, 0
+	for i := 0; i < len(rgba.Pix); i += 4 {
+		if rgba.Pix[i+3] != 0 {
+			opaque++
+			if rgba.Pix[i] != rgba.Pix[i+1] || rgba.Pix[i+1] != rgba.Pix[i+2] {
+				colored++
+			}
+		}
+	}
+	if opaque == 0 || colored == 0 {
+		t.Fatalf("emoji pixels: opaque=%d colored=%d", opaque, colored)
+	}
+	if _, ok := ColorGlyph("A", 34, 34, ""); ok {
+		t.Fatal("plain text was rasterized as a color emoji")
+	}
+}
+
+func TestColorGlyphOrientation(t *testing.T) {
+	// The Ukrainian flag is blue on top and yellow below. Counting the halves
+	// catches a vertically flipped or clipped bitmap deterministically.
+	img, ok := ColorGlyph("🇺🇦", 34, 35, "")
+	if !ok {
+		t.Fatal("flag emoji rasterization failed")
+	}
+	rgba := img.(*image.RGBA)
+	topBlue, bottomBlue, topYellow, bottomYellow := 0, 0, 0, 0
+	for y := 0; y < 35; y++ {
+		for x := 0; x < 34; x++ {
+			i := y*rgba.Stride + x*4
+			r, g, b, a := rgba.Pix[i], rgba.Pix[i+1], rgba.Pix[i+2], rgba.Pix[i+3]
+			if a < 20 {
+				continue
+			}
+			blue := b > r && b > g
+			yellow := r > 100 && g > 100 && b < 100
+			if y < 17 {
+				if blue {
+					topBlue++
+				}
+				if yellow {
+					topYellow++
+				}
+			} else {
+				if blue {
+					bottomBlue++
+				}
+				if yellow {
+					bottomYellow++
+				}
+			}
+		}
+	}
+	if topBlue <= bottomBlue || bottomYellow <= topYellow {
+		t.Fatalf("emoji orientation: top blue=%d yellow=%d, bottom blue=%d yellow=%d",
+			topBlue, topYellow, bottomBlue, bottomYellow)
 	}
 }
 

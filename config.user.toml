@@ -6,6 +6,7 @@
 # "JetBrains Mono". Empty uses the embedded Go Mono.
 font-family = "Fira Code"
 fallback-fonts = ["FiraCode Nerd Font Mono"]
+#emoji-font = "Noto Color Emoji"
 # Path to a .ttf, .otf, .ttc or .otc font file. Overrides font-family.
 font-file = ""
 
