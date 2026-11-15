@@ -64,14 +64,28 @@ untrusted input.
 - If the clipboard text contains newlines or C0 controls and the application is
   at a shell prompt, the UI warns before sending; the check is configurable but
   on by default.
+- The exact rule is implemented once in
+  `internal/policy.PasteNeedsWarning`: warn when the text contains LF, CR or any
+  other C0 control other than horizontal tab, plus DEL. Tabs and printable
+  UTF-8 do not warn. Bracketed paste does not suppress the warning, because the
+  unsafe bytes are still delivered to the application in one chunk.
 - Paste is never converted into key presses (no synthetic Enter).
 
 ## Notifications and title changes
 
 - Titles (OSC 0/1/2) are sanitized: control characters stripped, length capped.
+  `internal/policy.SanitizeText` strips C0/C1 controls, DEL and bidirectional
+  controls (LRM, RLM, ALM, embeddings/overrides and isolates) and caps runes.
 - Notifications are rate-limited per session and never include arbitrary
-  actionable links.
-- The source session is always shown so a spoofed notification is identifiable.
+  actionable links. Bells and notifications use separate token buckets so one
+  cannot starve the other.
+- The macOS backend (`internal/platform`) shows notifications through
+  `osascript`; the session label is the notification title so a spoofed
+  notification is identifiable. Text is passed as a separate argv value, never
+  interpolated into the AppleScript source.
+- OSC 52 confirmation prompts use the same argv passthrough: the untrusted
+  clipboard excerpt is never part of the script source. Decoded payloads over
+  100 KiB are denied without prompting.
 
 ## Shell integration
 

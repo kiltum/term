@@ -98,6 +98,52 @@ Rules:
 - Damage is per-line dirty bits plus a cursor-dirty flag. Range-level damage
   rectangles can be added later without changing the interface.
 
+### Resize and reflow
+
+`Screen.Resize` rewraps the primary screen and its scrollback when the width
+changes:
+
+- A logical line is a run of consecutive `Line`s joined by `Line.Wrapped`. Only
+  those runs are joined and rewrapped; an unwrapped line is truncated or padded
+  in place, so hard line breaks and their content never move.
+- Rewrapping preserves each `Cell` exactly (attributes, colors, underline color,
+  cluster reference, hyperlink reference), and a wide cell and its continuation
+  always land in the same row. When a wide cell no longer fits at the right
+  edge it moves to the next row and the short row is padded.
+- Padding blanks (unstyled, unlinked) at the end of a logical line are dropped
+  before rewrapping, so narrowing does not manufacture blank rows. Colored or
+  linked blanks are content and stay.
+- `Prompt` and `ExitCode` stay on the first segment of a logical line.
+- The reflowed stream is split between scrollback and the visible grid by
+  anchoring at the newest lines and then moving the split so the cursor stays
+  visible. The cursor is mapped through its logical offset within the run, not
+  its old screen row, and is then clamped to the new bounds. Width changes can
+  therefore move lines in and out of the scrollback, which still respects its
+  configured cap.
+- A height-only resize keeps the old truncate/pad behavior because no wrap can
+  change.
+- The alternate screen is never reflowed: it has no scrollback and applications
+  repaint it after `SIGWINCH`. It keeps the truncate/pad path. The hidden
+  primary screen is still reflowed so leaving the alternate screen shows
+  correctly wrapped content.
+
+The UI integrates selection in `internal/ui`: a primary press selects when the
+application is not using the mouse, and Shift+drag selects while mouse reporting
+is active (the xterm convention for taking the mouse back). A drag is
+cell-granular; a second click selects a word and a third a line. `Cmd+C` copies
+the range through the Gio clipboard, joining soft-wrapped rows and trimming
+trailing blanks. Typing, resizing, an alternate-screen switch or a full reset
+clears the selection.
+
+Document rows are absolute (row 0 is the oldest retained scrollback line).
+Normal scrolling keeps a row on the same text because the scrollback grows and
+the visible row shrinks by the same amount, so the selection needs no shift.
+When the scrollback is full each new line evicts the oldest and every retained
+row moves down by one; `Screen.ScrollbackTotal` (a cumulative push counter)
+lets the UI distinguish that case and shift the selection accordingly.
+`Screen.ScrollbackWrapped` supplies the wrap flag for scrollback rows so copy
+does not insert newlines inside a logical line that has scrolled away.
+
 ### Responses
 
 Some sequences ask the terminal questions. `Write` returns those reply bytes to
@@ -206,24 +252,61 @@ paint.NewImageOp(r.Image()).Add(gtx.Ops)
 - No shaping, fallback or ligatures yet. Missing glyphs render as Go Mono's
   tofu; M4 adds a fallback chain, shaping and color emoji.
 - Attribute effects: bold brightens indexed colors and offsets a second glyph
-  pass; reverse, conceal, faint, underline, strike and overline are applied.
+  pass; reverse, conceal, faint, underline (single, double, curly, dotted and
+  dashed), strike and overline are applied.
+
+### Selection
+
+`internal/selection` is the pure selection model between `vt` and the UI. It
+uses absolute document coordinates: row 0 is the oldest retained scrollback
+line, rows increase through the live screen, and columns are 0-based cells. The
+UI maps a pointer row by adding `ScrollbackLen()` and maps a document row back
+to a viewport row with the current scroll offset, so a selection survives
+scrolling without being rewritten.
+
+`Range{Anchor,Focus}` stores two inclusive endpoints; `Normalize` orders them
+and `Contains` answers cell membership. `Selection.Start`, `Extend` and `Clear`
+own the active state and expand the range for the mode. Character mode keeps
+the two cells, word mode expands each endpoint to a run of letters, digits,
+underscores and non-space non-punctuation non-ASCII cells (CJK and emoji
+therefore form words), and line mode expands each endpoint to its whole row.
+
+`Text` extracts clipboard text through caller-supplied row and wrapped-row
+accessors. Soft-wrapped rows are joined without a newline, hard rows are
+separated by `\n`, each row's trailing spaces are trimmed while interior spaces
+are preserved, and wide continuation cells are skipped so a glyph is never
+duplicated. Nil and out-of-range rows read as blank, so a stale range cannot
+panic the UI.
+
+The renderer's `View.Selection` is an optional `*selection.Range` in those same
+document coordinates. Selected cells get a fixed translucent blue blended into
+their resolved background before the glyph is drawn; the accent stays readable
+on light and dark themes and is not configurable yet. A selection change
+invalidates the visible rows it left and entered, so a drag repaints without a
+full frame.
 
 ## Input
 
 - Encoding follows legacy xterm and honors application cursor keys. Modified
-  keys use xterm modifier parameters; `modifyOtherKeys` and kitty keyboard
-  encoding are M3.
+  keys use xterm modifier parameters; `modifyOtherKeys` levels 1/2 and the
+  kitty keyboard protocol flags 1/2/4/8/16 are encoded in `internal/input`.
+  Plain and Option-composed text still arrives through Gio's `key.EditEvent`
+  and is written as text, except under kitty flag 8 where the key is reported
+  once as CSI u.
 - Mouse reporting supports X10, VT200, button-event and any-event modes with
   SGR (1006), UTF-8, urxvt and legacy encodings. Coordinates are cell-based;
   wheel and drag are reported. With mouse reporting off, the wheel scrolls the
-  scrollback viewport.
+  scrollback viewport; Shift+drag selects instead of reporting while it is on,
+  and Shift+wheel always scrolls the viewport.
 - Focus events (DECSET 1004) are sent on key focus changes.
 - Bracketed paste wraps clipboard data; Cmd+V reads the clipboard through Gio's
-  asynchronous transfer API. An unsafe-paste warning is not implemented yet.
+  asynchronous transfer API. A paste containing newlines or control characters
+  is confirmed through `internal/platform` before it is sent (configurable with
+  `[paste] warn`).
 - Scrollback is navigated with the wheel, Shift+PageUp/PageDown and
   Shift+Home/End. Typing returns to the live screen.
 - Text input arrives from Gio as `key.EditEvent` and is written to the PTY as
-  committed text. A preedit overlay is M3.
+  committed text. A preedit overlay is not implemented yet.
 - Keyboard events are routed to a focused tag. Each frame registers
   `event.Op` + `key.InputHintOp` + (when needed) `key.FocusCmd`, and drains
   events with `gtx.Event` using explicit filters for Tab/Return/arrows/function
@@ -237,6 +320,17 @@ paint.NewImageOp(r.Image()).Add(gtx.Ops)
   defaults with strict unknown-field checking and validated.
 - The theme sets the default foreground/background/cursor and the 16-color
   palette. `session.Config.Init` applies it to the screen before output is read.
+- Safety settings default to the cautious choice:
+  - `[clipboard] osc52 = "ask" | "allow" | "deny"` (default `"ask"`). OSC 52
+    reads are always denied by the core and have no configuration switch.
+  - `[notifications] enabled = true` (default `true`) gates OSC 9/777 desktop
+    notifications.
+  - `[bell] sound = true` (default `true`) enables audible bell feedback.
+  - `[paste] warn = true` (default `true`) warns before pastes containing
+    newlines or control characters.
+  The pure decisions live in `internal/policy` (clipboard policy, size cap,
+  rate limiters, paste rule, sanitization); `internal/platform` performs the
+  macOS effects (dialog, notification, beep).
 - Font size, scrollback and `-e` are resolved in `cmd/term`; `vt` never reads
   config. Keybindings and hot reload are M4.
 

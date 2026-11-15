@@ -416,3 +416,24 @@ func TestReverseVideoMarksFullDamage(t *testing.T) {
 		t.Error("DECSCNM did not mark the screen fully damaged")
 	}
 }
+
+func TestScrollbackMetadata(t *testing.T) {
+	tm := newTerm(4, 2)
+	tm.write("abcde\r\nX\r\nY") // row 0 wraps into row 1, then scrolls off
+	if !tm.s.ScrollbackWrapped(0) {
+		t.Error("oldest scrollback line lost its wrapped flag")
+	}
+	if tm.s.ScrollbackTotal() == 0 {
+		t.Fatal("scrollback total did not advance")
+	}
+
+	tm = newTerm(4, 2)
+	tm.s.SetScrollback(0)
+	tm.write("a\r\nb\r\nc\r\nd")
+	if tm.s.ScrollbackLen() != 0 {
+		t.Fatalf("disabled scrollback retained %d lines", tm.s.ScrollbackLen())
+	}
+	if tm.s.ScrollbackTotal() != 2 {
+		t.Errorf("disabled scrollback total = %d, want 2", tm.s.ScrollbackTotal())
+	}
+}

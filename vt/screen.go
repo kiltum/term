@@ -46,9 +46,14 @@ type scrollback struct {
 	lines []Line
 	start int
 	max   int
+	// total counts every line pushed, including lines dropped because the
+	// buffer is disabled or full. It lets the UI keep selections stable when
+	// old lines are evicted.
+	total int
 }
 
 func (r *scrollback) push(l Line) {
+	r.total++
 	if r.max <= 0 {
 		return
 	}
@@ -72,6 +77,7 @@ func (r *scrollback) at(i int) *Line {
 func (r *scrollback) clear() {
 	r.lines = nil
 	r.start = 0
+	r.total = 0
 }
 
 func (r *scrollback) resize(maxLines int) {
@@ -403,6 +409,21 @@ func (s *Screen) ScrollbackRow(i int) []Cell {
 	}
 	return l.Cells
 }
+
+// ScrollbackWrapped reports whether scrollback line i (0 = oldest) soft-wrapped
+// into the next line.
+func (s *Screen) ScrollbackWrapped(i int) bool {
+	l := s.scrollback.at(i)
+	if l == nil {
+		return false
+	}
+	return l.Wrapped
+}
+
+// ScrollbackTotal counts lines pushed into the scrollback since the screen was
+// last reset, including lines dropped when the buffer is disabled or full. It
+// only ever grows during normal output and lets selection code notice eviction.
+func (s *Screen) ScrollbackTotal() int { return s.scrollback.total }
 
 // TakeDamage returns changed rows and resets the damage set.
 func (s *Screen) TakeDamage() Damage {
@@ -1586,8 +1607,15 @@ func (s *Screen) clearAltScreen() {
 
 // --- resize ---------------------------------------------------------------
 
-// Resize changes the visible grid. M1 does not reflow wrapped lines; that is a
-// post-v1 feature. Scrollback lines are padded or truncated to the new width.
+// Resize changes the visible grid. A width change reflows the primary screen
+// and its scrollback: soft-wrapped runs (lines joined by Line.Wrapped) become
+// logical lines that are rewrapped at the new width, while unwrapped lines are
+// truncated or padded. A height-only change keeps the old truncate/pad
+// behavior because the wraps cannot change.
+//
+// The alternate screen is never reflowed. It has no scrollback (see
+// docs/ARCHITECTURE.md), applications repaint it after SIGWINCH, and xterm
+// treats it as a fixed-size cell buffer, so it keeps the truncate/pad path.
 func (s *Screen) Resize(cols, rows int) {
 	if cols < 1 {
 		cols = 1
@@ -1598,20 +1626,39 @@ func (s *Screen) Resize(cols, rows int) {
 	if cols == s.cols && rows == s.rows {
 		return
 	}
+	oldCols := s.cols
+	cursorY, cursorX := s.cursor.y, s.cursor.x
+
 	s.cols, s.rows = cols, rows
-	s.resizeGrid(&s.primary, cols, rows)
 	s.resizeGrid(&s.alt, cols, rows)
-	for i := 0; i < s.scrollback.len(); i++ {
-		line := s.scrollback.at(i)
-		line.Cells = resizeCells(line.Cells, cols, defaultBlankCell())
-		fixWideLine(line.Cells, defaultBlankCell())
+	switch {
+	case cols == oldCols:
+		// Height-only resize: no wrap can change, so preserve the historical
+		// truncate/pad behavior.
+		s.resizeGrid(&s.primary, cols, rows)
+		for i := 0; i < s.scrollback.len(); i++ {
+			line := s.scrollback.at(i)
+			line.Cells = resizeCells(line.Cells, cols, defaultBlankCell())
+			fixWideLine(line.Cells, defaultBlankCell())
+		}
+		s.clampCursor()
+	case s.usingAlt:
+		// Reflow the hidden primary screen and scrollback so leaving the
+		// alternate screen shows correctly rewrapped content. The alt cursor
+		// is not part of the primary reflow, so it is only clamped.
+		s.reflowPrimary(cols, rows, -1, -1)
+		s.clampCursor()
+	default:
+		y, x := s.reflowPrimary(cols, rows, cursorY, cursorX)
+		s.cursor.y, s.cursor.x = y, x
+		s.cursor.pendingWrap = false
+		s.clampCursor()
 	}
 	s.dirty = make([]bool, rows)
 	s.fullDirty = true
 	s.resetTabs()
 	s.top, s.bottom = 0, rows-1
 	s.left, s.right = 0, cols-1
-	s.clampCursor()
 	s.pending.valid = false
 }
 
@@ -1627,6 +1674,236 @@ func (s *Screen) resizeGrid(g *grid, cols, rows int) {
 		fixWideLine(g.lines[i].Cells, defaultBlankCell())
 	}
 	g.cols, g.rows = cols, rows
+}
+
+// reflowPrimary rewraps the primary grid and scrollback to cols columns.
+// curY/curX locate the cursor in the visible grid before the resize; pass -1
+// when the caller does not want it remapped (the alternate screen is active).
+// It returns the cursor's new position in the visible grid.
+//
+// Logical lines are runs of consecutive lines joined by Line.Wrapped. Only such
+// runs are rewrapped; a lone line is truncated or padded. Prompt and ExitCode
+// metadata is kept on the first segment of a rewrapped logical line.
+func (s *Screen) reflowPrimary(cols, rows, curY, curX int) (int, int) {
+	blank := defaultBlankCell()
+	sbLen := s.scrollback.len()
+	all := make([]Line, 0, sbLen+len(s.primary.lines))
+	for i := 0; i < sbLen; i++ {
+		all = append(all, *s.scrollback.at(i))
+	}
+	all = append(all, s.primary.lines...)
+
+	cursorAbs := -1
+	if curY >= 0 && curX >= 0 && curY < len(s.primary.lines) {
+		cursorAbs = sbLen + curY
+	}
+
+	out := make([]Line, 0, len(all))
+	cursorLine, cursorCol := -1, -1
+	for i := 0; i < len(all); {
+		start := i
+		for i < len(all) && all[i].Wrapped && i+1 < len(all) {
+			i++
+		}
+		end := i
+		i = end + 1
+
+		if start == end {
+			// Not part of a soft-wrapped run: truncate or pad in place.
+			cells := resizeCells(all[start].Cells, cols, blank)
+			fixWideLine(cells, blank)
+			if cursorAbs == start {
+				cursorLine = len(out)
+				cursorCol = min(max(curX, 0), cols-1)
+			}
+			out = append(out, Line{
+				Cells:    cells,
+				Prompt:   all[start].Prompt,
+				ExitCode: all[start].ExitCode,
+			})
+			continue
+		}
+
+		// Join the wrapped segments into one logical cell stream.
+		total := 0
+		for j := start; j <= end; j++ {
+			total += len(all[j].Cells)
+		}
+		stream := make([]Cell, 0, total)
+		for j := start; j <= end; j++ {
+			stream = append(stream, all[j].Cells...)
+		}
+
+		cursorOffset := -1
+		if cursorAbs >= start && cursorAbs <= end {
+			off := 0
+			for j := start; j < cursorAbs; j++ {
+				off += len(all[j].Cells)
+			}
+			off += min(max(curX, 0), len(all[cursorAbs].Cells))
+			if total > 0 && off >= total {
+				off = total - 1
+			}
+			cursorOffset = off
+		}
+
+		// Trailing default blanks are padding, not content. Keep them only
+		// when the cursor sits in the padding so its logical position
+		// survives; content after the cursor always wins.
+		trimmed := trimReflowBlanks(stream)
+		if cursorOffset >= 0 && cursorOffset >= len(trimmed) {
+			if cursorOffset+1 < len(stream) {
+				stream = stream[:cursorOffset+1]
+			}
+		} else {
+			stream = trimmed
+		}
+
+		base := len(out)
+		segs, cRow, cCol := reflowCells(stream, cols, blank, cursorOffset)
+		for k, cells := range segs {
+			line := Line{Cells: cells, Wrapped: k < len(segs)-1}
+			if k == 0 {
+				line.Prompt = all[start].Prompt
+				line.ExitCode = all[start].ExitCode
+			}
+			out = append(out, line)
+		}
+		if cursorOffset >= 0 && cRow >= 0 {
+			cursorLine = base + cRow
+			cursorCol = cCol
+		} else if cursorOffset >= 0 {
+			// The logical line had no cells; the cursor sits on the blank row
+			// that reflowCells emits for it.
+			cursorLine = base
+			cursorCol = 0
+		}
+	}
+
+	// Anchor the viewport at the newest lines, then move it so the cursor is
+	// visible. Lines between the cursor and the bottom are only dropped when
+	// they cannot fit at all (matching the old bottom-row truncation).
+	split := len(out) - rows
+	if split < 0 {
+		split = 0
+	}
+	if cursorLine >= 0 {
+		switch {
+		case cursorLine < split:
+			split = cursorLine
+		case cursorLine >= split+rows:
+			split = cursorLine - rows + 1
+		}
+	}
+	split = min(max(split, 0), len(out))
+
+	sb := out[:split]
+	if s.scrollback.max <= 0 {
+		sb = nil
+	} else if len(sb) > s.scrollback.max {
+		sb = sb[len(sb)-s.scrollback.max:]
+	}
+	s.scrollback.lines = append([]Line(nil), sb...)
+	s.scrollback.start = 0
+
+	visible := out[split:]
+	if len(visible) > rows {
+		visible = visible[:rows]
+	}
+	lines := make([]Line, rows)
+	copy(lines, visible)
+	for i := len(visible); i < rows; i++ {
+		lines[i] = newLine(cols, blank)
+	}
+	s.primary.lines = lines
+	s.primary.cols, s.primary.rows = cols, rows
+
+	if cursorLine < 0 {
+		return s.cursor.y, s.cursor.x
+	}
+	cursorLine = min(max(cursorLine-split, 0), rows-1)
+	cursorCol = min(max(cursorCol, 0), cols-1)
+	// Never leave the cursor on the continuation half of a wide glyph.
+	if cells := lines[cursorLine].Cells; cursorCol > 0 && cursorCol < len(cells) && cells[cursorCol].Width == 0 {
+		cursorCol--
+	}
+	return cursorLine, cursorCol
+}
+
+// trimReflowBlanks drops trailing unstyled blanks from a logical line. Colored
+// blanks and blanks inside hyperlinks are content and are preserved.
+func trimReflowBlanks(cells []Cell) []Cell {
+	n := len(cells)
+	for n > 0 && isReflowBlank(cells[n-1]) {
+		n--
+	}
+	return cells[:n]
+}
+
+func isReflowBlank(c Cell) bool {
+	return c.Width == 1 && c.Rune == ' ' && c.Cluster == 0 && c.Attr == 0 &&
+		c.Underline == UnderlineNone && c.FG.Mode == ColorDefault &&
+		c.BG.Mode == ColorDefault && c.UL.Mode == ColorDefault && c.Link == 0
+}
+
+// reflowCells packs a logical cell stream into rows of cols cells. Wide cells
+// and their continuations stay together: when a wide cell does not fit at the
+// end of a row it moves to the next one and the short row is padded. If
+// cursorOffset is non-negative it is the source index of the cell under the
+// cursor, and the returned position records where that cell landed (including
+// any padding inserted before it).
+func reflowCells(src []Cell, cols int, blank Cell, cursorOffset int) (rows [][]Cell, cursorRow, cursorCol int) {
+	cursorRow, cursorCol = -1, -1
+	rows = make([][]Cell, 0, (len(src)+cols-1)/cols+1)
+	row := make([]Cell, 0, cols)
+	flush := func() {
+		for len(row) < cols {
+			row = append(row, blank)
+		}
+		rows = append(rows, row)
+		row = make([]Cell, 0, cols)
+	}
+	for i := 0; i < len(src); i++ {
+		c := src[i]
+		if c.Width == 0 {
+			// Orphan continuation in the source; drop it rather than emit an
+			// invalid cell at the start of a row.
+			continue
+		}
+		w := int(c.Width)
+		if w > 2 {
+			w = 2
+			c.Width = 2
+		}
+		if w > cols {
+			// A wide glyph cannot fit a one-column row. Keep its base as a
+			// single-width cell instead of dropping the character.
+			w = 1
+			c.Width = 1
+		}
+		if len(row)+w > cols {
+			flush()
+		}
+		if i == cursorOffset {
+			cursorRow, cursorCol = len(rows), len(row)
+		}
+		row = append(row, c)
+		if w == 2 {
+			cont := Cell{Width: 0, BG: c.BG, Link: c.Link}
+			if i+1 < len(src) && src[i+1].Width == 0 {
+				i++
+				cont = src[i]
+			}
+			if i == cursorOffset {
+				cursorRow, cursorCol = len(rows), len(row)
+			}
+			row = append(row, cont)
+		}
+	}
+	if len(row) > 0 || len(rows) == 0 {
+		flush()
+	}
+	return rows, cursorRow, cursorCol
 }
 
 func resizeCells(cells []Cell, cols int, blank Cell) []Cell {

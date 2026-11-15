@@ -10,6 +10,7 @@ import (
 
 	"github.com/pelletier/go-toml/v2"
 
+	"github.com/kiltum/term/internal/policy"
 	"github.com/kiltum/term/vt"
 )
 
@@ -28,11 +29,40 @@ type Theme struct {
 	Palette    []string `toml:"palette"`
 }
 
+// Clipboard controls OSC 52 clipboard writes.
+type Clipboard struct {
+	// OSC52 is policy.PolicyAsk (the default), policy.PolicyAllow or
+	// policy.PolicyDeny. OSC 52 reads are always denied by the core and have no
+	// configuration switch.
+	OSC52 string `toml:"osc52"`
+}
+
+// Notifications controls desktop notifications from OSC 9 and OSC 777.
+type Notifications struct {
+	Enabled bool `toml:"enabled"`
+}
+
+// Bell controls audible bell feedback.
+type Bell struct {
+	Sound bool `toml:"sound"`
+}
+
+// Paste controls paste safety.
+type Paste struct {
+	// Warn warns before sending pastes that contain newlines or control
+	// characters.
+	Warn bool `toml:"warn"`
+}
+
 // Config is the resolved user configuration.
 type Config struct {
-	FontSize   int   `toml:"font-size"`
-	Scrollback int   `toml:"scrollback"`
-	Theme      Theme `toml:"theme"`
+	FontSize      int           `toml:"font-size"`
+	Scrollback    int           `toml:"scrollback"`
+	Theme         Theme         `toml:"theme"`
+	Clipboard     Clipboard     `toml:"clipboard"`
+	Notifications Notifications `toml:"notifications"`
+	Bell          Bell          `toml:"bell"`
+	Paste         Paste         `toml:"paste"`
 }
 
 var defaultPalette = [16]string{
@@ -55,6 +85,12 @@ func Default() Config {
 			Cursor:     "#e5e5e5",
 			Palette:    palette,
 		},
+		Clipboard: Clipboard{
+			OSC52: policy.PolicyAsk,
+		},
+		Notifications: Notifications{Enabled: true},
+		Bell:          Bell{Sound: true},
+		Paste:         Paste{Warn: true},
 	}
 }
 
@@ -114,6 +150,12 @@ func (c Config) Validate() error {
 	}
 	if c.Scrollback < 0 || c.Scrollback > 1_000_000 {
 		return fmt.Errorf("config: scrollback must be between 0 and 1000000, got %d", c.Scrollback)
+	}
+	switch c.Clipboard.OSC52 {
+	case policy.PolicyAsk, policy.PolicyAllow, policy.PolicyDeny:
+	default:
+		return fmt.Errorf("config: clipboard.osc52 must be %q, %q or %q, got %q",
+			policy.PolicyAsk, policy.PolicyAllow, policy.PolicyDeny, c.Clipboard.OSC52)
 	}
 	if len(c.Theme.Palette) != 16 {
 		return fmt.Errorf("config: theme.palette must have 16 colors, got %d", len(c.Theme.Palette))

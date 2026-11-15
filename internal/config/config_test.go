@@ -17,8 +17,53 @@ func TestDefault(t *testing.T) {
 	if len(cfg.Theme.Palette) != 16 {
 		t.Fatalf("palette length = %d", len(cfg.Theme.Palette))
 	}
+	if cfg.Clipboard.OSC52 != "ask" {
+		t.Fatalf("clipboard.osc52 = %q", cfg.Clipboard.OSC52)
+	}
+	if !cfg.Notifications.Enabled || !cfg.Bell.Sound || !cfg.Paste.Warn {
+		t.Fatalf("safety defaults = %+v %+v %+v", cfg.Notifications, cfg.Bell, cfg.Paste)
+	}
 	if err := cfg.Validate(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestParsePolicySections(t *testing.T) {
+	data := []byte(`
+[clipboard]
+osc52 = "allow"
+
+[notifications]
+enabled = false
+
+[bell]
+sound = false
+
+[paste]
+warn = false
+`)
+	cfg, err := Parse(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Clipboard.OSC52 != "allow" {
+		t.Fatalf("clipboard.osc52 = %q", cfg.Clipboard.OSC52)
+	}
+	if cfg.Notifications.Enabled || cfg.Bell.Sound || cfg.Paste.Warn {
+		t.Fatalf("booleans not overridden: %+v %+v %+v", cfg.Notifications, cfg.Bell, cfg.Paste)
+	}
+}
+
+func TestParsePartialPolicyKeepsDefaults(t *testing.T) {
+	cfg, err := Parse([]byte("[clipboard]\nosc52 = \"deny\"\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Clipboard.OSC52 != "deny" {
+		t.Fatalf("clipboard.osc52 = %q", cfg.Clipboard.OSC52)
+	}
+	if !cfg.Notifications.Enabled || !cfg.Bell.Sound || !cfg.Paste.Warn {
+		t.Fatalf("defaults lost: %+v %+v %+v", cfg.Notifications, cfg.Bell, cfg.Paste)
 	}
 }
 
@@ -68,12 +113,18 @@ func TestParsePartialThemeKeepsDefaults(t *testing.T) {
 
 func TestParseErrors(t *testing.T) {
 	cases := map[string]string{
-		"bad color":       "[theme]\nforeground = \"nope\"\n",
-		"short palette":   "[theme]\npalette = [\"#000000\"]\n",
-		"unknown key":     "wat = 1\n",
-		"font too small":  "font-size = 2\n",
-		"font too large":  "font-size = 500\n",
-		"negative scroll": "scrollback = -1\n",
+		"bad color":         "[theme]\nforeground = \"nope\"\n",
+		"short palette":     "[theme]\npalette = [\"#000000\"]\n",
+		"unknown key":       "wat = 1\n",
+		"font too small":    "font-size = 2\n",
+		"font too large":    "font-size = 500\n",
+		"negative scroll":   "scrollback = -1\n",
+		"bad osc52 policy":  "[clipboard]\nosc52 = \"maybe\"\n",
+		"empty osc52":       "[clipboard]\nosc52 = \"\"\n",
+		"clipboard read":    "[clipboard]\nread = true\n",
+		"unknown ntf key":   "[notifications]\nvolume = 3\n",
+		"unknown bell key":  "[bell]\ntheme = \"x\"\n",
+		"pasted wrong type": "[paste]\nwarn = \"yes\"\n",
 	}
 	for name, data := range cases {
 		if _, err := Parse([]byte(data)); err == nil {

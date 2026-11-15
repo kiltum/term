@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"image"
 	"image/color"
+	"strings"
 	"testing"
 
+	"github.com/kiltum/term/internal/selection"
 	"github.com/kiltum/term/vt"
 )
 
@@ -204,5 +206,356 @@ func TestRendererReverseVideoSwapsExplicitColors(t *testing.T) {
 	want := color.RGBA{R: pal.R, G: pal.G, B: pal.B, A: 255}
 	if got != want {
 		t.Fatalf("swapped cell background = %+v, want %+v", got, want)
+	}
+}
+
+var underlineStyles = []struct {
+	name  string
+	style vt.UnderlineStyle
+}{
+	{"single", vt.UnderlineSingle},
+	{"double", vt.UnderlineDouble},
+	{"curly", vt.UnderlineCurly},
+	{"dotted", vt.UnderlineDotted},
+	{"dashed", vt.UnderlineDashed},
+}
+
+func drawTestUnderline(style vt.UnderlineStyle) *image.RGBA {
+	const w, h = 16, 24
+	img := image.NewRGBA(image.Rect(0, 0, w, h))
+	drawUnderline(img, img.Bounds(), color.NRGBA{R: 255, G: 255, B: 255, A: 255}, style)
+	return img
+}
+
+// underlineSignature renders the lit pixels of an image as a string so two
+// underline styles can be compared directly.
+func underlineSignature(img *image.RGBA) string {
+	var b strings.Builder
+	bounds := img.Bounds()
+	for y := bounds.Min.Y; y < bounds.Max.Y; y++ {
+		for x := bounds.Min.X; x < bounds.Max.X; x++ {
+			if img.RGBAAt(x, y).R > 0 {
+				b.WriteByte('#')
+			} else {
+				b.WriteByte('.')
+			}
+		}
+		b.WriteByte('\n')
+	}
+	return b.String()
+}
+
+func litRows(img *image.RGBA) []int {
+	var rows []int
+	for y := img.Bounds().Min.Y; y < img.Bounds().Max.Y; y++ {
+		for x := img.Bounds().Min.X; x < img.Bounds().Max.X; x++ {
+			if img.RGBAAt(x, y).R > 0 {
+				rows = append(rows, y)
+				break
+			}
+		}
+	}
+	return rows
+}
+
+func litColumns(img *image.RGBA, y0, y1 int) []int {
+	var cols []int
+	for x := img.Bounds().Min.X; x < img.Bounds().Max.X; x++ {
+		for y := y0; y < y1; y++ {
+			if img.RGBAAt(x, y).R > 0 {
+				cols = append(cols, x)
+				break
+			}
+		}
+	}
+	return cols
+}
+
+// runLengths returns the lengths of consecutive lit runs in cols.
+func runLengths(cols []int) []int {
+	var runs []int
+	for i := 0; i < len(cols); {
+		j := i + 1
+		for j < len(cols) && cols[j] == cols[j-1]+1 {
+			j++
+		}
+		runs = append(runs, j-i)
+		i = j
+	}
+	return runs
+}
+
+// cellPixel returns the center pixel of a cell, which is background for a
+// blank cell.
+func cellPixel(img *image.RGBA, x, y, cellW, cellH int) color.RGBA {
+	return img.RGBAAt(x*cellW+cellW/2, y*cellH+cellH/2)
+}
+
+// cellPixels copies every pixel of a cell, so glyph-bearing cells can be
+// compared without assuming where the ink lands.
+func cellPixels(img *image.RGBA, x, y, cellW, cellH int) []byte {
+	rect := image.Rect(x*cellW, y*cellH, (x+1)*cellW, (y+1)*cellH)
+	out := make([]byte, 0, rect.Dx()*rect.Dy()*4)
+	for yy := rect.Min.Y; yy < rect.Max.Y; yy++ {
+		start := img.PixOffset(rect.Min.X, yy)
+		out = append(out, img.Pix[start:start+rect.Dx()*4]...)
+	}
+	return out
+}
+
+// TestUnderlineStylesDistinct proves every SGR underline style produces a
+// different pixel pattern.
+func TestUnderlineStylesDistinct(t *testing.T) {
+	seen := map[string]string{}
+	for _, tc := range underlineStyles {
+		img := drawTestUnderline(tc.style)
+		sig := underlineSignature(img)
+		if strings.Trim(sig, ".\n") == "" {
+			t.Fatalf("%s underline drew nothing", tc.name)
+		}
+		if other, ok := seen[sig]; ok {
+			t.Fatalf("%s and %s underline patterns are identical", tc.name, other)
+		}
+		seen[sig] = tc.name
+	}
+}
+
+// TestUnderlinePatterns checks the geometry of each style: one row for single,
+// two bands for double, a zigzag for curly, and short vs long dashes.
+func TestUnderlinePatterns(t *testing.T) {
+	const (
+		w = 16
+		h = 24
+	)
+	baseline := h - h/12 - 1 // drawUnderline's lower band for h=24
+	band := func(img *image.RGBA) []int {
+		return litColumns(img, baseline, baseline+h/12)
+	}
+
+	single := drawTestUnderline(vt.UnderlineSingle)
+	if got := litRows(single); len(got) != 2 || got[0] != baseline || got[1] != baseline+1 {
+		t.Fatalf("single lit rows = %v, want [%d %d]", got, baseline, baseline+1)
+	}
+	if cols := band(single); len(cols) != w {
+		t.Fatalf("single lit columns = %d, want %d", len(cols), w)
+	}
+
+	double := drawTestUnderline(vt.UnderlineDouble)
+	if got := litRows(double); len(got) != 4 {
+		t.Fatalf("double lit rows = %v, want four rows", got)
+	}
+
+	curly := drawTestUnderline(vt.UnderlineCurly)
+	tops := map[int]bool{}
+	for x := 0; x < w; x++ {
+		top := -1
+		for y := 0; y < h; y++ {
+			if curly.RGBAAt(x, y).R > 0 {
+				top = y
+				break
+			}
+		}
+		if top < 0 {
+			t.Fatalf("curly column %d has no pixel", x)
+		}
+		tops[top] = true
+	}
+	if len(tops) < 3 {
+		t.Fatalf("curly top rows = %v, want a zigzag", tops)
+	}
+
+	dotted := drawTestUnderline(vt.UnderlineDotted)
+	dottedCols := band(dotted)
+	dottedRuns := runLengths(dottedCols)
+	if len(dottedRuns) < 2 || dottedRuns[0] >= 3 {
+		t.Fatalf("dotted runs = %v, want short gaps", dottedRuns)
+	}
+
+	dashed := drawTestUnderline(vt.UnderlineDashed)
+	dashedCols := band(dashed)
+	dashedRuns := runLengths(dashedCols)
+	if len(dashedRuns) < 2 || dashedRuns[0] <= dottedRuns[0] {
+		t.Fatalf("dashed runs = %v, dotted runs = %v", dashedRuns, dottedRuns)
+	}
+}
+
+// TestUnderlineSmallSizesNoPanic sweeps tiny cells and fonts, where the
+// underline height and wave amplitude clamp to one pixel.
+func TestUnderlineSmallSizesNoPanic(t *testing.T) {
+	c := color.NRGBA{R: 255, G: 255, B: 255, A: 255}
+	for _, tc := range underlineStyles {
+		for w := 1; w <= 10; w++ {
+			for h := 1; h <= 24; h++ {
+				img := image.NewRGBA(image.Rect(0, 0, w, h))
+				drawUnderline(img, img.Bounds(), c, tc.style)
+			}
+		}
+	}
+
+	s := vt.New(5, 2)
+	s.Write([]byte("\x1b[?25l\x1b[4:3mabc\x1b[4:2mde"))
+	for fontPx := 6; fontPx <= 12; fontPx++ {
+		r, err := New(fontPx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cw, ch := r.CellSize()
+		r.Resize(5*cw, 2*ch)
+		r.Draw(s, vt.Damage{Full: true}, View{})
+		r.Close()
+	}
+}
+
+// TestRendererDrawsUnderlineStyles checks the vt style reaches the renderer:
+// five underlined spaces produce five distinct pixel signatures.
+func TestRendererDrawsUnderlineStyles(t *testing.T) {
+	s := vt.New(6, 2)
+	s.Write([]byte("\x1b[?25l"))
+	for _, tc := range underlineStyles {
+		switch tc.style {
+		case vt.UnderlineNone:
+			s.Write([]byte("\x1b[24m "))
+		case vt.UnderlineSingle:
+			s.Write([]byte("\x1b[4:1m "))
+		case vt.UnderlineDouble:
+			s.Write([]byte("\x1b[4:2m "))
+		case vt.UnderlineCurly:
+			s.Write([]byte("\x1b[4:3m "))
+		case vt.UnderlineDotted:
+			s.Write([]byte("\x1b[4:4m "))
+		case vt.UnderlineDashed:
+			s.Write([]byte("\x1b[4:5m "))
+		}
+	}
+	r, cw, ch := testRenderer(t, s, 16)
+	defer r.Close()
+	r.Draw(s, vt.Damage{Full: true}, View{})
+
+	img := r.Image()
+	background := img.RGBAAt(0, ch/2)
+	seen := map[string]string{}
+	for i, tc := range underlineStyles {
+		cell := image.Rect(i*cw, 0, (i+1)*cw, ch)
+		var b strings.Builder
+		lit := 0
+		for y := cell.Min.Y; y < cell.Max.Y; y++ {
+			for x := cell.Min.X; x < cell.Max.X; x++ {
+				if img.RGBAAt(x, y) != background {
+					b.WriteByte('#')
+					lit++
+				} else {
+					b.WriteByte('.')
+				}
+			}
+		}
+		if lit == 0 {
+			t.Fatalf("%s: cell %d has no underline pixels", tc.name, i)
+		}
+		sig := b.String()
+		if other, ok := seen[sig]; ok {
+			t.Fatalf("%s and %s cells are identical", tc.name, other)
+		}
+		seen[sig] = tc.name
+	}
+}
+
+func TestRendererSelectionHighlightsCells(t *testing.T) {
+	s := vt.New(8, 3)
+	s.Write([]byte("\x1b[?25l"))
+	r, cw, ch := testRenderer(t, s, 16)
+	defer r.Close()
+
+	r.Draw(s, vt.Damage{Full: true}, View{})
+	plainSelected := cellPixel(r.Image(), 2, 1, cw, ch)
+	plainOther := cellPixel(r.Image(), 5, 2, cw, ch)
+
+	sel := &selection.Range{
+		Anchor: selection.Point{Row: 1, Col: 1},
+		Focus:  selection.Point{Row: 1, Col: 3},
+	}
+	// Damage is empty: the selection change itself must repaint the row.
+	r.Draw(s, vt.Damage{}, View{Selection: sel})
+
+	got := cellPixel(r.Image(), 2, 1, cw, ch)
+	if got == plainSelected {
+		t.Fatal("selected cell was not highlighted")
+	}
+	want := blendColor(color.NRGBA{R: plainSelected.R, G: plainSelected.G, B: plainSelected.B, A: 255}, selectionAccent)
+	if got != (color.RGBA{R: want.R, G: want.G, B: want.B, A: 255}) {
+		t.Fatalf("selected pixel = %+v, want blended %+v", got, want)
+	}
+	if other := cellPixel(r.Image(), 5, 2, cw, ch); other != plainOther {
+		t.Fatalf("non-selected cell changed: %+v -> %+v", plainOther, other)
+	}
+
+	// Clearing the selection repaints the row back to its normal background.
+	r.Draw(s, vt.Damage{}, View{})
+	if got := cellPixel(r.Image(), 2, 1, cw, ch); got != plainSelected {
+		t.Fatalf("cleared selection pixel = %+v, want %+v", got, plainSelected)
+	}
+}
+
+func TestRendererSelectionCoversWideCells(t *testing.T) {
+	s := vt.New(6, 2)
+	s.Write([]byte("\x1b[?25l界"))
+	r, cw, ch := testRenderer(t, s, 16)
+	defer r.Close()
+
+	r.Draw(s, vt.Damage{Full: true}, View{})
+	plain := cellPixels(r.Image(), 0, 0, cw, ch)
+
+	// The range names only the continuation cell; the whole wide glyph must
+	// still highlight.
+	sel := &selection.Range{
+		Anchor: selection.Point{Row: 0, Col: 1},
+		Focus:  selection.Point{Row: 0, Col: 1},
+	}
+	r.Draw(s, vt.Damage{}, View{Selection: sel})
+	if got := cellPixels(r.Image(), 0, 0, cw, ch); bytes.Equal(got, plain) {
+		t.Fatal("wide glyph with a selected continuation was not highlighted")
+	}
+}
+
+func TestRendererSelectionUsesDocumentRows(t *testing.T) {
+	s := vt.New(5, 2)
+	s.Write([]byte("1\r\n2\r\n3")) // scrollback row 0 is "1"
+	r, cw, ch := testRenderer(t, s, 16)
+	defer r.Close()
+
+	view := View{ScrollOffset: 1}
+	r.Draw(s, vt.Damage{Full: true}, view)
+	plainTop := cellPixel(r.Image(), 3, 0, cw, ch)
+	plainBottom := cellPixel(r.Image(), 3, 1, cw, ch)
+
+	// Document row 0 is the oldest scrollback line, shown at viewport row 0.
+	sel := &selection.Range{
+		Anchor: selection.Point{Row: 0, Col: 2},
+		Focus:  selection.Point{Row: 0, Col: 4},
+	}
+	view.Selection = sel
+	r.Draw(s, vt.Damage{}, view)
+
+	if got := cellPixel(r.Image(), 3, 0, cw, ch); got == plainTop {
+		t.Fatal("scrollback selection was not highlighted")
+	}
+	if got := cellPixel(r.Image(), 3, 1, cw, ch); got != plainBottom {
+		t.Fatalf("selection leaked into the next row: %+v -> %+v", plainBottom, got)
+	}
+}
+
+func TestSelectionColorReadableOnLightAndDark(t *testing.T) {
+	luma := func(c color.NRGBA) int {
+		return (299*int(c.R) + 587*int(c.G) + 114*int(c.B)) / 1000
+	}
+	light := blendColor(color.NRGBA{R: 255, G: 255, B: 255, A: 255}, selectionAccent)
+	dark := blendColor(color.NRGBA{R: 0, G: 0, B: 0, A: 255}, selectionAccent)
+	if light == dark {
+		t.Fatal("selection blend did not react to the theme background")
+	}
+	if luma(light) < 170 {
+		t.Fatalf("selection over white has luma %d, want a light highlight", luma(light))
+	}
+	if luma(dark) > 90 {
+		t.Fatalf("selection over black has luma %d, want a dark highlight", luma(dark))
 	}
 }

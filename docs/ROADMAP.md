@@ -49,8 +49,8 @@ manual step before M3 sign-off.
 - [x] Theme configuration (TOML colors + palette) and config file loading
 - [x] Truecolor, 256-color and 16-color rendering with themes
 - [x] Wide chars, emoji, combining marks, mode 2027
-- [x] Underline color and single/double underline styles (curly/dotted/dashed
-  currently drawn as single)
+- [x] Underline color and full SGR 4:x styles: single, double, curly, dotted
+  and dashed are drawn distinctly
 - [x] Mouse reporting: X10, VT200, button-event, any-event; SGR 1006, UTF-8,
   urxvt and legacy encodings; wheel and drag
 - [x] Focus events (DECSET 1004)
@@ -58,19 +58,20 @@ manual step before M3 sign-off.
 - [x] Synchronized output (DECSET 2026) with a one-second safety timeout
 - [x] Scrollback viewport: wheel, Shift+PageUp/PageDown, Shift+Home/End
 - [x] Cursor styles (DECSCUSR) and cursor blinking
-- [ ] Selection, copy (Cmd+C), and copy-mode
-- [ ] Unsafe-paste warning for multiline/control-character pastes
-- [ ] Resize with reflow (resize currently preserves content without reflow)
-- [ ] Kitty keyboard protocol and modifyOtherKeys encoding
-- [ ] OSC 52 writes with policy, desktop notifications, bell feedback
-- [ ] Remaining OSC set (50, 1337, images) and security policy wiring
+- [x] Selection and copy (Cmd+C); vi-style copy mode remains M4
+- [x] Unsafe-paste warning for multiline/control-character pastes
+- [x] Resize with reflow (primary screen and scrollback; alt screen stays a
+  fixed cell buffer)
+- [x] Kitty keyboard protocol and modifyOtherKeys encoding
+- [x] OSC 52 writes with policy, desktop notifications, bell feedback
 - [x] Headless esctest2 harness (`tests/esctest2run`, `make esctest2`);
   baseline 526 passed / 41 known (xterm bugs) / 0 failed
 - [x] Close the esctest2 clusters: DECRQM, DECRQSS, DECDSR, DECSCA selective
   erase, reverse-wrap, rectangular/column editing, X11 color spaces,
   DECSCL conformance, XTSAVE/XTRESTORE, window operations and title stack
-- [ ] Selection and OSC 52 writes remain the notable protocol gaps
-- [ ] vttest manual run; recorded benchmark suite
+- [x] Selection/copy and OSC 52 policy are wired; no v1 protocol rows remain open
+- [x] vttest manual run (2026-11-15; includes screen features, DECSCNM)
+- [ ] Recorded benchmark suite
 
 **Exit:** v1 release candidate. A single pane with modern protocol support and
 no known protocol gaps in the matrix.
@@ -81,7 +82,7 @@ no known protocol gaps in the matrix.
 - [ ] Search in scrollback; copy mode (vi-style)
 - [ ] Font fallback, ligatures, Nerd Font glyphs, color emoji
 - [ ] Images: kitty graphics, sixel, iTerm2 inline images
-- [ ] Title stack, pointer shapes (OSC 22), OSC 50 fonts
+- [ ] Pointer shapes (OSC 22), OSC 50 fonts
 - [ ] Config reload, themes import (iTerm2 `.itermcolors`, Ghostty themes)
 - [ ] Accessibility: VoiceOver, high contrast, reduced motion
 - [ ] Linux port; packaging and notarized releases

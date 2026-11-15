@@ -1,0 +1,147 @@
+//go:build darwin
+
+package platform
+
+import (
+	"bytes"
+	"context"
+	"fmt"
+	"os/exec"
+	"strings"
+	"time"
+
+	"github.com/kiltum/term/internal/policy"
+)
+
+const (
+	osascriptPath = "/usr/bin/osascript"
+
+	// confirmTimeout bounds how long a confirmation dialog may wait for the
+	// user. It is deliberately long; the dialog is modal and the goroutine is
+	// expendable.
+	confirmTimeout = 5 * time.Minute
+	// effectTimeout bounds notifications and beeps, which never wait on input.
+	effectTimeout = 10 * time.Second
+
+	maxTitleRunes = 256
+	maxBodyRunes  = policy.DefaultMaxRunes
+	defaultTitle  = "term"
+)
+
+// The AppleScript sources are constants and contain no untrusted text.
+// Untrusted strings are passed after "--" and read back as items of argv, so a
+// title such as `"; do shell script "rm -rf ~"` is data, never code.
+const (
+	confirmScript = `on run argv
+	try
+		set answer to display dialog (item 2 of argv) with title (item 1 of argv) buttons {"Cancel", "OK"} default button "OK" cancel button "Cancel"
+		return button returned of answer
+	on error number -128
+		return "Cancel"
+	end try
+end run`
+
+	notifyScript = `on run argv
+	display notification (item 2 of argv) with title (item 1 of argv)
+end run`
+
+	beepScript = `beep`
+)
+
+type darwinSystem struct {
+	run commandRunner
+}
+
+// Default returns the macOS implementation backed by /usr/bin/osascript.
+//
+// Confirm, Notify and Beep each start their own process with their own
+// context, so callers may run them from arbitrary goroutines. The UI should
+// schedule them with "go system.Confirm(...)" (and handle the result through
+// its event loop) rather than blocking FrameEvent.
+func Default() System {
+	return &darwinSystem{run: execRunner}
+}
+
+// execRunner runs one command, capturing stdout and stderr. The context is
+// enforced by exec.CommandContext, which kills a hung osascript.
+func execRunner(ctx context.Context, name string, args ...string) ([]byte, error) {
+	cmd := exec.CommandContext(ctx, name, args...)
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		if msg := strings.TrimSpace(stderr.String()); msg != "" {
+			return stdout.Bytes(), fmt.Errorf("%s: %w: %s", name, err, msg)
+		}
+		return stdout.Bytes(), fmt.Errorf("%s: %w", name, err)
+	}
+	return stdout.Bytes(), nil
+}
+
+// Confirm shows a modal dialog. Untrusted title and message are sanitized and
+// capped before they reach osascript and are passed as argv, not source.
+func (s *darwinSystem) Confirm(title, message string) (bool, error) {
+	title = normalizeTitle(title)
+	message = policy.SanitizeText(message, maxBodyRunes)
+
+	ctx, cancel := context.WithTimeout(context.Background(), confirmTimeout)
+	defer cancel()
+
+	out, err := s.run(ctx, osascriptPath, confirmArgs(title, message)...)
+	if err != nil {
+		return false, fmt.Errorf("platform: confirm: %w", err)
+	}
+	return strings.TrimSpace(string(out)) == "OK", nil
+}
+
+// Notify shows a desktop notification. The caller supplies a session label as
+// title; the body is untrusted and is sanitized and capped.
+func (s *darwinSystem) Notify(title, body string) error {
+	title = normalizeTitle(title)
+	body = policy.SanitizeText(body, maxBodyRunes)
+
+	ctx, cancel := context.WithTimeout(context.Background(), effectTimeout)
+	defer cancel()
+
+	if _, err := s.run(ctx, osascriptPath, notifyArgs(title, body)...); err != nil {
+		return fmt.Errorf("platform: notify: %w", err)
+	}
+	return nil
+}
+
+// Beep plays the system alert sound.
+func (s *darwinSystem) Beep() error {
+	ctx, cancel := context.WithTimeout(context.Background(), effectTimeout)
+	defer cancel()
+
+	if _, err := s.run(ctx, osascriptPath, beepArgs()...); err != nil {
+		return fmt.Errorf("platform: beep: %w", err)
+	}
+	return nil
+}
+
+// normalizeTitle sanitizes title and substitutes a default when it is empty.
+func normalizeTitle(title string) string {
+	title = policy.SanitizeText(title, maxTitleRunes)
+	if title == "" {
+		return defaultTitle
+	}
+	return title
+}
+
+// confirmArgs returns the osascript arguments for a confirmation dialog. The
+// text follows "--" so osascript passes it to the run handler untouched and
+// never treats it as options or source.
+func confirmArgs(title, message string) []string {
+	return []string{"-e", confirmScript, "--", title, message}
+}
+
+// notifyArgs returns the osascript arguments for a notification.
+func notifyArgs(title, body string) []string {
+	return []string{"-e", notifyScript, "--", title, body}
+}
+
+// beepArgs returns the osascript arguments for a beep.
+func beepArgs() []string {
+	return []string{"-e", beepScript}
+}

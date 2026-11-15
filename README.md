@@ -2,14 +2,16 @@
 
 A GPU-accelerated terminal emulator written in Go, targeting macOS first.
 
-> **Status: early alpha.** M2 is complete and M3 is in progress: TOML
-> configuration and themes, mouse reporting, focus events, clipboard paste,
-> scrollback viewport, synchronized output, cursor blinking, the full
-> DECRQSS/DECDSR report set, rectangular and column editing, X11 color spaces,
-> DECSCL conformance and xterm window operations are implemented. The headless
-> esctest2 baseline is 526 passed, 41 known xterm bugs, 0 failed.
-> Selection/copy, unsafe-paste warnings, reflow and kitty keyboard encoding are
-> next. See [docs/ROADMAP.md](docs/ROADMAP.md).
+> **Status: v1 release candidate.** M2 is complete and M3 is nearly done:
+> TOML configuration and themes, mouse reporting, focus events, clipboard paste,
+> scrollback, synchronized output, cursor blinking, the full DECRQSS/DECDSR
+> report set, rectangular and column editing, X11 color spaces, DECSCL
+> conformance, xterm window operations, selection and Cmd+C copy, reflow on
+> resize, kitty/modifyOtherKeys encoding, OSC 52 policy, notifications, bell and
+> the unsafe-paste warning are implemented. The headless esctest2 baseline is
+> 526 passed, 41 known xterm bugs, 0 failed, and vttest screen features pass.
+> Remaining before release: recorded benchmarks and release packaging. See
+> [docs/ROADMAP.md](docs/ROADMAP.md).
 
 ## Goals
 

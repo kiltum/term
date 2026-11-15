@@ -2,8 +2,11 @@
 package ui
 
 import (
+	"errors"
+	"fmt"
 	"io"
 	"log/slog"
+	"strings"
 	"time"
 	"unicode"
 
@@ -20,7 +23,10 @@ import (
 	"gioui.org/unit"
 
 	"github.com/kiltum/term/internal/input"
+	"github.com/kiltum/term/internal/platform"
+	"github.com/kiltum/term/internal/policy"
 	"github.com/kiltum/term/internal/render"
+	"github.com/kiltum/term/internal/selection"
 	"github.com/kiltum/term/internal/session"
 	"github.com/kiltum/term/vt"
 )
@@ -37,6 +43,18 @@ type Options struct {
 	FontSize unit.Sp
 	Width    unit.Dp
 	Height   unit.Dp
+
+	// ClipboardOSC52 is "ask" (default), "allow" or "deny".
+	ClipboardOSC52 string
+	// NotificationsEnabled controls OSC 9/777 desktop notifications.
+	NotificationsEnabled bool
+	// BellSound enables the system alert for BEL.
+	BellSound bool
+	// PasteWarn asks before sending multiline or control-character paste.
+	PasteWarn bool
+	// SessionLabel prefixes notifications and confirmations so a spoofed
+	// message is identifiable.
+	SessionLabel string
 }
 
 type appState struct {
@@ -53,6 +71,49 @@ type appState struct {
 	rows            int
 	cellW, cellH    int
 	focused         bool
+
+	opts         Options
+	sys          platform.System
+	bellLimiter  *policy.RateLimiter
+	notifLimiter *policy.RateLimiter
+
+	// Confirmation dialogs run off the event loop; at most one is open.
+	confirmCh   chan confirmResult
+	confirmBusy bool
+	// unsupportedLogged suppresses repeated "effect unavailable" warnings.
+	unsupportedLogged bool
+
+	pendingClipboard    string
+	hasPendingClipboard bool
+	clipboardWrite      string
+	hasClipboardWrite   bool
+	pendingPaste        string
+	hasPendingPaste     bool
+
+	// Selection in absolute document coordinates.
+	sel          selection.Selection
+	selSelecting bool
+	selMoved     bool
+	selTotal     int
+	selSB        int
+
+	clickValid bool
+	clickTime  time.Duration
+	clickPoint selection.Point
+	clickChain int
+	lastAlt    bool
+}
+
+type confirmKind uint8
+
+const (
+	confirmClipboard confirmKind = iota
+	confirmPaste
+)
+
+type confirmResult struct {
+	kind confirmKind
+	ok   bool
 }
 
 // Run opens the terminal window and blocks until it is closed.
@@ -74,12 +135,23 @@ func Run(sess *session.Session, opts Options) error {
 	w.Option(app.Title(opts.Title), app.Size(opts.Width, opts.Height))
 	defer sess.Close()
 
+	if opts.ClipboardOSC52 == "" {
+		opts.ClipboardOSC52 = policy.PolicyAsk
+	}
+	if opts.SessionLabel == "" {
+		opts.SessionLabel = opts.Title
+	}
 	a := &appState{
-		win:     w,
-		sess:    sess,
-		tag:     new(int),
-		rows:    24,
-		focused: true,
+		win:          w,
+		sess:         sess,
+		tag:          new(int),
+		rows:         24,
+		focused:      true,
+		opts:         opts,
+		sys:          platform.Default(),
+		bellLimiter:  policy.NewBellLimiter(nil),
+		notifLimiter: policy.NewNotificationLimiter(nil),
+		confirmCh:    make(chan confirmResult, 1),
 	}
 	filters := inputFilters(a.tag)
 
@@ -158,6 +230,15 @@ func Run(sess *session.Session, opts Options) error {
 			rnd.Resize(size.X, size.Y)
 
 			a.processEvents(gtx, filters)
+			a.pollConfirmations()
+			if a.hasClipboardWrite {
+				gtx.Execute(clipboard.WriteCmd{
+					Type: "application/text",
+					Data: io.NopCloser(strings.NewReader(a.clipboardWrite)),
+				})
+				a.clipboardWrite = ""
+				a.hasClipboardWrite = false
+			}
 
 			title := opts.Title
 			blinkOn := true
@@ -190,12 +271,23 @@ func Run(sess *session.Session, opts Options) error {
 				}
 				events = sc.DrainEvents()
 
+				if alt := sc.Modes().AlternateScreen; alt != a.lastAlt {
+					a.lastAlt = alt
+					a.sel.Clear()
+				}
+				a.syncSelection(sc)
+				var selPtr *selection.Range
+				if !a.sel.Empty() {
+					r := a.sel.Range
+					selPtr = &r
+				}
+
 				cur := sc.Cursor()
 				if cur.Blink && cur.Visible && a.focused && a.scrollOffset == 0 && !sc.Modes().SynchronizedOutput {
 					blinkOn = blinkPhase(gtx.Now)
 					gtx.Execute(op.InvalidateCmd{At: nextBlink(gtx.Now)})
 				}
-				rnd.Draw(sc, d, render.View{ScrollOffset: a.scrollOffset, CursorOn: blinkOn})
+				rnd.Draw(sc, d, render.View{ScrollOffset: a.scrollOffset, CursorOn: blinkOn, Selection: selPtr})
 			})
 			a.handleEvents(events)
 
@@ -255,13 +347,26 @@ func (a *appState) watchDamage(stop <-chan struct{}) {
 }
 
 func (a *appState) processEvents(gtx layout.Context, filters []event.Filter) {
+	// On macOS Gio queues a printable key's key.EditEvent before its key.Event.
+	// Hold one edit so the key event can claim it under the kitty
+	// report-all-keys flag (where the edit is a duplicate) without ever
+	// reordering text behind a following key.
+	var held *key.EditEvent
+	// Some platforms and Gio versions deliver the edit after the key event.
+	// When a report-all-keys press had no held edit, claim the next edit so
+	// the character is not sent twice. A claimed edit is the duplicate of the
+	// escape code already written.
+	claimEdit := false
+
 	for {
 		ev, ok := gtx.Event(filters...)
 		if !ok {
-			return
+			break
 		}
 		switch ev := ev.(type) {
 		case key.FocusEvent:
+			claimEdit = false
+			a.flushHeld(&held)
 			a.focused = ev.Focus
 			slog.Debug("focus", "focused", ev.Focus)
 			if a.sess.Modes().FocusEvents {
@@ -272,72 +377,310 @@ func (a *appState) processEvents(gtx layout.Context, filters []event.Filter) {
 				}
 			}
 		case key.EditEvent:
-			if ev.Text != "" {
-				slog.Debug("text input", "bytes", len(ev.Text))
-				a.write(input.EncodeText(ev.Text))
+			if claimEdit {
+				claimEdit = false
+				continue
 			}
+			a.flushHeld(&held)
+			edit := ev
+			held = &edit
 		case key.Event:
+			claimEdit = false
 			slog.Debug("key", "name", ev.Name, "mods", ev.Modifiers, "state", ev.State)
-			a.handleKey(gtx, ev)
+			a.handleKey(gtx, ev, &held, &claimEdit)
 		case pointer.Event:
+			claimEdit = false
+			a.flushHeld(&held)
 			a.handlePointer(gtx, ev)
 		case transfer.DataEvent:
+			claimEdit = false
+			a.flushHeld(&held)
 			a.handleTransfer(ev)
 		}
 	}
+	a.flushHeld(&held)
 }
 
-func (a *appState) handleKey(gtx layout.Context, e key.Event) {
-	if e.State != key.Press {
+// flushHeld writes the pending text edit, if any. An input-method commit with
+// no key event reaches the PTY through here unchanged.
+func (a *appState) flushHeld(held **key.EditEvent) {
+	if *held == nil {
 		return
 	}
+	ev := *held
+	*held = nil
+	if ev.Text == "" {
+		return
+	}
+	slog.Debug("text input", "bytes", len(ev.Text))
+	a.write(input.EncodeText(ev.Text))
+}
 
+func (a *appState) handleKey(gtx layout.Context, e key.Event, held **key.EditEvent, claimEdit *bool) {
 	if e.Modifiers.Contain(key.ModCommand) {
-		if e.Name == "Q" || e.Name == "W" {
-			go a.win.Perform(system.ActionClose)
-			return
-		}
-		if e.Name == "V" {
-			gtx.Execute(clipboard.ReadCmd{Tag: a.tag})
+		// Command shortcuts are local to the window and are never forwarded.
+		a.flushHeld(held)
+		if e.State == key.Press {
+			if e.Name == "Q" || e.Name == "W" {
+				go a.win.Perform(system.ActionClose)
+				return
+			}
+			if e.Name == "V" {
+				gtx.Execute(clipboard.ReadCmd{Tag: a.tag})
+			}
+			if e.Name == "C" {
+				a.copySelection(gtx)
+			}
 		}
 		return
 	}
 
 	// Scrollback navigation. Shift is the conventional modifier for this.
-	if e.Modifiers.Contain(key.ModShift) {
+	if e.State == key.Press && e.Modifiers.Contain(key.ModShift) {
 		if e.Name == key.NamePageUp {
+			a.flushHeld(held)
 			a.scrollUp(a.rows - 1)
 			return
 		}
 		if e.Name == key.NamePageDown {
+			a.flushHeld(held)
 			a.scrollUp(-(a.rows - 1))
 			return
 		}
 		if e.Name == key.NameHome {
+			a.flushHeld(held)
 			a.scrollUp(a.sess.ScrollbackLen())
 			return
 		}
 		if e.Name == key.NameEnd {
+			a.flushHeld(held)
 			a.scrollUp(-a.scrollOffset)
 			return
 		}
 	}
 
-	k, r := mapKey(e.Name)
-	if k == input.KeyNone {
+	modes := a.sess.Modes()
+	ev, ok, textKey := routeKey(e, modes)
+	if textKey {
+		// The press owns the edit that arrived just before it. Its text is
+		// the composed character when the key was Option-composed.
+		if *held != nil {
+			if (*held).Text != "" {
+				ev.Text = (*held).Text
+			}
+			*held = nil
+		} else {
+			// The edit may still be queued after the key event; drop it
+			// instead of sending the character a second time as text.
+			*claimEdit = true
+		}
+	} else {
+		// Any held text came before this event, so write it first.
+		a.flushHeld(held)
+	}
+	if !ok {
 		return
 	}
-	if k == input.KeyRune && !e.Modifiers.Contain(key.ModCtrl) {
-		// Plain and Option-composed text arrives through key.EditEvent.
-		return
-	}
-	if k == input.KeyRune && r >= 'A' && r <= 'Z' && !e.Modifiers.Contain(key.ModShift) {
-		r = unicode.ToLower(r)
-	}
-
-	if data := input.Encode(k, r, convertMods(e.Modifiers), a.sess.Modes()); len(data) > 0 {
+	if data := input.EncodeEvent(ev, modes); len(data) > 0 {
 		a.write(data)
 	}
+}
+
+// routeKey converts one Gio key event into the input encoder's representation.
+// ok is false when the event is not key input: a bare modifier key, an unknown
+// key name, or a release the application did not ask to receive. textKey
+// reports a printable press that the encoder turns into an escape code under
+// the kitty report-all-keys flag, so its EditEvent must not also be sent.
+func routeKey(e key.Event, modes vt.Modes) (ev input.Event, ok, textKey bool) {
+	kitty := modes.KittyKeyboardFlags
+	switch e.State {
+	case key.Press:
+	case key.Release:
+		if kitty&input.KittyReportEventTypes == 0 {
+			return ev, false, false
+		}
+	default:
+		return ev, false, false
+	}
+
+	k, r := mapKey(e.Name)
+	if k == input.KeyNone {
+		return ev, false, false
+	}
+
+	ctrl := e.Modifiers.Contain(key.ModCtrl)
+	if k == input.KeyRune {
+		// Plain, Shift and Option-composed text reaches the PTY through
+		// key.EditEvent; only Ctrl combos and the kitty report-all-keys mode
+		// are key events the encoder owns.
+		if !ctrl && kitty&input.KittyReportAllKeys == 0 {
+			return ev, false, false
+		}
+		// Gio names characters by their uppercase form regardless of Shift.
+		if !e.Modifiers.Contain(key.ModShift) {
+			r = unicode.ToLower(r)
+		}
+	}
+
+	ev = input.Event{
+		Key:  k,
+		Rune: r,
+		Mods: convertMods(e.Modifiers),
+	}
+	if e.State == key.Release {
+		ev.Type = input.Release
+	}
+	textKey = e.State == key.Press && k == input.KeyRune && !ctrl &&
+		kitty&input.KittyReportAllKeys != 0
+	return ev, true, textKey
+}
+
+// selectionSource adapts the screen document (scrollback then visible rows) to
+// internal/selection. It must be used under the session lock.
+func (a *appState) selectionSource(sc *vt.Screen) selection.Source {
+	sb := sc.ScrollbackLen()
+	cols, _ := sc.Size()
+	return selection.Source{
+		Line: func(row int) []vt.Cell {
+			switch {
+			case row < 0:
+				return nil
+			case row < sb:
+				return sc.ScrollbackRow(row)
+			default:
+				return sc.Row(row - sb)
+			}
+		},
+		CellText: sc.CellText,
+		Cols:     cols,
+	}
+}
+
+// selectionWrapped reports soft-wrap for a document row.
+func (a *appState) selectionWrapped(sc *vt.Screen, row int) bool {
+	sb := sc.ScrollbackLen()
+	_, rows := sc.Size()
+	if row < 0 || row >= sb+rows {
+		return false
+	}
+	if row < sb {
+		return sc.ScrollbackWrapped(row)
+	}
+	return sc.RowWrapped(row - sb)
+}
+
+// documentPoint maps the visible grid position under the pointer, accounting
+// for the scrollback viewport offset, to selection document coordinates.
+func (a *appState) documentPoint(sc *vt.Screen, x, y int) selection.Point {
+	sb := sc.ScrollbackLen()
+	cols, rows := sc.Size()
+	row := sb - a.scrollOffset + y
+	if row < 0 {
+		row = 0
+	}
+	if row > sb+rows-1 {
+		row = sb + rows - 1
+	}
+	if x < 0 {
+		x = 0
+	}
+	if x > cols-1 {
+		x = cols - 1
+	}
+	return selection.Point{Row: row, Col: x}
+}
+
+// syncSelection keeps a selection attached to the text as output arrives.
+// Usually the document row of a cell does not change when a line scrolls into
+// scrollback, but once the buffer is full each new line evicts the oldest and
+// shifts every retained row down by one. The total-push counter separates the
+// two cases.
+func (a *appState) syncSelection(sc *vt.Screen) {
+	if a.sel.Empty() {
+		return
+	}
+	total := sc.ScrollbackTotal()
+	sb := sc.ScrollbackLen()
+	if total < a.selTotal {
+		a.sel.Clear()
+		return
+	}
+	evicted := (total - a.selTotal) - (sb - a.selSB)
+	if evicted > 0 {
+		a.sel.Shift(-evicted)
+	}
+	a.selTotal, a.selSB = total, sb
+	start, end := a.sel.Range.Normalize()
+	_, rows := sc.Size()
+	if start.Row < 0 || end.Row >= sb+rows {
+		a.sel.Clear()
+	}
+}
+
+func (a *appState) beginSelection(x, y int, at time.Duration) {
+	a.selSelecting = true
+	a.selMoved = false
+	a.sess.WithScreen(func(sc *vt.Screen) {
+		a.syncSelection(sc)
+		p := a.documentPoint(sc, x, y)
+		mode := selection.Char
+		if a.clickValid && at >= a.clickTime && at-a.clickTime < 400*time.Millisecond && p == a.clickPoint {
+			a.clickChain++
+			if a.clickChain > 3 {
+				a.clickChain = 1
+			}
+		} else {
+			a.clickChain = 1
+		}
+		a.clickValid = true
+		a.clickTime, a.clickPoint = at, p
+		switch a.clickChain {
+		case 2:
+			mode = selection.Word
+		case 3:
+			mode = selection.Line
+		}
+		a.sel.Start(a.selectionSource(sc), mode, p)
+		a.selTotal = sc.ScrollbackTotal()
+		a.selSB = sc.ScrollbackLen()
+	})
+}
+
+func (a *appState) extendSelection(x, y int) {
+	a.sess.WithScreen(func(sc *vt.Screen) {
+		a.syncSelection(sc)
+		a.sel.Extend(a.selectionSource(sc), a.documentPoint(sc, x, y))
+	})
+	a.selMoved = true
+}
+
+func (a *appState) finishSelection() {
+	if !a.selMoved && a.clickChain <= 1 {
+		a.sel.Clear()
+	}
+	a.selSelecting = false
+	a.selMoved = false
+}
+
+// copySelection copies the selected text to the system clipboard.
+func (a *appState) copySelection(gtx layout.Context) {
+	if a.sel.Empty() {
+		return
+	}
+	var text string
+	a.sess.WithScreen(func(sc *vt.Screen) {
+		a.syncSelection(sc)
+		if a.sel.Empty() {
+			return
+		}
+		src := a.selectionSource(sc)
+		text = selection.Text(a.sel.Range.Anchor, a.sel.Range.Focus, a.sel.Mode,
+			src.Line, src.CellText, func(row int) bool { return a.selectionWrapped(sc, row) })
+	})
+	if text == "" {
+		return
+	}
+	gtx.Execute(clipboard.WriteCmd{Type: "application/text", Data: io.NopCloser(strings.NewReader(text))})
 }
 
 func (a *appState) handlePointer(gtx layout.Context, ev pointer.Event) {
@@ -360,9 +703,34 @@ func (a *appState) handlePointer(gtx layout.Context, ev pointer.Event) {
 	modes := a.sess.Modes()
 	mods := convertMods(ev.Modifiers)
 
+	// Selection intercepts a primary press when the application is not using
+	// the mouse, and Shift+drag when it is (the xterm convention for taking
+	// the mouse back). The drag and its release are consumed so the child
+	// never sees a half click.
+	if ev.Kind == pointer.Press && ev.Buttons.Contain(pointer.ButtonPrimary) &&
+		(modes.MouseMode == vt.MouseOff || ev.Modifiers.Contain(key.ModShift)) {
+		gtx.Execute(key.FocusCmd{Tag: a.tag})
+		a.beginSelection(x, y, ev.Time)
+		return
+	}
+	if a.selSelecting {
+		switch ev.Kind {
+		case pointer.Drag, pointer.Move:
+			if ev.Buttons.Contain(pointer.ButtonPrimary) {
+				a.extendSelection(x, y)
+			}
+			return
+		case pointer.Release:
+			a.finishSelection()
+			return
+		case pointer.Cancel, pointer.Press, pointer.Enter, pointer.Leave, pointer.Scroll:
+			return
+		}
+	}
+
 	switch ev.Kind {
 	case pointer.Scroll:
-		if modes.MouseMode != vt.MouseOff {
+		if modes.MouseMode != vt.MouseOff && !ev.Modifiers.Contain(key.ModShift) {
 			a.wheelAccum += ev.Scroll.Y
 			steps := int(a.wheelAccum)
 			a.wheelAccum -= float32(steps)
@@ -428,15 +796,152 @@ func (a *appState) handleTransfer(ev transfer.DataEvent) {
 	if len(data) > maxPasteSize {
 		data = data[:maxPasteSize]
 	}
-	a.write(input.EncodePaste(string(data), a.sess.Modes().BracketedPaste))
+	text := string(data)
+	bracketed := a.sess.Modes().BracketedPaste
+	if a.opts.PasteWarn && policy.PasteNeedsWarning(text, bracketed) {
+		if a.hasPendingPaste {
+			slog.Debug("paste dropped: another paste confirmation is open")
+			return
+		}
+		a.pendingPaste = text
+		a.hasPendingPaste = true
+		excerpt := policy.SanitizeText(text, 200)
+		message := "The pasted text contains multiple lines or control characters.\n\nSend it to the terminal?\n\n" + excerpt
+		if !a.askConfirm(confirmPaste, a.opts.SessionLabel+" — paste", message) {
+			a.pendingPaste = ""
+			a.hasPendingPaste = false
+		}
+		return
+	}
+	a.write(input.EncodePaste(text, bracketed))
 }
 
 func (a *appState) handleEvents(events []vt.Event) {
 	for _, ev := range events {
-		if ev.Kind == vt.EventBell {
+		switch ev.Kind {
+		case vt.EventBell:
+			if !a.opts.BellSound || !a.bellLimiter.Allow() {
+				continue
+			}
 			slog.Debug("bell")
+			a.runEffect("bell", a.sys.Beep)
+		case vt.EventNotification:
+			if !a.opts.NotificationsEnabled || !a.notifLimiter.Allow() {
+				continue
+			}
+			body := ev.Body
+			if ev.Title != "" {
+				body = ev.Title + ": " + body
+			}
+			body = policy.SanitizeText(body, policy.DefaultMaxRunes)
+			a.runEffect("notify", func() error { return a.sys.Notify(a.opts.SessionLabel, body) })
+		case vt.EventClipboard:
+			a.handleClipboardEvent(ev)
+		case vt.EventTitle, vt.EventIconTitle, vt.EventCWD, vt.EventPrompt:
+			// Presentation-only events; the window title and OSC 133 markers
+			// are read from the screen snapshot.
 		}
 	}
+}
+
+// handleClipboardEvent applies the OSC 52 write policy. Queries are ignored:
+// the core already denied them.
+func (a *appState) handleClipboardEvent(ev vt.Event) {
+	if ev.Query {
+		return
+	}
+	text, err := policy.DecodeClipboard(ev.Data)
+	if err != nil {
+		slog.Debug("osc52 decode", "err", err)
+		return
+	}
+	switch policy.Decide(a.opts.ClipboardOSC52, len(text)) {
+	case policy.ActionAllow:
+		a.clipboardWrite = text
+		a.hasClipboardWrite = true
+	case policy.ActionAsk:
+		if a.confirmBusy || a.hasPendingClipboard {
+			slog.Debug("osc52 dropped: a confirmation is already open")
+			return
+		}
+		a.pendingClipboard = text
+		a.hasPendingClipboard = true
+		message := fmt.Sprintf("An application wants to write %d bytes to the clipboard. Allow?", len(text))
+		if len(text) == 0 {
+			message = "An application wants to clear the clipboard. Allow?"
+		}
+		if !a.askConfirm(confirmClipboard, a.opts.SessionLabel+" — clipboard", message) {
+			a.pendingClipboard = ""
+			a.hasPendingClipboard = false
+		}
+	case policy.ActionDeny:
+		slog.Debug("osc52 denied")
+	}
+}
+
+// askConfirm opens a platform confirmation off the event loop. It returns false
+// without asking when another dialog is already open.
+func (a *appState) askConfirm(kind confirmKind, title, message string) bool {
+	if a.confirmBusy {
+		return false
+	}
+	a.confirmBusy = true
+	go func() {
+		ok, err := a.sys.Confirm(title, message)
+		if err != nil {
+			slog.Debug("confirm", "err", err)
+			if errors.Is(err, platform.ErrUnsupported) && !a.unsupportedLogged {
+				a.unsupportedLogged = true
+				slog.Warn("confirmation dialogs are not available on this platform")
+			}
+		}
+		a.confirmCh <- confirmResult{kind: kind, ok: err == nil && ok}
+		if a.win != nil {
+			a.win.Invalidate()
+		}
+	}()
+	return true
+}
+
+// pollConfirmations applies results delivered by askConfirm. It runs in the
+// frame goroutine; clipboard writes are executed by the frame.
+func (a *appState) pollConfirmations() {
+	for {
+		select {
+		case res := <-a.confirmCh:
+			a.confirmBusy = false
+			switch res.kind {
+			case confirmClipboard:
+				if res.ok {
+					a.clipboardWrite = a.pendingClipboard
+					a.hasClipboardWrite = true
+				}
+				a.pendingClipboard = ""
+				a.hasPendingClipboard = false
+			case confirmPaste:
+				if res.ok && a.hasPendingPaste {
+					a.write(input.EncodePaste(a.pendingPaste, a.sess.Modes().BracketedPaste))
+				}
+				a.pendingPaste = ""
+				a.hasPendingPaste = false
+			}
+		default:
+			return
+		}
+	}
+}
+
+// runEffect runs a blocking platform effect off the event loop.
+func (a *appState) runEffect(name string, fn func() error) {
+	go func() {
+		if err := fn(); err != nil {
+			if errors.Is(err, platform.ErrUnsupported) && !a.unsupportedLogged {
+				a.unsupportedLogged = true
+				slog.Warn("platform effects are not available", "effect", name)
+			}
+			slog.Debug(name, "err", err)
+		}
+	}()
 }
 
 // write sends input and returns to the live screen. Mouse reports and focus
@@ -445,6 +950,7 @@ func (a *appState) write(p []byte) {
 	if len(p) == 0 {
 		return
 	}
+	a.sel.Clear()
 	if a.scrollOffset != 0 {
 		a.scrollOffset = 0
 		a.viewportDirty = true

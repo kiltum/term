@@ -67,10 +67,15 @@ func main() {
 
 	go func() {
 		err := ui.Run(sess, ui.Options{
-			Title:    "term",
-			FontSize: unit.Sp(cfg.FontSize),
-			Width:    unit.Dp(900),
-			Height:   unit.Dp(600),
+			Title:                "term",
+			FontSize:             unit.Sp(cfg.FontSize),
+			Width:                unit.Dp(900),
+			Height:               unit.Dp(600),
+			ClipboardOSC52:       cfg.Clipboard.OSC52,
+			NotificationsEnabled: cfg.Notifications.Enabled,
+			BellSound:            cfg.Bell.Sound,
+			PasteWarn:            cfg.Paste.Warn,
+			SessionLabel:         "term",
 		})
 		if err != nil {
 			slog.Error("ui", "err", err)

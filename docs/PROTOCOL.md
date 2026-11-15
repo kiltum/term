@@ -293,14 +293,40 @@ covered by unit and esctest2 tests.
 | ID | Protocol | Notes | Status |
 |---|---|---|---|
 | IN-LEGACY | Legacy xterm keys | Default | v1 |
-| IN-MODIFIERS | `modifyOtherKeys` | `CSI > 4 ; Ps m` | v1 |
-| IN-KITTY-KBD | Kitty keyboard protocol | Push/pop flags, query | v1 |
+| IN-MODIFIERS | `modifyOtherKeys` | `CSI > 4 ; Ps m`; levels 1/2 emit `CSI 27;mod;code~` | v1 |
+| IN-KITTY-KBD | Kitty keyboard protocol | Push/pop flags, query; flags 1/2/4/8/16 and the CSI u grammar | v1 |
 | IN-MOUSE-X10 | X10 mouse | `CSI M Cb Cx Cy` | v1 |
 | IN-MOUSE-SGR | SGR mouse | `CSI < b;x;y M/m` | v1 |
 | IN-MOUSE-URXVT | urxvt mouse | `CSI b;x;y M` | v1 |
 | IN-PASTE | Bracketed paste | `CSI 200~` / `CSI 201~` | v1 |
 | IN-FOCUS | Focus in/out | `CSI I` / `CSI O` | v1 |
 | IN-IME | IME commit text | Encoded as text, not keys | v1 |
+
+### Keyboard encoding behavior
+
+`modifyOtherKeys` (`CSI > 4 ; Ps m`) applies at level 1 only to chords the
+legacy encoding cannot express, and at level 2 to modified printable keys plus
+modified Enter/Tab/Escape and Ctrl+Backspace. Cursor, editing-keypad and
+function keys keep the legacy modifier parameter. The code is the shifted
+character, matching xterm: `Ctrl+Shift+a` sends `CSI 27;6;65~`, while `Ctrl+a`
+stays `0x01` at level 1 and becomes `CSI 27;5;97~` at level 2. Unmodified
+Enter/Tab/Escape/Backspace keep their legacy bytes so a shell remains usable.
+
+The kitty keyboard protocol implements all five progressive-enhancement flags:
+disambiguate (1), event types (2, press/repeat/release), alternate keys (4),
+report all keys (8) and associated text (16, valid only with 8). Keys that have
+a legacy final keep it (`CSI 1;mods A`, `CSI 15;mods ~`); Escape and modified
+printable keys use `CSI code;mods[:event]u`, with the code always unshifted.
+Kitty wins when both protocols are enabled.
+
+Limitations: Gio reports no key-repeat event and no physical base-layout key, so
+repeat events and the base-layout sub-parameter are supported by the encoder but
+are not produced by the UI. The shifted sub-parameter is derived for letters and
+for the shifted ASCII punctuation pairs. macOS plain and Option-composed
+characters still arrive as text through `key.EditEvent`, so Alt/Option+printable
+stays text rather than becoming a `modifyOtherKeys` chord; under kitty flag 8 the
+matching edit is suppressed so the press is reported once, and IME commits
+without a key event still pass through as text.
 
 ## Testing contract
 

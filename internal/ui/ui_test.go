@@ -1,13 +1,21 @@
 package ui
 
 import (
+	"encoding/base64"
+	"sync"
 	"testing"
+	"time"
 
 	"gioui.org/io/event"
 	"gioui.org/io/input"
 	"gioui.org/io/key"
 	"gioui.org/layout"
 	"gioui.org/op"
+
+	terminput "github.com/kiltum/term/internal/input"
+	termpolicy "github.com/kiltum/term/internal/policy"
+	"github.com/kiltum/term/internal/selection"
+	"github.com/kiltum/term/vt"
 )
 
 // TestKeyFiltersRouteInput proves the focus/filter setup used by the window:
@@ -65,5 +73,319 @@ func TestKeyFiltersRouteInput(t *testing.T) {
 		if !gotKeys[name] {
 			t.Errorf("key %q was not routed to the focused tag", name)
 		}
+	}
+}
+
+// TestRouteKey covers the decisions between the text path and the encoder.
+// Plain and Option-composed text must stay on key.EditEvent; Ctrl chords and
+// the kitty report-all-keys mode go through the encoder; releases are only
+// forwarded when the application asked for event types.
+func TestRouteKey(t *testing.T) {
+	legacy := vt.Modes{}
+	kittyTypes := vt.Modes{KittyKeyboardFlags: terminput.KittyDisambiguate | terminput.KittyReportEventTypes}
+	kittyAll := vt.Modes{KittyKeyboardFlags: terminput.KittyReportAllKeys}
+	kittyAllTypes := vt.Modes{KittyKeyboardFlags: terminput.KittyReportAllKeys | terminput.KittyReportEventTypes}
+
+	tests := []struct {
+		name    string
+		e       key.Event
+		modes   vt.Modes
+		ok      bool
+		typ     terminput.EventType
+		k       terminput.Key
+		r       rune
+		mods    terminput.Mods
+		textKey bool
+	}{
+		{"plain text stays on EditEvent", key.Event{Name: "A", State: key.Press}, legacy, false, 0, 0, 0, 0, false},
+		{"shift text stays on EditEvent", key.Event{Name: "A", State: key.Press, Modifiers: key.ModShift}, legacy, false, 0, 0, 0, 0, false},
+		{"ctrl letter", key.Event{Name: "A", State: key.Press, Modifiers: key.ModCtrl}, legacy, true, terminput.Press, terminput.KeyRune, 'a', terminput.Ctrl, false},
+		{"ctrl shift letter", key.Event{Name: "A", State: key.Press, Modifiers: key.ModCtrl | key.ModShift}, legacy, true, terminput.Press, terminput.KeyRune, 'A', terminput.Ctrl | terminput.Shift, false},
+		{"ctrl alt letter", key.Event{Name: "C", State: key.Press, Modifiers: key.ModCtrl | key.ModAlt}, legacy, true, terminput.Press, terminput.KeyRune, 'c', terminput.Ctrl | terminput.Alt, false},
+		{"plain under report-all", key.Event{Name: "A", State: key.Press}, kittyAll, true, terminput.Press, terminput.KeyRune, 'a', 0, true},
+		{"shift under report-all", key.Event{Name: "A", State: key.Press, Modifiers: key.ModShift}, kittyAll, true, terminput.Press, terminput.KeyRune, 'A', terminput.Shift, true},
+		{"space under report-all", key.Event{Name: key.NameSpace, State: key.Press}, kittyAll, true, terminput.Press, terminput.KeyRune, ' ', 0, true},
+		{"release needs event types", key.Event{Name: "A", State: key.Release, Modifiers: key.ModCtrl}, legacy, false, 0, 0, 0, 0, false},
+		{"ctrl release", key.Event{Name: "A", State: key.Release, Modifiers: key.ModCtrl}, kittyTypes, true, terminput.Release, terminput.KeyRune, 'a', terminput.Ctrl, false},
+		{"plain release under report-all", key.Event{Name: "A", State: key.Release}, kittyAllTypes, true, terminput.Release, terminput.KeyRune, 'a', 0, false},
+		{"functional key", key.Event{Name: key.NameUpArrow, State: key.Press}, legacy, true, terminput.Press, terminput.KeyUp, 0, 0, false},
+		{"bare modifier", key.Event{Name: key.NameCtrl, State: key.Press}, legacy, false, 0, 0, 0, 0, false},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			ev, ok, textKey := routeKey(tc.e, tc.modes)
+			if ok != tc.ok {
+				t.Fatalf("routeKey ok = %v, want %v", ok, tc.ok)
+			}
+			if !tc.ok {
+				return
+			}
+			if ev.Type != tc.typ || ev.Key != tc.k || ev.Rune != tc.r || ev.Mods != tc.mods {
+				t.Fatalf("routeKey event = %+v, want type=%v key=%v rune=%q mods=%v",
+					ev, tc.typ, tc.k, tc.r, tc.mods)
+			}
+			if textKey != tc.textKey {
+				t.Fatalf("routeKey textKey = %v, want %v", textKey, tc.textKey)
+			}
+		})
+	}
+}
+
+// TestRouteKeyEncodes checks the bytes the routed events produce for the two
+// negotiated protocols, so the UI test covers the wire format as well.
+func TestRouteKeyEncodes(t *testing.T) {
+	tests := []struct {
+		name  string
+		e     key.Event
+		modes vt.Modes
+		want  string
+	}{
+		{
+			"modifyOtherKeys level 1 ctrl-shift-a",
+			key.Event{Name: "A", State: key.Press, Modifiers: key.ModCtrl | key.ModShift},
+			vt.Modes{ModifyOtherKeys: 1},
+			"\x1b[27;6;65~",
+		},
+		{
+			"modifyOtherKeys level 2 ctrl-a",
+			key.Event{Name: "A", State: key.Press, Modifiers: key.ModCtrl},
+			vt.Modes{ModifyOtherKeys: 2},
+			"\x1b[27;5;97~",
+		},
+		{
+			"kitty disambiguate ctrl-a",
+			key.Event{Name: "A", State: key.Press, Modifiers: key.ModCtrl},
+			vt.Modes{KittyKeyboardFlags: terminput.KittyDisambiguate},
+			"\x1b[97;5u",
+		},
+		{
+			"kitty report-all plain",
+			key.Event{Name: "A", State: key.Press},
+			vt.Modes{KittyKeyboardFlags: terminput.KittyReportAllKeys},
+			"\x1b[97u",
+		},
+		{
+			"kitty report-all ctrl release",
+			key.Event{Name: "A", State: key.Release, Modifiers: key.ModCtrl},
+			vt.Modes{KittyKeyboardFlags: terminput.KittyReportAllKeys | terminput.KittyReportEventTypes},
+			"\x1b[97;5:3u",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			ev, ok, _ := routeKey(tc.e, tc.modes)
+			if !ok {
+				t.Fatal("routeKey did not route the event")
+			}
+			if got := string(terminput.EncodeEvent(ev, tc.modes)); got != tc.want {
+				t.Fatalf("EncodeEvent() = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+type fakeSystem struct {
+	mu       sync.Mutex
+	answer   bool
+	err      error
+	beeps    int
+	messages []string
+}
+
+func (f *fakeSystem) Confirm(title, message string) (bool, error) {
+	f.mu.Lock()
+	f.messages = append(f.messages, title+": "+message)
+	f.mu.Unlock()
+	return f.answer, f.err
+}
+
+func (f *fakeSystem) Notify(title, body string) error {
+	f.mu.Lock()
+	f.messages = append(f.messages, "notify "+title+": "+body)
+	f.mu.Unlock()
+	return f.err
+}
+
+func (f *fakeSystem) Beep() error {
+	f.mu.Lock()
+	f.beeps++
+	f.mu.Unlock()
+	return f.err
+}
+
+func testApp() *appState {
+	return &appState{
+		opts: Options{
+			ClipboardOSC52:       termpolicy.PolicyAsk,
+			NotificationsEnabled: true,
+			BellSound:            true,
+			SessionLabel:         "term",
+		},
+		sys:          &fakeSystem{answer: true},
+		bellLimiter:  termpolicy.NewBellLimiter(nil),
+		notifLimiter: termpolicy.NewNotificationLimiter(nil),
+		confirmCh:    make(chan confirmResult, 1),
+	}
+}
+
+func envelope(data string) vt.Event {
+	return vt.Event{Kind: vt.EventClipboard, Data: data}
+}
+
+func TestClipboardAllowQueuesWrite(t *testing.T) {
+	a := testApp()
+	a.opts.ClipboardOSC52 = termpolicy.PolicyAllow
+	a.handleEvents([]vt.Event{envelope(encodeClipboard())})
+	if !a.hasClipboardWrite || a.clipboardWrite != "hello" {
+		t.Fatalf("clipboard = %q queued=%v", a.clipboardWrite, a.hasClipboardWrite)
+	}
+}
+
+func TestClipboardDenyDrops(t *testing.T) {
+	a := testApp()
+	a.opts.ClipboardOSC52 = termpolicy.PolicyDeny
+	a.handleEvents([]vt.Event{envelope(encodeClipboard())})
+	if a.hasClipboardWrite || a.hasPendingClipboard {
+		t.Fatal("denied OSC 52 write queued")
+	}
+}
+
+func TestClipboardAskWritesAfterApproval(t *testing.T) {
+	a := testApp()
+	a.handleEvents([]vt.Event{envelope(encodeClipboard())})
+	if !a.confirmBusy {
+		t.Fatal("ask policy did not open a confirmation")
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for !a.hasClipboardWrite && time.Now().Before(deadline) {
+		a.pollConfirmations()
+		time.Sleep(time.Millisecond)
+	}
+	if !a.hasClipboardWrite || a.clipboardWrite != "hello" {
+		t.Fatalf("clipboard = %q queued=%v", a.clipboardWrite, a.hasClipboardWrite)
+	}
+}
+
+func TestClipboardAskDenied(t *testing.T) {
+	a := testApp()
+	a.sys = &fakeSystem{answer: false}
+	a.handleEvents([]vt.Event{envelope(encodeClipboard())})
+	deadline := time.Now().Add(2 * time.Second)
+	for a.confirmBusy && time.Now().Before(deadline) {
+		a.pollConfirmations()
+		time.Sleep(time.Millisecond)
+	}
+	if a.hasClipboardWrite || a.hasPendingClipboard {
+		t.Fatal("cancelled OSC 52 write was applied")
+	}
+}
+
+func TestClipboardInvalidBase64Drops(t *testing.T) {
+	a := testApp()
+	a.opts.ClipboardOSC52 = termpolicy.PolicyAllow
+	a.handleEvents([]vt.Event{envelope("not base64!")})
+	if a.hasClipboardWrite {
+		t.Fatal("invalid base64 was written")
+	}
+}
+
+func TestBellAndNotificationEffects(t *testing.T) {
+	a := testApp()
+	fs := a.sys.(*fakeSystem)
+	a.handleEvents([]vt.Event{{Kind: vt.EventBell}, {Kind: vt.EventNotification, Title: "t", Body: "b"}})
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		fs.mu.Lock()
+		done := fs.beeps == 1 && len(fs.messages) == 1
+		fs.mu.Unlock()
+		if done {
+			return
+		}
+		time.Sleep(time.Millisecond)
+	}
+	fs.mu.Lock()
+	defer fs.mu.Unlock()
+	t.Fatalf("beeps=%d messages=%v", fs.beeps, fs.messages)
+}
+
+func encodeClipboard() string {
+	return base64.StdEncoding.EncodeToString([]byte("hello"))
+}
+
+func TestDocumentPointAccountsForViewport(t *testing.T) {
+	sc := vt.New(10, 3)
+	sc.Write([]byte("1\r\n2\r\n3\r\n4\r\n5"))
+	// Three scrollback lines, live screen starts at document row 3.
+	a := &appState{}
+	if got := a.documentPoint(sc, 2, 1); got != (selection.Point{Row: 3, Col: 2}) {
+		t.Fatalf("document point = %+v", got)
+	}
+	a.scrollOffset = 2
+	if got := a.documentPoint(sc, 0, 0); got != (selection.Point{Row: 0, Col: 0}) {
+		t.Fatalf("scrolled document point = %+v", got)
+	}
+	a.scrollOffset = 0
+	if got := a.documentPoint(sc, 99, 99); got != (selection.Point{Row: 4, Col: 9}) {
+		t.Fatalf("clamped document point = %+v", got)
+	}
+}
+
+func TestSyncSelectionTracksEviction(t *testing.T) {
+	sc := vt.New(4, 2)
+	sc.SetScrollback(1)
+	sc.Write([]byte("a\r\nb\r\nc")) // one scrollback line retained
+	a := &appState{}
+	var src selection.Source
+	a.sess = nil
+	// Build the selection directly against the screen document.
+	src = selection.Source{
+		Line: func(row int) []vt.Cell {
+			sb := sc.ScrollbackLen()
+			if row < sb {
+				return sc.ScrollbackRow(row)
+			}
+			return sc.Row(row - sb)
+		},
+		CellText: sc.CellText,
+		Cols:     4,
+	}
+	a.sel.Start(src, selection.Char, selection.Point{Row: sc.ScrollbackLen(), Col: 0})
+	a.sel.Extend(src, selection.Point{Row: sc.ScrollbackLen(), Col: 1})
+	a.selTotal = sc.ScrollbackTotal()
+	a.selSB = sc.ScrollbackLen()
+	before := a.sel.Range
+
+	// A new line evicts the oldest scrollback row; the selection must move
+	// with the text it covers.
+	sc.Write([]byte("\r\nd"))
+	a.syncSelection(sc)
+	if a.sel.Empty() {
+		t.Fatal("selection cleared on eviction")
+	}
+	if got := a.sel.Range; got.Anchor.Row != before.Anchor.Row-1 || got.Focus.Row != before.Focus.Row-1 {
+		t.Fatalf("range after eviction = %+v, want %+v shifted up", got, before)
+	}
+}
+
+func TestSyncSelectionClearsOnReset(t *testing.T) {
+	sc := vt.New(4, 2)
+	sc.Write([]byte("a\r\nb\r\nc"))
+	a := &appState{}
+	src := selection.Source{Cols: 4, Line: func(row int) []vt.Cell {
+		sb := sc.ScrollbackLen()
+		if row < sb {
+			return sc.ScrollbackRow(row)
+		}
+		return sc.Row(row - sb)
+	}}
+	a.sel.Start(src, selection.Char, selection.Point{Row: 0, Col: 0})
+	a.selTotal = sc.ScrollbackTotal()
+	a.selSB = sc.ScrollbackLen()
+	sc.Reset()
+	a.syncSelection(sc)
+	if !a.sel.Empty() {
+		t.Fatal("selection survived a full reset")
 	}
 }

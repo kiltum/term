@@ -342,6 +342,319 @@ func TestResizeFixesOrphanWideCell(t *testing.T) {
 	}
 }
 
+// TestResizeReflowNarrow checks that a soft-wrapped run becomes one logical
+// line, is rewrapped at the narrower width, and that overflow moves into the
+// scrollback while the cursor keeps its logical position.
+func TestResizeReflowNarrow(t *testing.T) {
+	tm := newTerm(10, 3)
+	tm.write("abcdefghijklmnopqrstuvwxyz")
+	if tm.s.ScrollbackLen() != 0 {
+		t.Fatalf("unexpected scrollback before resize: %d", tm.s.ScrollbackLen())
+	}
+	tm.s.Resize(5, 3)
+
+	want := []string{"abcde", "fghij", "klmno", "pqrst", "uvwxy", "z"}
+	if got := tm.s.ScrollbackLen(); got != len(want)-3 {
+		t.Fatalf("scrollback len = %d, want %d", got, len(want)-3)
+	}
+	for i := 0; i < tm.s.ScrollbackLen(); i++ {
+		if got := tm.scrollLine(i); got != want[i] {
+			t.Errorf("scrollback %d = %q, want %q", i, got, want[i])
+		}
+		if !tm.s.scrollback.at(i).Wrapped {
+			t.Errorf("scrollback %d should be wrapped", i)
+		}
+	}
+	for y := 0; y < 3; y++ {
+		if got := tm.line(y); got != want[y+3] {
+			t.Errorf("row %d = %q, want %q", y, got, want[y+3])
+		}
+	}
+	if !tm.s.RowWrapped(0) || !tm.s.RowWrapped(1) || tm.s.RowWrapped(2) {
+		t.Fatalf("wrapped flags = %t %t %t",
+			tm.s.RowWrapped(0), tm.s.RowWrapped(1), tm.s.RowWrapped(2))
+	}
+	if c := tm.s.Cursor(); c.X != 1 || c.Y != 2 {
+		t.Fatalf("cursor = %+v, want x=1 y=2", c)
+	}
+}
+
+// TestResizeReflowWiden joins wrapped rows back together when the width grows.
+func TestResizeReflowWiden(t *testing.T) {
+	tm := newTerm(5, 4)
+	tm.write("abcdefghijkl")
+	tm.s.Resize(10, 4)
+
+	if got := tm.line(0); got != "abcdefghij" {
+		t.Fatalf("row 0 = %q", got)
+	}
+	if !tm.s.RowWrapped(0) {
+		t.Fatal("row 0 should stay wrapped")
+	}
+	if got := tm.line(1); got != "kl" {
+		t.Fatalf("row 1 = %q", got)
+	}
+	if tm.s.RowWrapped(1) {
+		t.Fatal("last reflowed segment must not be wrapped")
+	}
+	if got := tm.line(2); got != "" {
+		t.Fatalf("row 2 = %q, want blank", got)
+	}
+	if c := tm.s.Cursor(); c.X != 2 || c.Y != 1 {
+		t.Fatalf("cursor = %+v, want x=2 y=1", c)
+	}
+}
+
+// TestResizeUnwrappedTruncates checks that a single line is not reflowed: it is
+// truncated or padded just like before.
+func TestResizeUnwrappedTruncates(t *testing.T) {
+	tm := newTerm(10, 2)
+	tm.write("abcdef")
+	tm.s.Resize(3, 2)
+
+	if got := tm.line(0); got != "abc" {
+		t.Fatalf("row 0 = %q, want truncation to %q", got, "abc")
+	}
+	if tm.s.RowWrapped(0) {
+		t.Fatal("truncated line must not be wrapped")
+	}
+	if got := tm.line(1); got != "" {
+		t.Fatalf("row 1 = %q, want blank", got)
+	}
+	if c := tm.s.Cursor(); c.X != 2 || c.Y != 0 {
+		t.Fatalf("cursor = %+v, want x=2 y=0", c)
+	}
+
+	// Widening pads without changing the cells.
+	tm.s.Resize(8, 2)
+	if got := tm.line(0); got != "abc" {
+		t.Fatalf("after widening row 0 = %q", got)
+	}
+	if got := len(tm.s.Row(0)); got != 8 {
+		t.Fatalf("row width = %d, want 8", got)
+	}
+}
+
+// TestResizeReflowWideAtBoundary checks that a wide cell never straddles the
+// new right edge: when it does not fit, the pair moves to the next row and the
+// short row is padded.
+func TestResizeReflowWideAtBoundary(t *testing.T) {
+	tm := newTerm(5, 2)
+	tm.write("abc界d") // wraps after the wide glyph
+	if !tm.s.RowWrapped(0) {
+		t.Fatal("setup: row 0 should be wrapped")
+	}
+	tm.s.Resize(4, 2)
+
+	if got := tm.line(0); got != "abc" {
+		t.Fatalf("row 0 = %q, want %q", got, "abc")
+	}
+	if c := tm.s.CellAt(3, 0); c.Width == 2 || c.Width == 0 {
+		t.Fatalf("row 0 col 3 should be padding: %+v", c)
+	}
+	if c := tm.s.CellAt(0, 1); c.Width != 2 || c.Rune != '界' {
+		t.Fatalf("row 1 col 0 = %+v, want wide 界", c)
+	}
+	if c := tm.s.CellAt(1, 1); c.Width != 0 {
+		t.Fatalf("row 1 col 1 = %+v, want continuation", c)
+	}
+	if c := tm.s.CellAt(2, 1); c.Rune != 'd' {
+		t.Fatalf("row 1 col 2 = %q, want d", c.Rune)
+	}
+	if !tm.s.RowWrapped(0) || tm.s.RowWrapped(1) {
+		t.Fatalf("wrapped flags = %t %t", tm.s.RowWrapped(0), tm.s.RowWrapped(1))
+	}
+}
+
+// TestResizeReflowPreservesCells checks attributes, colors, hyperlinks and
+// grapheme clusters survive a reflow.
+func TestResizeReflowPreservesCells(t *testing.T) {
+	tm := newTerm(6, 2)
+	tm.write("\x1b[1;38;2;10;20;30;48;5;42;4:3m")
+	tm.write("abcdef")
+	tm.write("\x1b]8;;https://example.com\x07gh\x1b]8;;\x07")
+	tm.write("ij")
+	tm.s.Resize(4, 2)
+
+	wantFG := RGBColor(10, 20, 30)
+	wantBG := IndexedColor(42)
+	for _, c := range []struct{ x, y int }{{0, 0}, {1, 0}, {2, 0}} {
+		cell := tm.s.CellAt(c.x, c.y)
+		if cell.Attr&(AttrBold|AttrUnderline) != AttrBold|AttrUnderline {
+			t.Fatalf("cell (%d,%d) attrs = %#x", c.x, c.y, cell.Attr)
+		}
+		if cell.Underline != UnderlineCurly {
+			t.Fatalf("cell (%d,%d) underline = %d", c.x, c.y, cell.Underline)
+		}
+		if cell.FG != wantFG || cell.BG != wantBG {
+			t.Fatalf("cell (%d,%d) colors = %+v/%+v", c.x, c.y, cell.FG, cell.BG)
+		}
+	}
+
+	// "gh" sat at source offsets 6 and 7; after the reflow they are the last
+	// two cells of visible row 0.
+	for x := 2; x <= 3; x++ {
+		cell := tm.s.CellAt(x, 0)
+		link, ok := tm.s.links.get(cell.Link)
+		if !ok || link.URI != "https://example.com" {
+			t.Fatalf("cell (%d,0) link = %+v, ok=%t", x, link, ok)
+		}
+	}
+	if got := tm.s.CellText(tm.s.CellAt(2, 0)); got != "g" {
+		t.Fatalf("linked cell text = %q", got)
+	}
+}
+
+// TestResizeReflowGraphemeCluster checks a multi-rune cluster remains one cell.
+func TestResizeReflowGraphemeCluster(t *testing.T) {
+	tm := newTerm(4, 2)
+	tm.write("abcdéfg") // "e" + combining acute is one cluster
+	cluster := "é"
+	tm.s.Resize(3, 2)
+
+	found := false
+	for y := 0; y < 2 && !found; y++ {
+		for x := 0; x < 3; x++ {
+			c := tm.s.CellAt(x, y)
+			if tm.s.CellText(c) == cluster {
+				found = true
+				if c.Cluster == 0 {
+					t.Fatalf("cluster reference lost at (%d,%d)", x, y)
+				}
+			}
+		}
+	}
+	if !found {
+		t.Fatal("grapheme cluster lost in reflow")
+	}
+}
+
+// TestResizeReflowScrollback checks that scrollback participates in the reflow
+// and that the scrollback limit still trims the oldest lines.
+func TestResizeReflowScrollback(t *testing.T) {
+	tm := newTerm(5, 2)
+	tm.s.SetScrollback(2)
+	tm.write("abcdefghijklmnopqrst")
+	if got := tm.s.ScrollbackLen(); got != 2 {
+		t.Fatalf("scrollback before resize = %d, want 2", got)
+	}
+	tm.s.Resize(4, 2)
+
+	// "abcdefghijklmnopqrst" reflows to five 4-column rows; with a two-line
+	// scrollback and two visible rows the oldest row is dropped.
+	if got := tm.s.ScrollbackLen(); got != 2 {
+		t.Fatalf("scrollback after resize = %d, want 2", got)
+	}
+	for i, want := range []string{"efgh", "ijkl"} {
+		if got := tm.scrollLine(i); got != want {
+			t.Errorf("scrollback %d = %q, want %q", i, got, want)
+		}
+		if !tm.s.scrollback.at(i).Wrapped {
+			t.Errorf("scrollback %d should be wrapped", i)
+		}
+	}
+	for i, want := range []string{"mnop", "qrst"} {
+		if got := tm.line(i); got != want {
+			t.Errorf("row %d = %q, want %q", i, got, want)
+		}
+	}
+	if c := tm.s.Cursor(); c.X != 3 || c.Y != 1 {
+		t.Fatalf("cursor = %+v, want x=3 y=1", c)
+	}
+}
+
+// TestResizeReflowRoundTrip narrows and widens back; the logical content is
+// restored and the cursor returns to the same column.
+func TestResizeReflowRoundTrip(t *testing.T) {
+	tm := newTerm(10, 4)
+	tm.write("abcdefghijklmnopqrstuvwxyz0123456789")
+	want := []string{"abcdefghij", "klmnopqrst", "uvwxyz0123", "456789"}
+
+	tm.s.Resize(5, 4)
+	tm.s.Resize(10, 4)
+
+	for y := 0; y < 4; y++ {
+		if got := tm.line(y); got != want[y] {
+			t.Errorf("row %d = %q, want %q", y, got, want[y])
+		}
+	}
+	if c := tm.s.Cursor(); c.X != 6 || c.Y != 3 {
+		t.Fatalf("cursor = %+v, want x=6 y=3", c)
+	}
+}
+
+// TestResizeDoesNotJoinHardLines proves only soft-wrapped runs are joined:
+// lines broken by CR/LF stay separate even when they would fit together.
+func TestResizeDoesNotJoinHardLines(t *testing.T) {
+	tm := newTerm(10, 3)
+	tm.write("abc\r\ndef")
+	tm.s.Resize(20, 3)
+	if got := tm.line(0); got != "abc" {
+		t.Fatalf("row 0 = %q, want %q", got, "abc")
+	}
+	if got := tm.line(1); got != "def" {
+		t.Fatalf("row 1 = %q, want %q", got, "def")
+	}
+	if tm.s.RowWrapped(0) || tm.s.RowWrapped(1) {
+		t.Fatalf("hard lines must not be wrapped: %t %t",
+			tm.s.RowWrapped(0), tm.s.RowWrapped(1))
+	}
+	if c := tm.s.Cursor(); c.X != 3 || c.Y != 1 {
+		t.Fatalf("cursor = %+v, want x=3 y=1", c)
+	}
+}
+
+// TestResizeReflowPromptMetadata checks Prompt and ExitCode stay on the first
+// segment of a rewrapped logical line.
+func TestResizeReflowPromptMetadata(t *testing.T) {
+	tm := newTerm(5, 3)
+	tm.write("\x1b]133;A\x07\x1b]133;D;7\x07")
+	tm.write("abcdefg")
+	if !tm.s.RowWrapped(0) {
+		t.Fatal("setup: row 0 should be wrapped")
+	}
+	tm.s.Resize(4, 3)
+
+	if got := tm.s.RowPrompt(0); got&PromptStart == 0 {
+		t.Fatalf("prompt mark = %d, want PromptStart", got)
+	}
+	if got := tm.s.grid().lines[0].ExitCode; got != 7 {
+		t.Fatalf("exit code = %d, want 7", got)
+	}
+	if got := tm.s.RowPrompt(1); got != 0 {
+		t.Fatalf("second segment prompt = %d, want 0", got)
+	}
+	if got := tm.line(0); got != "abcd" || tm.line(1) != "efg" {
+		t.Fatalf("rows = %q / %q", tm.line(0), tm.line(1))
+	}
+}
+
+// TestResizeAltScreenNoReflow documents that the alternate screen keeps the
+// truncate/pad behavior and never touches scrollback.
+func TestResizeAltScreenNoReflow(t *testing.T) {
+	tm := newTerm(5, 2)
+	tm.write("\x1b[?1049h")
+	tm.write("1234567")
+	if !tm.s.usingAlt {
+		t.Fatal("setup: expected alt screen")
+	}
+	before := tm.s.ScrollbackLen()
+
+	tm.s.Resize(3, 2)
+	if !tm.s.usingAlt {
+		t.Fatal("resize must not leave the alt screen")
+	}
+	if got := tm.s.ScrollbackLen(); got != before {
+		t.Fatalf("alt resize changed scrollback: %d -> %d", before, got)
+	}
+	if got := tm.line(0); got != "123" {
+		t.Fatalf("alt row 0 = %q, want truncation to %q", got, "123")
+	}
+	if got := tm.line(1); got != "67" {
+		t.Fatalf("alt row 1 = %q", got)
+	}
+}
+
 func TestCharsetDECGraphics(t *testing.T) {
 	tm := newTerm(10, 1)
 	tm.write("\x1b(0q\x1b(Bq")

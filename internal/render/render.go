@@ -16,10 +16,17 @@ import (
 	"golang.org/x/image/font/opentype"
 	"golang.org/x/image/math/fixed"
 
+	"github.com/kiltum/term/internal/selection"
 	"github.com/kiltum/term/vt"
 )
 
 const maxGlyphs = 4096
+
+// selectionAccent is blended over a selected cell's background. A single fixed
+// translucent blue stays readable with both light and dark themes.
+var selectionAccent = color.NRGBA{R: 0x3b, G: 0x82, B: 0xf6, A: 255}
+
+const selectionAlpha = 96
 
 var (
 	fontOnce sync.Once
@@ -46,6 +53,11 @@ type View struct {
 	ScrollOffset int
 	// CursorOn controls cursor blinking. It only applies at offset zero.
 	CursorOn bool
+	// Selection is an optional highlight in absolute document coordinates:
+	// row 0 is the oldest scrollback line, so it is independent of
+	// ScrollOffset. Pass nil for no selection. The range is expected to be
+	// mode-expanded by internal/selection.
+	Selection *selection.Range
 }
 
 // Renderer owns a software frame buffer and a glyph cache.
@@ -60,6 +72,11 @@ type Renderer struct {
 	needFull    bool
 	fullRows    []int
 	lastCursorY int
+
+	// lastSelection tracks the previously drawn highlight so a selection
+	// change can repaint the affected rows without a full frame.
+	lastSelection selection.Range
+	hasSelection  bool
 
 	glyphs   map[glyphKey]*image.Alpha
 	uniforms map[color.NRGBA]*image.Uniform
@@ -198,6 +215,23 @@ func (r *Renderer) Draw(s *vt.Screen, d vt.Damage, view View) {
 		}
 	}
 
+	// A selection change repaints the rows it left and entered. Scrolling and
+	// output still arrive as normal screen damage; the scroll offset mapping is
+	// only used to find the visible rows for the current frame.
+	sel := selection.Range{}
+	hasSel := view.Selection != nil
+	if hasSel {
+		sel = *view.Selection
+	}
+	if hasSel != r.hasSelection || (hasSel && sel != r.lastSelection) {
+		if !d.Full {
+			rows = addSelectionRows(rows, r.lastSelection, r.hasSelection, scrollback, offset, imgRows)
+			rows = addSelectionRows(rows, sel, hasSel, scrollback, offset, imgRows)
+		}
+		r.lastSelection = sel
+		r.hasSelection = hasSel
+	}
+
 	for _, y := range rows {
 		if y < 0 || y >= imgRows {
 			continue
@@ -244,6 +278,9 @@ func (r *Renderer) Draw(s *vt.Screen, d vt.Damage, view View) {
 			}
 			if (c.Attr&vt.AttrReverse != 0) != reverse {
 				fg, cellBG = cellBG, fg
+			}
+			if hasSel && (sel.Contains(index, x) || (w > 1 && sel.Contains(index, x+1))) {
+				cellBG = blendColor(cellBG, selectionAccent)
 			}
 
 			rect := image.Rect(x*r.cellW, y0, (x+w)*r.cellW, y0+r.cellH)
@@ -303,6 +340,44 @@ func appendRow(rows []int, y int) []int {
 		}
 	}
 	return append(rows, y)
+}
+
+// addSelectionRows appends the visible image rows covered by a document range.
+// scrollback is the current document offset of the live screen's first row and
+// offset is the viewport's scroll offset, so visible row y shows document row
+// scrollback-offset+y.
+func addSelectionRows(rows []int, sel selection.Range, set bool, scrollback, offset, imgRows int) []int {
+	if !set {
+		return rows
+	}
+	start, end := sel.Normalize()
+	first := scrollback - offset
+	last := first + imgRows - 1
+	if start.Row > last || end.Row < first {
+		return rows
+	}
+	if start.Row < first {
+		start.Row = first
+	}
+	if end.Row > last {
+		end.Row = last
+	}
+	for row := start.Row; row <= end.Row; row++ {
+		rows = appendRow(rows, row-first)
+	}
+	return rows
+}
+
+// blendColor blends src over dst with the fixed selection alpha.
+func blendColor(dst, src color.NRGBA) color.NRGBA {
+	a := uint32(selectionAlpha)
+	inv := 255 - a
+	return color.NRGBA{
+		R: uint8((uint32(src.R)*a + uint32(dst.R)*inv) / 255),
+		G: uint8((uint32(src.G)*a + uint32(dst.G)*inv) / 255),
+		B: uint8((uint32(src.B)*a + uint32(dst.B)*inv) / 255),
+		A: 255,
+	}
 }
 
 func (r *Renderer) drawGlyph(ch rune, text string, cells int, dst image.Rectangle, fg color.NRGBA, alpha uint8, bold bool) {
@@ -440,6 +515,9 @@ func blendRect(dst *image.RGBA, rect image.Rectangle, c color.NRGBA, alpha uint8
 }
 
 func drawUnderline(dst *image.RGBA, rect image.Rectangle, c color.NRGBA, style vt.UnderlineStyle) {
+	if rect.Empty() {
+		return
+	}
 	h := rect.Dy() / 12
 	if h < 1 {
 		h = 1
@@ -451,11 +529,74 @@ func drawUnderline(dst *image.RGBA, rect image.Rectangle, c color.NRGBA, style v
 	if y < rect.Min.Y {
 		y = rect.Min.Y
 	}
-	if style == vt.UnderlineDouble {
-		top := y - h - 1
-		if top >= rect.Min.Y {
+	switch style {
+	case vt.UnderlineNone:
+		// AttrUnderline is cleared for this style; nothing to draw.
+	case vt.UnderlineSingle:
+		fillRect(dst, image.Rect(rect.Min.X, y, rect.Max.X, y+h), c)
+	case vt.UnderlineDouble:
+		// Two solid rows with a one-row gap between them.
+		if top := y - h - 1; top >= rect.Min.Y {
 			fillRect(dst, image.Rect(rect.Min.X, top, rect.Max.X, top+h), c)
 		}
+		fillRect(dst, image.Rect(rect.Min.X, y, rect.Max.X, y+h), c)
+	case vt.UnderlineCurly:
+		drawCurlyUnderline(dst, rect, c, h, y)
+	case vt.UnderlineDotted:
+		drawDashedUnderline(dst, rect, c, h, y, max(1, h), max(3, h*4))
+	case vt.UnderlineDashed:
+		dash := max(2, h*3)
+		drawDashedUnderline(dst, rect, c, h, y, dash, dash+max(1, h))
 	}
-	fillRect(dst, image.Rect(rect.Min.X, y, rect.Max.X, y+h), c)
+}
+
+// drawCurlyUnderline draws a triangle-wave zigzag scaled to the cell height.
+// Each column gets a vertical segment so the wave stays visible at small font
+// sizes.
+func drawCurlyUnderline(dst *image.RGBA, rect image.Rectangle, c color.NRGBA, h, y int) {
+	amp := min(h+1, max(1, rect.Dy()/8))
+	if amp < 1 {
+		amp = 1
+	}
+	period := 4 * amp
+	if period < 4 {
+		period = 4
+	}
+	mid := period / 2
+	for x := rect.Min.X; x < rect.Max.X; x++ {
+		phase := (x - rect.Min.X) % period
+		var dy int
+		if phase < mid {
+			dy = -(phase * amp) / mid
+		} else {
+			dy = -((period - phase) * amp) / mid
+		}
+		top := y + dy
+		if top < rect.Min.Y {
+			top = rect.Min.Y
+		}
+		if top+h > rect.Max.Y {
+			top = rect.Max.Y - h
+		}
+		fillRect(dst, image.Rect(x, top, x+1, top+h), c)
+	}
+}
+
+// drawDashedUnderline draws dashes of dashWidth pixels separated so that the
+// cycle is stride pixels. Dotted underlines use the same primitive with a
+// shorter dash, which keeps both patterns distinguishable at every size.
+func drawDashedUnderline(dst *image.RGBA, rect image.Rectangle, c color.NRGBA, h, y, dashWidth, stride int) {
+	if dashWidth < 1 {
+		dashWidth = 1
+	}
+	if stride <= dashWidth {
+		stride = dashWidth + 1
+	}
+	for x := rect.Min.X; x < rect.Max.X; x += stride {
+		end := x + dashWidth
+		if end > rect.Max.X {
+			end = rect.Max.X
+		}
+		fillRect(dst, image.Rect(x, y, end, y+h), c)
+	}
 }

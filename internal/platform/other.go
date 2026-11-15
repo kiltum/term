@@ -1,0 +1,27 @@
+//go:build !darwin
+
+package platform
+
+// unsupportedSystem is the fallback for platforms without an effect backend
+// yet. Every call reports ErrUnsupported so the UI can log it and continue.
+type unsupportedSystem struct{}
+
+// Default returns the fallback implementation.
+func Default() System {
+	return unsupportedSystem{}
+}
+
+// Confirm always reports ErrUnsupported.
+func (unsupportedSystem) Confirm(string, string) (bool, error) {
+	return false, ErrUnsupported
+}
+
+// Notify always reports ErrUnsupported.
+func (unsupportedSystem) Notify(string, string) error {
+	return ErrUnsupported
+}
+
+// Beep always reports ErrUnsupported.
+func (unsupportedSystem) Beep() error {
+	return ErrUnsupported
+}
