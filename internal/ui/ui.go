@@ -41,6 +41,10 @@ const (
 	blinkHalf    = 500 * time.Millisecond
 	syncTimeout  = time.Second
 	maxPasteSize = 1 << 20
+	// maxSearchSnapshotRows bounds the document a search copies. Searching a
+	// million-line scrollback would allocate gigabytes in one user action; the
+	// newest rows are the ones a user is looking for.
+	maxSearchSnapshotRows = 20_000
 )
 
 // Options configures the main window.
@@ -64,6 +68,9 @@ type Options struct {
 	BellSound bool
 	// PasteWarn asks before sending multiline or control-character paste.
 	PasteWarn bool
+	// PasteMaxBytes bounds one clipboard paste; zero uses 1 MiB. A larger
+	// clipboard is truncated only after confirmation.
+	PasteMaxBytes int
 	// SelectionColor overrides the selection highlight color. The zero value
 	// uses the renderer's default accent.
 	SelectionColor vt.Color
@@ -88,6 +95,12 @@ type Options struct {
 	// NewWindow opens another terminal window with the same settings. Nil
 	// makes the action a no-op.
 	NewWindow func()
+	// Quit exits the application. Nil makes the quit action close every
+	// window instead.
+	Quit func()
+	// AppIcon is PNG data for the application (Dock) icon. Nil leaves the
+	// platform default.
+	AppIcon []byte
 }
 
 // imagePlacement is one decoded inline image. row is monotonic (scrollback
@@ -144,10 +157,15 @@ type appState struct {
 	hasPendingClipboard bool
 	clipboardWrite      string
 	hasClipboardWrite   bool
-	pendingPaste        string
+	pendingPaste        []byte
 	hasPendingPaste     bool
 	pendingOpenURL      string
 	hasPendingOpenURL   bool
+	// maxPaste bounds one clipboard read; set from Options.PasteMaxBytes.
+	maxPaste int
+	// pasteMu serializes large streamed pastes so two payloads cannot
+	// interleave their bytes in the PTY.
+	pasteMu sync.Mutex
 
 	// Selection in absolute document coordinates.
 	sel          selection.Selection
@@ -168,6 +186,10 @@ type appState struct {
 	imagePixels int
 	nextImageID uint32
 
+	// snap is the frame's immutable screen copy. It is filled under the
+	// session lock and drawn after the lock is released.
+	snap vt.RenderSnapshot
+
 	clickValid bool
 	clickTime  time.Duration
 	clickPoint selection.Point
@@ -183,16 +205,30 @@ type appState struct {
 	// configurable; matches are absolute document coordinates.
 	promptText     func(string, string) (string, bool, error)
 	searchPromptCh chan searchPrompt
+	searchResultCh chan searchResult
 	promptBusy     bool
 	searchQuery    string
 	searchMatches  []selection.Range
 	searchIndex    int
 	searchTotal    int
+	// searchSB is the retained-scrollback length when the matches were found,
+	// so ED 3 (which clears retained lines without changing the push total)
+	// invalidates stale ranges too.
+	searchSB int
 }
 
 type searchPrompt struct {
 	text string
 	ok   bool
+}
+
+// searchResult carries an off-frame scan back to the event loop. query
+// identifies the request so a slow scan for an older query is discarded.
+type searchResult struct {
+	query   string
+	matches []selection.Range
+	total   int
+	sb      int
 }
 
 type confirmKind uint8
@@ -259,6 +295,9 @@ func Run(sess *session.Session, opts Options) error {
 	if opts.Height <= 0 {
 		opts.Height = 600
 	}
+	if opts.PasteMaxBytes <= 0 {
+		opts.PasteMaxBytes = maxPasteSize
+	}
 
 	w := new(app.Window)
 	registerWindow(w)
@@ -287,6 +326,7 @@ func Run(sess *session.Session, opts Options) error {
 		rows:           24,
 		focused:        true,
 		opts:           opts,
+		maxPaste:       opts.PasteMaxBytes,
 		bindings:       bindings,
 		sys:            platform.Default(),
 		bellLimiter:    policy.NewBellLimiter(nil),
@@ -294,6 +334,7 @@ func Run(sess *session.Session, opts Options) error {
 		confirmCh:      make(chan confirmResult, 1),
 		promptText:     platform.PromptText,
 		searchPromptCh: make(chan searchPrompt, 1),
+		searchResultCh: make(chan searchResult, 1),
 		closed:         make(chan struct{}),
 	}
 	defer close(a.closed)
@@ -315,6 +356,18 @@ func Run(sess *session.Session, opts Options) error {
 		pixelH    int
 		lastTitle = opts.Title
 		closing   bool
+		// iconPending applies the embedded app icon on the first frame, when
+		// Gio's driver is running and Window.Run can marshal to the AppKit
+		// main thread.
+		iconPending = len(opts.AppIcon) > 0
+		// pendingCore is set after the core resized itself (CSI 8 t,
+		// DECCOLM, maximize). Until the window manager reports the requested
+		// size, frame-derived dimensions describe the old window and must not
+		// fight the core's grid; a real size change cancels the wait.
+		pendingCore bool
+		pendingCols int
+		pendingRows int
+		lastWinSize image.Point
 		// sessionErr is the child's exit status captured before Close, so a
 		// user-initiated close is not reported as a kill failure.
 		sessionErr    error
@@ -339,6 +392,17 @@ func Run(sess *session.Session, opts Options) error {
 
 		case app.FrameEvent:
 			slog.Debug("frame", "size", e.Size)
+			if iconPending {
+				iconPending = false
+				png := opts.AppIcon
+				// Window.Run marshals to the app's main thread; the Dock icon
+				// is an NSApplication property and AppKit must set it there.
+				go w.Run(func() {
+					if err := platform.SetAppIcon(png); err != nil {
+						slog.Debug("app icon", "err", err)
+					}
+				})
+			}
 			gtx := app.NewContext(&ops, e)
 
 			// A focused tag is required for key.EditEvent and for the platform
@@ -377,6 +441,12 @@ func Run(sess *session.Session, opts Options) error {
 			a.cellW, a.cellH = rnd.CellSize()
 
 			size := gtx.Constraints.Max
+			// A genuine window-manager size event ends a pending core resize;
+			// the user (or the platform) has taken over again.
+			if size != lastWinSize {
+				lastWinSize = size
+				pendingCore = false
+			}
 			cols := size.X / a.cellW
 			rows := size.Y / a.cellH
 			if cols < 1 {
@@ -394,7 +464,9 @@ func Run(sess *session.Session, opts Options) error {
 			//      winCols/winRows track the last window-derived size, so the
 			//      two directions cannot fight each other.
 			switch {
-			case cols != winCols || rows != winRows:
+			case (!pendingCore || (cols == pendingCols && rows == pendingRows)) &&
+				(cols != winCols || rows != winRows):
+				pendingCore = false
 				winCols, winRows = cols, rows
 				if err := sess.Resize(cols, rows); err != nil {
 					slog.Debug("resize", "err", err)
@@ -406,6 +478,8 @@ func Run(sess *session.Session, opts Options) error {
 			default:
 				if coreCols, coreRows := sess.Size(); coreCols != lastCols || coreRows != lastRows {
 					lastCols, lastRows = coreCols, coreRows
+					pendingCore = true
+					pendingCols, pendingRows = coreCols, coreRows
 					if err := sess.Resize(coreCols, coreRows); err != nil {
 						slog.Debug("resize pty", "err", err)
 					}
@@ -440,6 +514,7 @@ func Run(sess *session.Session, opts Options) error {
 			a.processEvents(gtx, filters)
 			a.pollConfirmations()
 			a.pollSearchPrompt()
+			a.pollSearchResults()
 			a.autoScrollSelection(gtx)
 			if a.hasClipboardWrite {
 				gtx.Execute(clipboard.WriteCmd{
@@ -452,7 +527,13 @@ func Run(sess *session.Session, opts Options) error {
 
 			title := opts.Title
 			blinkOn := true
-			var events []vt.Event
+			var (
+				events   []vt.Event
+				damage   vt.Damage
+				snap     *vt.RenderSnapshot
+				drawView render.View
+			)
+			viewRows := rnd.ViewportRows()
 			sess.WithScreen(func(sc *vt.Screen) {
 				// Image sizing and XTWINOPS pixel reports need the renderer's
 				// device-pixel cell metrics.
@@ -485,6 +566,7 @@ func Run(sess *session.Session, opts Options) error {
 					// viewport rows they occupy while scrolled back.
 					d.Rows = viewportDamageRows(d.Rows, a.scrollOffset)
 				}
+				damage = d
 				if t := sc.Title(); t != "" {
 					title = t
 				}
@@ -502,9 +584,10 @@ func Run(sess *session.Session, opts Options) error {
 					r := a.sel.Range
 					selPtr = &r
 				}
-				// Search ranges are absolute; new scrollback or eviction can
-				// shift them, so drop the highlight when the document moved.
-				if len(a.searchMatches) > 0 && sc.ScrollbackTotal() != a.searchTotal {
+				// Search ranges are absolute; new scrollback, eviction or an ED 3
+				// scrollback clear can shift or invalidate them, so drop the
+				// highlight when the document moved.
+				if len(a.searchMatches) > 0 && (sc.ScrollbackTotal() != a.searchTotal || sb != a.searchSB) {
 					a.searchMatches = nil
 					a.searchIndex = 0
 				}
@@ -519,16 +602,25 @@ func Run(sess *session.Session, opts Options) error {
 					blinkOn = blinkPhase(gtx.Now)
 					gtx.Execute(op.InvalidateCmd{At: nextBlink(gtx.Now)})
 				}
-				rnd.Draw(sc, d, render.View{
+				images := a.renderImages(sc, sb)
+				// Copy the visible window under the lock, then draw outside it.
+				// Image scaling, glyph rasterisation and search bucket rebuilds
+				// can then take as long as they need without stalling the parser
+				// or the child process.
+				snap = sc.FillRenderSnapshot(&a.snap, a.scrollOffset, viewRows)
+				drawView = render.View{
 					ScrollOffset:   a.scrollOffset,
 					CursorOn:       blinkOn,
 					Selection:      selPtr,
 					SelectionColor: selectionNRGBA(a.opts.SelectionColor),
 					Search:         a.searchMatches,
 					SearchCurrent:  searchCurrent,
-					Images:         a.renderImages(sc, sb),
-				})
+					Images:         images,
+				}
 			})
+			if snap != nil {
+				rnd.Draw(snap, damage, drawView)
+			}
 			a.handleEvents(events)
 
 			if title != lastTitle {
@@ -933,7 +1025,11 @@ func (a *appState) runAction(gtx layout.Context, action keybind.Action) {
 	case keybind.ActionCloseWindow:
 		go a.win.Perform(system.ActionClose)
 	case keybind.ActionQuit:
-		closeAllWindows()
+		if a.opts.Quit != nil {
+			a.opts.Quit()
+		} else {
+			closeAllWindows()
+		}
 	case keybind.ActionScrollUp:
 		a.scrollUp(1)
 	case keybind.ActionScrollDown:
@@ -964,6 +1060,7 @@ func (a *appState) clearSearch() {
 	a.searchMatches = nil
 	a.searchIndex = 0
 	a.searchTotal = 0
+	a.searchSB = 0
 }
 
 func (a *appState) openSearchPrompt() {
@@ -996,34 +1093,77 @@ func (a *appState) pollSearchPrompt() {
 			if !res.ok {
 				continue
 			}
-			a.runSearch(res.text)
+			a.startSearch(res.text)
 		default:
 			return
 		}
 	}
 }
 
-func (a *appState) runSearch(query string) {
+// startSearch scans a snapshot of the document on a background goroutine so a
+// large scrollback cannot stall a frame or hold the session lock for the whole
+// scan. The result is applied by pollSearchResults.
+func (a *appState) startSearch(query string) {
 	if strings.TrimSpace(query) == "" {
 		a.clearSearch()
 		return
 	}
-	var (
-		matches []selection.Range
-		total   int
-	)
-	a.sess.WithScreen(func(sc *vt.Screen) {
-		matches = a.findMatches(sc, query)
-		total = sc.ScrollbackTotal()
-	})
 	a.searchQuery = query
-	a.searchMatches = matches
+	a.searchMatches = nil
 	a.searchIndex = 0
-	a.searchTotal = total
-	if len(matches) == 0 {
-		return
+	a.viewportDirty = true
+	go func() {
+		var (
+			snap     vt.RenderSnapshot
+			total    int
+			sb       int
+			startDoc int
+		)
+		a.sess.WithScreen(func(sc *vt.Screen) {
+			sb = sc.ScrollbackLen()
+			total = sc.ScrollbackTotal()
+			_, screenRows := sc.Size()
+			docRows := sb + screenRows
+			if docRows > maxSearchSnapshotRows {
+				startDoc = docRows - maxSearchSnapshotRows
+			}
+			// Copy the newest window of the retained document plus the visible
+			// grid; the search model scans absolute document coordinates.
+			sc.FillRenderSnapshot(&snap, sb-startDoc, docRows-startDoc)
+		})
+		matches := findMatchesSnapshot(&snap, query, searchCase(a.opts.SearchCase), startDoc)
+		select {
+		case a.searchResultCh <- searchResult{query: query, matches: matches, total: total, sb: sb}:
+			a.frameInvalidate()
+		case <-a.closed:
+		}
+	}()
+}
+
+// pollSearchResults applies scans that finished since the last frame. A result
+// for an older query (the user searched again) is discarded.
+func (a *appState) pollSearchResults() {
+	for {
+		select {
+		case res := <-a.searchResultCh:
+			if res.query != a.searchQuery {
+				continue
+			}
+			a.searchMatches = res.matches
+			a.searchIndex = 0
+			a.searchTotal = res.total
+			a.searchSB = res.sb
+			if len(res.matches) > 0 {
+				a.sess.WithScreen(func(sc *vt.Screen) { a.scrollToMatch(sc, 0) })
+			}
+			a.viewportDirty = true
+			if a.win != nil {
+				a.win.Invalidate()
+			}
+		default:
+			return
+		}
 	}
-	a.sess.WithScreen(func(sc *vt.Screen) { a.scrollToMatch(sc, 0) })
 }
 
 // findMatches must be called under the session lock.
@@ -1035,6 +1175,25 @@ func (a *appState) findMatches(sc *vt.Screen, query string) []selection.Range {
 		Wrapped:  func(row int) bool { return a.selectionWrapped(sc, row) },
 	}
 	return search.Find(src, query, search.Options{Case: searchCase(a.opts.SearchCase)})
+}
+
+// findMatchesSnapshot is findMatches over an immutable document copy. The copy
+// may start at absolute row startDoc; returned ranges are shifted back to
+// absolute document coordinates. It is safe to call without the session lock.
+func findMatchesSnapshot(snap *vt.RenderSnapshot, query string, caseMode search.CaseMode, startDoc int) []selection.Range {
+	src := search.Source{
+		Line:     func(row int) []vt.Cell { return snap.DocumentRow(row + startDoc) },
+		CellText: snap.CellText,
+		Wrapped:  func(row int) bool { return snap.Wrapped(row + startDoc) },
+	}
+	matches := search.Find(src, query, search.Options{Case: caseMode})
+	if startDoc != 0 {
+		for i := range matches {
+			matches[i].Anchor.Row += startDoc
+			matches[i].Focus.Row += startDoc
+		}
+	}
+	return matches
 }
 
 // searchCase maps the configured name to the search model's mode.
@@ -1262,6 +1421,23 @@ func (a *appState) copySelection(gtx layout.Context) {
 	}
 }
 
+// linkClick reports a platform link-activation click. Command-click on macOS
+// is never delivered to the application, so it always activates a link. Where
+// the shortcut is Ctrl, a mouse-aware application keeps Ctrl-click for itself
+// (nvim, tmux); only a terminal that is not receiving mouse reports claims it.
+func linkClick(mods key.Modifiers, mouseOff bool) bool {
+	if mods.Contain(key.ModCommand) {
+		return true
+	}
+	if !mods.Contain(key.ModShortcut) {
+		return false
+	}
+	if key.ModShortcut == key.ModCtrl {
+		return mouseOff
+	}
+	return true
+}
+
 func (a *appState) handlePointer(gtx layout.Context, ev pointer.Event) {
 	cols, rows := a.sess.Size()
 	rawX := int(ev.Position.X) / max(a.cellW, 1)
@@ -1288,7 +1464,7 @@ func (a *appState) handlePointer(gtx layout.Context, ev pointer.Event) {
 	// selection gets a chance to start. Links are only stored for http,
 	// https and mailto after the core's scheme policy.
 	if ev.Kind == pointer.Press && ev.Buttons.Contain(pointer.ButtonPrimary) &&
-		ev.Modifiers.Contain(key.ModShortcut) {
+		linkClick(ev.Modifiers, modes.MouseMode == vt.MouseOff) {
 		if url, ok := a.linkAt(x, y); ok {
 			gtx.Execute(key.FocusCmd{Tag: a.tag})
 			a.requestOpenURL(url)
@@ -1410,32 +1586,113 @@ func (a *appState) handleTransfer(ev transfer.DataEvent) {
 	defer func() {
 		_ = rc.Close()
 	}()
-	data, err := io.ReadAll(io.LimitReader(rc, maxPasteSize+1))
+	limit := a.maxPaste
+	if limit <= 0 {
+		limit = maxPasteSize
+	}
+	data, err := io.ReadAll(io.LimitReader(rc, int64(limit)+1))
 	if err != nil {
 		slog.Debug("clipboard read", "err", err)
 		return
 	}
-	if len(data) > maxPasteSize {
-		data = data[:maxPasteSize]
+	oversized := len(data) > limit
+	if oversized {
+		data = data[:limit]
 	}
-	text := string(data)
 	bracketed := a.sess.Modes().BracketedPaste
-	if a.opts.PasteWarn && policy.PasteNeedsWarning(text, bracketed) {
+	needsWarn := a.opts.PasteWarn && policy.PasteNeedsWarningBytes(data, bracketed)
+	// A silently trimmed paste would deliver a well-formed but corrupted
+	// payload (and still close the bracketed-paste bracket), so an oversized
+	// clipboard always asks before sending the truncated prefix.
+	if oversized || needsWarn {
 		if a.hasPendingPaste {
 			slog.Debug("paste dropped: another paste confirmation is open")
 			return
 		}
-		a.pendingPaste = text
+		a.pendingPaste = data
 		a.hasPendingPaste = true
-		excerpt := policy.SanitizeText(text, 200)
-		message := "The pasted text contains multiple lines or control characters.\n\nSend it to the terminal?\n\n" + excerpt
-		if !a.askConfirm(confirmPaste, a.opts.SessionLabel+" — paste", message) {
-			a.pendingPaste = ""
+		if !a.askConfirm(confirmPaste, a.opts.SessionLabel+" — paste", pasteConfirmMessage(oversized, needsWarn, limit, data)) {
+			a.pendingPaste = nil
 			a.hasPendingPaste = false
 		}
 		return
 	}
-	a.write(input.EncodePaste(text, bracketed))
+	a.writePaste(data, bracketed)
+}
+
+// pasteChunk is the largest slice handed to the session's bounded PTY writer.
+// A larger paste streams in chunks with backpressure instead of being dropped
+// by the queue's size cap.
+const pasteChunk = 256 << 10
+
+// writePaste sends clipboard text to the child. Small pastes use the normal
+// non-blocking path; a large paste is streamed from a goroutine so a slow child
+// cannot stall the event loop or lose the payload to ErrWriteQueueFull.
+func (a *appState) writePaste(data []byte, bracketed bool) {
+	payload := input.EncodePasteBytes(data, bracketed)
+	a.sel.Clear()
+	if a.scrollOffset != 0 {
+		a.scrollOffset = 0
+		a.viewportDirty = true
+	}
+	if len(payload) <= pasteChunk {
+		// Fast path when no large paste is streaming. If one is, queue behind
+		// it so the two payloads cannot interleave.
+		if a.pasteMu.TryLock() {
+			a.writeRaw(payload)
+			a.pasteMu.Unlock()
+			return
+		}
+	}
+	go a.streamWrite(payload)
+}
+
+func (a *appState) streamWrite(data []byte) {
+	a.pasteMu.Lock()
+	defer a.pasteMu.Unlock()
+	for len(data) > 0 {
+		n := min(len(data), pasteChunk)
+		err := a.sess.Write(data[:n])
+		switch {
+		case err == nil:
+			data = data[n:]
+		case errors.Is(err, session.ErrWriteQueueFull):
+			select {
+			case <-a.closed:
+				return
+			case <-time.After(2 * time.Millisecond):
+			}
+		default:
+			slog.Debug("paste write", "err", err)
+			return
+		}
+	}
+}
+
+// pasteConfirmMessage explains why a paste needs confirmation. An oversized
+// paste is always announced, because the sent payload is truncated; unsafe
+// content additionally shows a sanitized excerpt.
+func pasteConfirmMessage(oversized, unsafe bool, limit int, text []byte) string {
+	var message strings.Builder
+	if oversized {
+		fmt.Fprintf(&message, "The pasted text is larger than %d KiB and will be truncated to that limit.\n\n",
+			limit>>10)
+	}
+	if unsafe {
+		message.WriteString("The pasted text contains multiple lines or control characters.\n\n")
+	}
+	message.WriteString("Send it to the terminal?")
+	if unsafe {
+		message.WriteString("\n\n")
+		// SanitizeText only reads enough for its rune cap; bound the string
+		// conversion so a huge paste does not copy just to show an excerpt.
+		excerpt := text
+		if len(excerpt) > 800 {
+			excerpt = excerpt[:800]
+		}
+		message.WriteString(policy.SanitizeText(string(excerpt), 200))
+	}
+	return message.String()
 }
 
 func (a *appState) handleEvents(events []vt.Event) {
@@ -1563,9 +1820,9 @@ func (a *appState) pollConfirmations() {
 				a.hasPendingClipboard = false
 			case confirmPaste:
 				if res.ok && a.hasPendingPaste {
-					a.write(input.EncodePaste(a.pendingPaste, a.sess.Modes().BracketedPaste))
+					a.writePaste(a.pendingPaste, a.sess.Modes().BracketedPaste)
 				}
-				a.pendingPaste = ""
+				a.pendingPaste = nil
 				a.hasPendingPaste = false
 			case confirmOpenURL:
 				if res.ok && a.hasPendingOpenURL {

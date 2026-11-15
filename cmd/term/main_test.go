@@ -5,6 +5,7 @@ import (
 	"os/exec"
 	"reflect"
 	"testing"
+	"time"
 
 	"github.com/kiltum/term/internal/config"
 	"github.com/kiltum/term/vt"
@@ -48,6 +49,77 @@ func TestShellCommandArgsDoNotAlias(t *testing.T) {
 	args[0] = "mutated"
 	if rest[0] != "file.txt" {
 		t.Fatalf("returned argv aliases the caller's slice: %v", rest)
+	}
+}
+
+func TestWindowGroupLifecycle(t *testing.T) {
+	g := newWindowGroup()
+	g.add()
+	zero := make(chan struct{})
+	go func() {
+		g.waitZero()
+		close(zero)
+	}()
+	g.done()
+	select {
+	case <-zero:
+	case <-time.After(time.Second):
+		t.Fatal("waitZero did not observe an empty group")
+	}
+	if !g.addIfIdle() {
+		t.Fatal("addIfIdle refused an idle group")
+	}
+	if g.addIfIdle() {
+		t.Fatal("addIfIdle added a second window")
+	}
+	g.quit()
+	if !g.isQuitting() {
+		t.Fatal("quit was not recorded")
+	}
+	if g.addIfIdle() {
+		t.Fatal("addIfIdle added a window after quit")
+	}
+	if g.add() {
+		t.Fatal("add started a window after quit")
+	}
+}
+
+func TestWindowGroupWaitWorkWakesOnReopen(t *testing.T) {
+	g := newWindowGroup()
+	woke := make(chan struct{})
+	go func() {
+		g.waitWork()
+		close(woke)
+	}()
+	select {
+	case <-woke:
+		t.Fatal("waitWork returned while idle")
+	case <-time.After(10 * time.Millisecond):
+	}
+	if !g.addIfIdle() {
+		t.Fatal("addIfIdle failed")
+	}
+	select {
+	case <-woke:
+	case <-time.After(time.Second):
+		t.Fatal("waitWork did not wake on a reopened window")
+	}
+}
+
+func TestApplyCLIFontSizeValidates(t *testing.T) {
+	cfg := config.Default()
+	if err := applyCLIFontSize(&cfg, 100000); err == nil {
+		t.Fatal("an out-of-range -font-size was accepted")
+	}
+	cfg = config.Default()
+	if err := applyCLIFontSize(&cfg, 0); err != nil {
+		t.Fatalf("no override failed validation: %v", err)
+	}
+	if cfg.FontSize != config.DefaultFontSize {
+		t.Fatalf("font size = %d after a zero override", cfg.FontSize)
+	}
+	if err := applyCLIFontSize(&cfg, 18); err != nil || cfg.FontSize != 18 {
+		t.Fatalf("override = %d, err = %v", cfg.FontSize, err)
 	}
 }
 

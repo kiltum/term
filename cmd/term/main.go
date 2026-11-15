@@ -18,9 +18,11 @@ import (
 	"gioui.org/app"
 	"gioui.org/unit"
 
+	"github.com/kiltum/term/icon"
 	"github.com/kiltum/term/internal/config"
 	"github.com/kiltum/term/internal/fonts"
 	"github.com/kiltum/term/internal/keybind"
+	"github.com/kiltum/term/internal/platform"
 	"github.com/kiltum/term/internal/session"
 	"github.com/kiltum/term/internal/themes"
 	"github.com/kiltum/term/internal/ui"
@@ -61,8 +63,11 @@ func main() {
 		fmt.Fprintf(os.Stderr, "term: %v\n", err)
 		os.Exit(1)
 	}
-	if *fontSize > 0 {
-		cfg.FontSize = *fontSize
+	if err := applyCLIFontSize(&cfg, *fontSize); err != nil {
+		// A value from -font-size must meet the same rules as one from the
+		// config file; do not let it through to the renderer's clamp.
+		fmt.Fprintf(os.Stderr, "term: %v\n", err)
+		os.Exit(1)
 	}
 	if *dumpConfig {
 		fmt.Print(config.Dump(cfg))
@@ -88,6 +93,7 @@ func main() {
 
 	opts := ui.Options{
 		Title:                cfg.Window.Title,
+		AppIcon:              icon.PNG,
 		FontSize:             unit.Sp(cfg.FontSize),
 		Width:                unit.Dp(cfg.Window.Width),
 		Height:               unit.Dp(cfg.Window.Height),
@@ -108,13 +114,19 @@ func main() {
 		SearchCase:           cfg.Search.Case,
 	}
 
+	opts.PasteMaxBytes = cfg.Paste.MaxBytes
+
 	var (
-		wg       sync.WaitGroup
 		errMu    sync.Mutex
 		firstErr error
 	)
+	group := newWindowGroup()
+	// -e is a run-to-completion mode: do not keep a windowless process alive
+	// after the command exits, even if the interactive setting says otherwise.
+	quitOnLastClose := cfg.Window.QuitOnLastClose || *execCmd != ""
+
 	startWindow := func(execCmd string, execArgs []string) {
-		defer wg.Done()
+		defer group.done()
 		err := runWindow(cfg, opts, execCmd, execArgs)
 		if !windowFailure(err, execCmd != "") {
 			if err != nil {
@@ -132,21 +144,39 @@ func main() {
 		errMu.Unlock()
 	}
 	opts.NewWindow = func() {
-		wg.Add(1)
-		go startWindow("", nil)
+		if group.add() {
+			go startWindow("", nil)
+		}
 	}
+	opts.Quit = func() {
+		group.quit()
+		ui.CloseAllWindows()
+	}
+	// A Dock click with no visible windows reopens one. The handler is a
+	// no-op on platforms without a reopen notification.
+	platform.SetReopenHandler(func() {
+		if group.addIfIdle() {
+			go startWindow("", nil)
+		}
+	})
 
-	wg.Add(1)
+	group.add()
 	go startWindow(*execCmd, flag.Args())
 	go func() {
-		wg.Wait()
-		errMu.Lock()
-		failed := firstErr != nil
-		errMu.Unlock()
-		if failed {
-			os.Exit(1)
+		for {
+			group.waitZero()
+			if group.isQuitting() || quitOnLastClose {
+				errMu.Lock()
+				failed := firstErr != nil
+				errMu.Unlock()
+				if failed {
+					os.Exit(1)
+				}
+				os.Exit(0)
+			}
+			// Stay running with no windows until a reopen adds one.
+			group.waitWork()
 		}
-		os.Exit(0)
 	}()
 
 	// Terminate cleanly on an interrupt or hangup: close every window, which
@@ -157,12 +187,104 @@ func main() {
 	go func() {
 		sig := <-signals
 		slog.Debug("signal", "signal", sig)
+		group.quit()
 		ui.CloseAllWindows()
 		<-signals
 		os.Exit(1)
 	}()
 
 	app.Main()
+}
+
+// applyCLIFontSize applies the -font-size override and validates the result
+// with the same rules as a value from the config file.
+func applyCLIFontSize(cfg *config.Config, size int) error {
+	if size > 0 {
+		cfg.FontSize = size
+	}
+	return cfg.Validate()
+}
+
+// windowGroup counts live windows and wakes the lifecycle goroutine when the
+// count reaches zero, a reopen adds work, or a quit is requested. A
+// sync.WaitGroup cannot be reused safely when a reopen races its Wait.
+type windowGroup struct {
+	mu       sync.Mutex
+	cond     *sync.Cond
+	n        int
+	quitting bool
+}
+
+func newWindowGroup() *windowGroup {
+	g := &windowGroup{}
+	g.cond = sync.NewCond(&g.mu)
+	return g
+}
+
+// add registers a window. It returns false once the app is quitting, so an
+// action racing a quit cannot start a new window.
+func (g *windowGroup) add() bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.quitting {
+		return false
+	}
+	g.n++
+	g.cond.Broadcast()
+	return true
+}
+
+// addIfIdle starts a window only when none is open. It returns false when a
+// window already exists or the app is quitting.
+func (g *windowGroup) addIfIdle() bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.quitting || g.n > 0 {
+		return false
+	}
+	g.n++
+	g.cond.Broadcast()
+	return true
+}
+
+func (g *windowGroup) done() {
+	g.mu.Lock()
+	if g.n > 0 {
+		g.n--
+	}
+	g.cond.Broadcast()
+	g.mu.Unlock()
+}
+
+func (g *windowGroup) quit() {
+	g.mu.Lock()
+	g.quitting = true
+	g.cond.Broadcast()
+	g.mu.Unlock()
+}
+
+func (g *windowGroup) isQuitting() bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.quitting
+}
+
+// waitZero blocks until no window is open.
+func (g *windowGroup) waitZero() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	for g.n > 0 {
+		g.cond.Wait()
+	}
+}
+
+// waitWork blocks until a window is open again or a quit is requested.
+func (g *windowGroup) waitWork() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	for g.n == 0 && !g.quitting {
+		g.cond.Wait()
+	}
 }
 
 // windowFailure reports whether a window's return value should fail the

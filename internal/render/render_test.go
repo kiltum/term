@@ -25,6 +25,47 @@ func testRenderer(t *testing.T, s *vt.Screen, fontPx int) (*Renderer, int, int) 
 	return r, cw, ch
 }
 
+// TestSnapshotMatchesLiveDraw proves a RenderSnapshot draws the same frame as
+// the live screen, so the UI can release the session lock before compositing.
+func TestSnapshotMatchesLiveDraw(t *testing.T) {
+	s := vt.New(8, 3)
+	s.Write([]byte("\x1b[38;2;200;30;40mred\x1b[0m\nplain\ntext\nmore"))
+	r, _, _ := testRenderer(t, s, 16)
+	defer r.Close()
+
+	r.Draw(s, vt.Damage{Full: true}, View{ScrollOffset: 1, CursorOn: true})
+	live := append([]byte(nil), r.Image().Pix...)
+
+	var snap vt.RenderSnapshot
+	s.FillRenderSnapshot(&snap, 1, r.ViewportRows())
+	r.Draw(&snap, vt.Damage{Full: true}, View{ScrollOffset: 1, CursorOn: true})
+	if !bytes.Equal(live, r.Image().Pix) {
+		t.Fatal("snapshot frame differs from the live-screen frame")
+	}
+}
+
+// TestGlyphCacheIsLRU proves the cache evicts one glyph at a time instead of
+// flushing wholesale, so cycling a large character set does not rasterise the
+// whole page again.
+func TestGlyphCacheIsLRU(t *testing.T) {
+	r, err := New(16)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	r.Resize(r.cellW, r.cellH)
+	fg := color.NRGBA{R: 255, A: 255}
+	for i := 0; i < maxGlyphs+64; i++ {
+		r.drawGlyph(rune(0x1000+i), "", 1, image.Rect(0, 0, r.cellW, r.cellH), fg, 255, false)
+	}
+	if got := len(r.glyphs); got > maxGlyphs {
+		t.Fatalf("glyph cache grew to %d", got)
+	}
+	if r.glyphLRU.Len() != len(r.glyphs) {
+		t.Fatalf("LRU has %d entries for %d glyphs", r.glyphLRU.Len(), len(r.glyphs))
+	}
+}
+
 func TestRendererMetrics(t *testing.T) {
 	r, err := New(16)
 	if err != nil {

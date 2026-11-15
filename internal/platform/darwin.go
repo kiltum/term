@@ -79,6 +79,9 @@ type darwinSystem struct {
 // schedule them with "go system.Confirm(...)" (and handle the result through
 // its event loop) rather than blocking FrameEvent.
 func Default() System {
+	// AppKit runs Ctrl+O/I/D through its text-editing selectors and beeps when
+	// nothing answers; the terminal handles those keys itself.
+	silenceUnhandledSelectors()
 	return &darwinSystem{run: execRunner}
 }
 

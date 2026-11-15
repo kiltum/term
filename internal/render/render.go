@@ -82,6 +82,21 @@ type glyphKey struct {
 	cells int
 }
 
+// ScreenSource is the read-only screen state Draw needs. Both a live
+// *vt.Screen and a *vt.RenderSnapshot satisfy it; the snapshot lets the UI
+// release the session lock before drawing.
+type ScreenSource interface {
+	Size() (cols, rows int)
+	ScrollbackLen() int
+	Cursor() vt.Cursor
+	DefaultColors() (fg, bg, cursor vt.Color)
+	ReverseVideo() bool
+	PaletteColor(i uint8) vt.Color
+	ScrollbackRow(i int) []vt.Cell
+	Row(y int) []vt.Cell
+	CellText(c vt.Cell) string
+}
+
 // View selects what to draw.
 type View struct {
 	// ScrollOffset is the number of lines scrolled up from the live screen.
@@ -183,8 +198,14 @@ type Renderer struct {
 	searchHits  map[int][]selection.Range
 	currentHits map[int][]selection.Range
 
-	glyphs   map[glyphKey]*image.Alpha
-	uniforms map[color.NRGBA]*image.Uniform
+	glyphs     map[glyphKey]*image.Alpha
+	glyphLRU   *list.List
+	glyphElems map[glyphKey]*list.Element
+	uniforms   map[color.NRGBA]*image.Uniform
+	// imageOrder is a scratch slice for z-ordering placements without a
+	// per-frame allocation; imagePresent is the matching scratch set.
+	imageOrder   []Image
+	imagePresent map[uint32]struct{}
 	// imageCache is an LRU of scaled placements: imageCache maps a key to its
 	// list element, imageLRU holds the elements most-recently-used first, and
 	// imageBytes/imageLimit budget it.
@@ -297,6 +318,8 @@ func NewWithOptions(opts Options) (*Renderer, error) {
 		cellH:       cellH,
 		lastCursorY: -1,
 		glyphs:      make(map[glyphKey]*image.Alpha),
+		glyphLRU:    list.New(),
+		glyphElems:  make(map[glyphKey]*list.Element),
 		uniforms:    make(map[color.NRGBA]*image.Uniform),
 		imageCache:  make(map[scaledImageKey]*list.Element),
 		imageLRU:    list.New(),
@@ -335,6 +358,10 @@ func (r *Renderer) Close() error {
 	}
 	r.font = nil
 	clear(r.glyphs)
+	clear(r.glyphElems)
+	if r.glyphLRU != nil {
+		r.glyphLRU.Init()
+	}
 	clear(r.uniforms)
 	clear(r.imageCache)
 	if r.imageLRU != nil {
@@ -349,6 +376,15 @@ func (r *Renderer) FontSize() int { return r.fontPx }
 
 // CellSize returns the cell dimensions in device pixels.
 func (r *Renderer) CellSize() (w, h int) { return r.cellW, r.cellH }
+
+// ViewportRows returns the number of image rows the current frame buffer
+// covers. It is what a snapshot must copy to draw the whole window.
+func (r *Renderer) ViewportRows() int {
+	if r.img == nil || r.cellH <= 0 {
+		return 0
+	}
+	return (r.img.Bounds().Dy() + r.cellH - 1) / r.cellH
+}
 
 // Resize allocates the frame buffer for the given window size in pixels.
 func (r *Renderer) Resize(width, height int) {
@@ -367,9 +403,10 @@ func (r *Renderer) Resize(width, height int) {
 // Image returns the frame buffer to present.
 func (r *Renderer) Image() *image.RGBA { return r.img }
 
-// Draw repaints the damaged rows and the cursor. It must be called with the
-// screen locked by the caller.
-func (r *Renderer) Draw(s *vt.Screen, d vt.Damage, view View) {
+// Draw repaints the damaged rows and the cursor. The source may be a live
+// *vt.Screen (the caller holds its lock) or a *vt.RenderSnapshot (drawn
+// without the lock).
+func (r *Renderer) Draw(s ScreenSource, d vt.Damage, view View) {
 	if r.img == nil {
 		return
 	}
@@ -397,7 +434,7 @@ func (r *Renderer) Draw(s *vt.Screen, d vt.Damage, view View) {
 	// DECSCNM (reverse video) swaps the default foreground and background
 	// and, like xterm, also swaps each cell's colors (an SGR 7 cell in
 	// reverse-video mode cancels out).
-	reverse := s.Modes().ReverseVideo
+	reverse := s.ReverseVideo()
 	bgDefault := resolve(s, bgDef, bgDef)
 	if reverse {
 		bgDefault = resolve(s, fgDef, fgDef)
@@ -728,13 +765,23 @@ func blendColorAlpha(dst, src color.NRGBA, alpha uint8) color.NRGBA {
 
 func (r *Renderer) drawGlyph(ch rune, text string, cells int, dst image.Rectangle, fg color.NRGBA, alpha uint8, bold bool) {
 	key := glyphKey{text: text, r: ch, cells: cells}
-	mask := r.glyphs[key]
-	if mask == nil {
+	mask, ok := r.glyphs[key]
+	if ok {
+		if elem := r.glyphElems[key]; elem != nil {
+			r.glyphLRU.MoveToFront(elem)
+		}
+	} else {
 		mask = r.rasterize(text, ch, cells)
 		if len(r.glyphs) >= maxGlyphs {
-			r.glyphs = make(map[glyphKey]*image.Alpha)
+			if back := r.glyphLRU.Back(); back != nil {
+				old := back.Value.(glyphKey)
+				delete(r.glyphs, old)
+				delete(r.glyphElems, old)
+				r.glyphLRU.Remove(back)
+			}
 		}
 		r.glyphs[key] = mask
+		r.glyphElems[key] = r.glyphLRU.PushFront(key)
 	}
 
 	if alpha < 255 {
@@ -787,14 +834,14 @@ func (r *Renderer) drawImages(images []Image, first int, bounds image.Rectangle)
 	if len(images) == 0 {
 		return
 	}
-	ordered := append([]Image(nil), images...)
-	sort.SliceStable(ordered, func(i, j int) bool {
-		if ordered[i].Z != ordered[j].Z {
-			return ordered[i].Z < ordered[j].Z
+	r.imageOrder = append(r.imageOrder[:0], images...)
+	sort.SliceStable(r.imageOrder, func(i, j int) bool {
+		if r.imageOrder[i].Z != r.imageOrder[j].Z {
+			return r.imageOrder[i].Z < r.imageOrder[j].Z
 		}
-		return ordered[i].ID < ordered[j].ID
+		return r.imageOrder[i].ID < r.imageOrder[j].ID
 	})
-	for _, im := range ordered {
+	for _, im := range r.imageOrder {
 		if im.Src == nil {
 			continue
 		}
@@ -886,16 +933,26 @@ func (r *Renderer) pruneScaledImages(images []Image) {
 	if len(r.imageCache) == 0 {
 		return
 	}
-	present := make(map[uint32]struct{}, len(images))
+	if len(images) == 0 {
+		for r.imageLRU.Len() > 0 {
+			r.evictScaledImage(r.imageLRU.Back())
+		}
+		return
+	}
+	if r.imagePresent == nil {
+		r.imagePresent = make(map[uint32]struct{}, len(images))
+	} else {
+		clear(r.imagePresent)
+	}
 	for _, im := range images {
 		if im.ID != 0 {
-			present[im.ID] = struct{}{}
+			r.imagePresent[im.ID] = struct{}{}
 		}
 	}
 	for elem := r.imageLRU.Back(); elem != nil; {
 		prev := elem.Prev()
 		if entry := elem.Value.(*scaledImageEntry); entry.key.id != 0 {
-			if _, ok := present[entry.key.id]; !ok {
+			if _, ok := r.imagePresent[entry.key.id]; !ok {
 				r.evictScaledImage(elem)
 			}
 		}
@@ -903,7 +960,7 @@ func (r *Renderer) pruneScaledImages(images []Image) {
 	}
 }
 
-func (r *Renderer) drawCursor(s *vt.Screen, def vt.Color) {
+func (r *Renderer) drawCursor(s ScreenSource, def vt.Color) {
 	cur := s.Cursor()
 	cols, rows := s.Size()
 	if !cur.Visible || cur.X < 0 || cur.X >= cols || cur.Y < 0 || cur.Y >= rows {
@@ -932,7 +989,7 @@ func (r *Renderer) drawCursor(s *vt.Screen, def vt.Color) {
 	}
 }
 
-func resolve(s *vt.Screen, c, def vt.Color) color.NRGBA {
+func resolve(s ScreenSource, c, def vt.Color) color.NRGBA {
 	if c.Mode == vt.ColorDefault {
 		c = def
 	}

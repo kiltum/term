@@ -70,6 +70,9 @@ fuzz-all:
 	$(GO) test ./vt/... -run '^$$' -fuzz FuzzOSC -fuzztime $(FUZZTIME)
 	$(GO) test ./vt/... -run '^$$' -fuzz FuzzDCS -fuzztime $(FUZZTIME)
 	$(GO) test ./vt/... -run '^$$' -fuzz FuzzAPC -fuzztime $(FUZZTIME)
+	$(GO) test ./internal/themes -run '^$$' -fuzz FuzzSniffContent -fuzztime $(FUZZTIME)
+	$(GO) test ./internal/search -run '^$$' -fuzz FuzzFind -fuzztime $(FUZZTIME)
+	$(GO) test ./internal/config -run '^$$' -fuzz FuzzDecode -fuzztime $(FUZZTIME)
 
 conformance:
 	$(GO) test ./vt/... -run 'TestConformance' -v

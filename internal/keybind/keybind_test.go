@@ -23,6 +23,11 @@ func TestParseKey(t *testing.T) {
 		{"%", "%", 0},
 		{"-", "-", 0},
 		{"=", "=", 0},
+		// The plus key itself, including the conventional "ctrl++" spelling.
+		{"+", "+", 0},
+		{"plus", "+", 0},
+		{"ctrl++", "+", ModCtrl},
+		{"cmd+shift++", "+", ModSuper | ModShift},
 
 		// Modifier aliases.
 		{"cmd+x", "x", ModSuper},

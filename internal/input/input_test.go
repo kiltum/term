@@ -50,6 +50,9 @@ func TestEncodeKeys(t *testing.T) {
 		{"ctrl-bracket", KeyRune, '[', Ctrl, legacy, "\x1b"},
 		{"ctrl-space", KeyRune, ' ', Ctrl, legacy, "\x00"},
 		{"ctrl-question", KeyRune, '?', Ctrl, legacy, "\x7f"},
+		// Ctrl+punctuation has no legacy C0 encoding (xterm drops it too); the
+		// kitty keyboard protocol is what lets an application see the chord.
+		{"ctrl-minus", KeyRune, '-', Ctrl, legacy, ""},
 		{"alt-x", KeyRune, 'x', Alt, legacy, "\x1bx"},
 		{"ctrl-alt-c", KeyRune, 'c', Ctrl | Alt, legacy, "\x1b\x03"},
 		{"plain", KeyRune, 'a', 0, legacy, ""},
@@ -71,6 +74,16 @@ func TestEncodePaste(t *testing.T) {
 	}
 	if got := string(EncodePaste("hi", true)); got != "\x1b[200~hi\x1b[201~" {
 		t.Fatalf("bracketed paste = %q", got)
+	}
+	// The byte form does not copy an unbracketed payload; a large paste must
+	// not double its memory before it reaches the PTY.
+	data := []byte("hi")
+	out := EncodePasteBytes(data, false)
+	if len(out) != 2 || &out[0] != &data[0] {
+		t.Fatal("unbracketed EncodePasteBytes copied the payload")
+	}
+	if got := string(EncodePasteBytes(data, true)); got != "\x1b[200~hi\x1b[201~" {
+		t.Fatalf("bracketed byte paste = %q", got)
 	}
 }
 

@@ -412,6 +412,55 @@ func TestFindMatchesAcrossWrap(t *testing.T) {
 	}
 }
 
+func TestFindMatchesSnapshotMatchesLive(t *testing.T) {
+	sc := vt.New(6, 3)
+	sc.Write([]byte("abcdefgh\r\none\r\ntwo\r\nthree"))
+	a := &appState{}
+	sb := sc.ScrollbackLen()
+	_, rows := sc.Size()
+	var snap vt.RenderSnapshot
+	sc.FillRenderSnapshot(&snap, sb, sb+rows)
+	for _, query := range []string{"efgh", "one", "three", "zzz"} {
+		live := a.findMatches(sc, query)
+		copied := findMatchesSnapshot(&snap, query, 0, 0)
+		if len(live) != len(copied) {
+			t.Fatalf("query %q: live %d matches, snapshot %d", query, len(live), len(copied))
+		}
+		for i := range live {
+			if live[i] != copied[i] {
+				t.Fatalf("query %q match %d: live %+v, snapshot %+v", query, i, live[i], copied[i])
+			}
+		}
+	}
+}
+
+func TestFindMatchesSnapshotOffsetsRange(t *testing.T) {
+	sc := vt.New(6, 3)
+	sc.Write([]byte("abcdefgh\r\none\r\ntwo\r\nthree"))
+	a := &appState{}
+	sb := sc.ScrollbackLen()
+	_, rows := sc.Size()
+	const startDoc = 1 // skip the oldest retained row
+	var snap vt.RenderSnapshot
+	sc.FillRenderSnapshot(&snap, sb-startDoc, sb+rows-startDoc)
+	for _, query := range []string{"one", "three"} {
+		live := a.findMatches(sc, query)
+		copied := findMatchesSnapshot(&snap, query, 0, startDoc)
+		if len(live) != len(copied) {
+			t.Fatalf("query %q: live %d matches, snapshot %d", query, len(live), len(copied))
+		}
+		for i := range live {
+			if live[i] != copied[i] {
+				t.Fatalf("query %q match %d: live %+v, snapshot %+v", query, i, live[i], copied[i])
+			}
+		}
+	}
+	// The skipped row is not in the snapshot, so its text cannot match.
+	if got := findMatchesSnapshot(&snap, "abcdefgh", 0, startDoc); len(got) != 0 {
+		t.Fatalf("truncated snapshot matched skipped text: %+v", got)
+	}
+}
+
 func TestScrollToMatch(t *testing.T) {
 	sc := vt.New(8, 2)
 	sc.Write([]byte("one\r\ntwo\r\nthree\r\nfour\r\nneedle"))

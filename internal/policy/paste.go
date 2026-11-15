@@ -26,3 +26,20 @@ func PasteNeedsWarning(text string, bracketed bool) bool {
 	}
 	return false
 }
+
+// PasteNeedsWarningBytes is PasteNeedsWarning over raw clipboard bytes. It
+// exists so a large paste does not need a string copy just to test its bytes;
+// C0 controls and DEL are unambiguous single bytes in UTF-8, and bytes above
+// 0x7f are printable text.
+func PasteNeedsWarningBytes(data []byte, bracketed bool) bool {
+	_ = bracketed
+	for _, b := range data {
+		if b == '\t' {
+			continue
+		}
+		if b < 0x20 || b == 0x7f {
+			return true
+		}
+	}
+	return false
+}

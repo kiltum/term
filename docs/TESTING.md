@@ -80,10 +80,19 @@ Targets:
   screen and bounds its replies.
 - `FuzzAPC` — kitty graphics dispatch respects the image byte/pixel/placement
   caps and returns bounded replies and events.
+- `FuzzSniffContent` (`internal/themes`) — every kitty/TOML/YAML/plist parser,
+  including binary-plist shared references and truncated input, must not panic
+  or allocate without bound.
+- `FuzzFind` (`internal/search`) — arbitrary documents and queries respect the
+  match, logical-row and document-row caps, and every match stays in the
+  document.
+- `FuzzDecode` (`internal/config`) — strict TOML decoding, keybinding merge and
+  validation never panic or accept an out-of-range value. Theme file loading is
+  excluded so fuzz input cannot make the process read arbitrary paths.
 
-Each target uses a fresh 20x5 screen with an 8-line scrollback and caps its
-input; the shared `fuzzCheckScreen` assertions make a resource-bound bug a
-deterministic failure instead of an OOM.
+Each target uses a fresh screen or synthetic document and caps its input; the
+shared `fuzzCheckScreen` assertions make a resource-bound bug a deterministic
+failure instead of an OOM.
 
 Run locally:
 
@@ -94,9 +103,9 @@ go test ./vt/... -run '^$' -fuzz FuzzParser -fuzztime 10m   # nightly
 ```
 
 `go test -fuzz` accepts one target per invocation, so CI runs the scheduled fuzz
-job as a matrix over `FuzzParser`, `FuzzOSC`, `FuzzDCS` and `FuzzAPC`. Committed
-seeds live beside each target in `vt/fuzz_test.go`. A crash corpus entry is a bug
-and must be committed with the fix.
+job as a matrix over `FuzzParser`, `FuzzOSC`, `FuzzDCS`, `FuzzAPC`,
+`FuzzSniffContent`, `FuzzFind` and `FuzzDecode`. Committed seeds live beside
+each target. A crash corpus entry is a bug and must be committed with the fix.
 
 ## Conformance
 
@@ -278,7 +287,8 @@ manager behavior only show up interactively.
 - **lint** — golangci-lint v2 with the version pinned in the workflow (never
   `@latest`).
 - **fuzz** (weekly and manual) — a matrix over `FuzzParser`, `FuzzOSC`,
-  `FuzzDCS` and `FuzzAPC`, 60 seconds each.
+  `FuzzDCS`, `FuzzAPC`, `FuzzSniffContent`, `FuzzFind` and `FuzzDecode`,
+  60 seconds each.
 - **esctest2** and **vtdiff** (weekly and manual) — both sources are
   reproducible: esctest2 through the pinned submodule and tuitest through the
   vendored module. They are advisory lanes rather than per-PR gates.

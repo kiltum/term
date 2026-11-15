@@ -234,7 +234,7 @@ machine-checked test. Rows marked v2 are not implemented yet.
 | OSC4 | `OSC 4;i;spec ST` | Palette set/query | `?` queries; indices 256+ are special colors; accepts `#`, `rgb:`, `rgbi:` and the CIE/TekHVC color spaces | v1 |
 | OSC5 | `OSC 5;i;spec ST` | Special color set/query | xterm special-color table; `?` queries | v1 |
 | OSC7 | `OSC 7;uri ST` | Current working directory | Display/integration only | v1 |
-| OSC8 | `OSC 8;params;uri ST` | Hyperlinks | `http`/`https`/`mailto` only; sanitized + capped; underlined; Command/Ctrl-click confirms the full URI | v1 |
+| OSC8 | `OSC 8;params;uri ST` | Hyperlinks | `http`/`https`/`mailto` only; sanitized + capped; underlined; Command-click (Ctrl-click where the platform shortcut is Ctrl and the application is not using the mouse) confirms the full URI | v1 |
 | OSC9 | `OSC 9;text ST` | Notification | Rate-limited, sanitized | v1 |
 | OSC10 | `OSC 10;spec ST` | Foreground color set/query | Repeated specs set fg, bg, cursor; X11 color spaces | v1 |
 | OSC11 | `OSC 11;spec ST` | Background color set/query | Repeated specs advance to the cursor color | v1 |

@@ -1,6 +1,7 @@
 package vt
 
 import (
+	"bytes"
 	"encoding/hex"
 	"strconv"
 	"strings"
@@ -42,10 +43,10 @@ func (s *Screen) setDynamicColor(code int, c Color) {
 	}
 }
 
-// oscTitle decodes a title payload. XTSMTITLE can switch title updates to a
-// hex encoding, in which case the payload is decoded before sanitizing.
-func (s *Screen) oscTitle(parts []string) string {
-	text := oscJoin(parts, 1)
+// oscTitleText decodes and sanitizes a title value that follows the command's
+// semicolon. XTSMTITLE can switch title updates to a hex encoding, in which
+// case the payload is decoded first.
+func (s *Screen) oscTitleText(text string) string {
 	if s.titleSetHex {
 		if decoded, err := hex.DecodeString(strings.TrimSpace(text)); err == nil {
 			return oscSanitize(string(decoded))
@@ -60,38 +61,56 @@ func (s *Screen) oscDispatch(payload []byte) {
 	if len(payload) == 0 {
 		return
 	}
-	parts := strings.SplitN(string(payload), ";", oscMaxParts)
-	code, err := strconv.Atoi(parts[0])
+	// Parse the numeric command and keep the remainder as a byte slice. The
+	// common single-value commands (titles, cwd, notifications) never split
+	// the payload, so a title flood costs one string instead of a part slice
+	// plus a re-join.
+	semi := bytes.IndexByte(payload, ';')
+	codeBytes := payload
+	var rest []byte
+	if semi >= 0 {
+		codeBytes = payload[:semi]
+		rest = payload[semi+1:]
+	}
+	code, err := strconv.Atoi(string(codeBytes))
 	if err != nil {
 		return
 	}
+	if rest != nil {
+		switch code {
+		case 0:
+			title := s.oscTitleText(string(rest))
+			s.title = title
+			s.iconTitle = title
+			s.emit(Event{Kind: EventTitle, Text: title})
+			return
+		case 1:
+			title := s.oscTitleText(string(rest))
+			s.iconTitle = title
+			s.emit(Event{Kind: EventIconTitle, Text: title})
+			return
+		case 2:
+			title := s.oscTitleText(string(rest))
+			s.title = title
+			s.emit(Event{Kind: EventTitle, Text: title})
+			return
+		case 7:
+			// OSC 7 is display/integration data, not a privileged path. Strip
+			// controls and cap it like other untrusted presentation strings.
+			uri := oscSanitize(string(rest))
+			s.cwd = uri
+			s.emit(Event{Kind: EventCWD, Text: uri})
+			return
+		case 9:
+			body := oscSanitize(string(rest))
+			s.emit(Event{Kind: EventNotification, Body: body})
+			return
+		}
+	}
+
+	parts := strings.SplitN(string(payload), ";", oscMaxParts)
 
 	switch code {
-	case 0:
-		if len(parts) < 2 {
-			return
-		}
-		title := s.oscTitle(parts)
-		s.title = title
-		s.iconTitle = title
-		s.emit(Event{Kind: EventTitle, Text: title})
-
-	case 1:
-		if len(parts) < 2 {
-			return
-		}
-		title := s.oscTitle(parts)
-		s.iconTitle = title
-		s.emit(Event{Kind: EventIconTitle, Text: title})
-
-	case 2:
-		if len(parts) < 2 {
-			return
-		}
-		title := s.oscTitle(parts)
-		s.title = title
-		s.emit(Event{Kind: EventTitle, Text: title})
-
 	case 4:
 		// Repeated index/spec pairs: OSC 4;i;spec[;i;spec]...
 		// Indices 256+ address xterm's special colors.
@@ -140,16 +159,6 @@ func (s *Screen) oscDispatch(payload []byte) {
 			}
 		}
 
-	case 7:
-		if len(parts) < 2 {
-			return
-		}
-		// OSC 7 is display/integration data, not a privileged path. Strip
-		// controls and cap it like other untrusted presentation strings.
-		uri := oscSanitize(oscJoin(parts, 1))
-		s.cwd = uri
-		s.emit(Event{Kind: EventCWD, Text: uri})
-
 	case 8:
 		if len(parts) < 2 {
 			return
@@ -161,13 +170,6 @@ func (s *Screen) oscDispatch(payload []byte) {
 		} else {
 			s.currentLink = s.links.intern(Hyperlink{Params: params, URI: uri})
 		}
-
-	case 9:
-		if len(parts) < 2 {
-			return
-		}
-		body := oscSanitize(oscJoin(parts, 1))
-		s.emit(Event{Kind: EventNotification, Body: body})
 
 	case 10, 11, 12:
 		// One spec per code: OSC 10;fg;bg;cursor uses the same command

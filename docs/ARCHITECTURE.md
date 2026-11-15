@@ -44,9 +44,10 @@ Data flow:
 - **Output:** PTY → `session` reader → `vt.Screen.Write` → (a) updated grid and
   damage, (b) response bytes → PTY.
 - **Input:** window event → `internal/input` (mode-aware encoding) → PTY.
-- **Frames:** UI tick → damage/rows under `s.mu` → shaping + draw. The current
-  software renderer draws while the session lock is held; copying frame rows
-  into a snapshot for lock-free drawing is planned for the tabs/splits work.
+- **Frames:** UI tick → damage/rows copied into a `vt.RenderSnapshot` under
+  `s.mu` → shaping and draw outside the lock. The renderer consumes the
+  snapshot (or a live screen in tests), so image scaling and glyph
+  rasterisation cannot stall the parser or the child process.
 
 ## Package responsibilities
 
@@ -207,9 +208,10 @@ func (s *Session) readLoop() {
 ```
 
 - Exactly one goroutine calls `screen.Write`.
-- The UI reads the screen and draws the current frame under `s.mu`. This keeps
-  v1 simple; lock-free snapshot rendering is planned before the multi-pane
-  refactor.
+- The UI copies the window it is about to draw into a `vt.RenderSnapshot` under
+  `s.mu`, then releases the lock and draws. The copy is the only screen work
+  that holds the lock; scaling images, rasterising glyphs, rebuild search
+  buckets and compositing happen outside it.
 - PTY writes (input and replies) are serialized by one writer mutex so escape
   responses cannot interleave with keystrokes.
 - Resize is ordered: update `vt` dimensions, then the PTY window size (which
@@ -221,11 +223,12 @@ func (s *Session) readLoop() {
 
 Pipeline per frame:
 
-1. **Read damage** under the session lock and repaint only damaged rows. (M2
-   renders under the lock; M3 will snapshot rows and render outside it.)
+1. **Copy the frame.** Under the session lock, take damage and copy the visible
+   window into a `vt.RenderSnapshot`; draw outside the lock. (M2 rendered
+   under the lock; the snapshot is the tabs/splits foundation.)
 2. **Draw backgrounds** for the row, resolving default, palette and RGB colors.
-3. **Draw glyphs** from a bounded per-glyph mask cache, applying attributes and
-   decorations.
+3. **Draw glyphs** from a bounded LRU per-glyph mask cache, applying attributes
+   and decorations.
 4. **Draw the cursor** using the DECSCUSR style.
 5. **Present** the resulting `image.RGBA` through Gio as one texture.
 
@@ -283,7 +286,8 @@ row. Whitespace always terminates a word.
 `Text` extracts clipboard text through caller-supplied row and wrapped-row
 accessors. Soft-wrapped rows are joined without a newline, hard rows are
 separated by `\n`, each row's trailing spaces are trimmed while interior spaces
-are preserved, and wide continuation cells are skipped so a glyph is never
+are preserved (xterm copies the trailing padding too; trimming is a deliberate
+choice), and wide continuation cells are skipped so a glyph is never
 duplicated. Nil and out-of-range rows read as blank, so a stale range cannot
 panic the UI.
 
@@ -327,15 +331,19 @@ damage. Search colors are fixed for now; the selection accent is themeable with
 `theme.selection`.
 
 The UI opens a query prompt when the `search` action fires (Cmd+F by
-default). It calls
-`platform.PromptText` off the event loop (the dialog blocks), passes the result
-to `Find` with a `Source` built over `Screen.ScrollbackRow`/`Screen.Row` plus
-`CellText` and the wrapped flags, stores the matches, focuses one, and scrolls
-the viewport so it starts at the top of the view. Cmd+G and Shift+Cmd+G move to
-the next/previous match; Escape clears the highlight instead of being sent to
-the application, and the results are dropped when a resize, an alternate-screen
-switch or new scrollback changes the document. These keys are defaults in
-`[keybindings]` and can be rebound.
+default). It calls `platform.PromptText` off the event loop (the dialog
+blocks), then, on a background goroutine, copies the newest 20,000 retained
+rows into a `vt.RenderSnapshot` under a short lock and runs `Find` over that
+copy, shifting match rows back to absolute document coordinates. The cap keeps
+a very large configured scrollback from allocating gigabytes in one user
+action. The frame loop applies the result through a channel and discards a scan
+whose query is already stale, so a large scrollback cannot stall a frame or
+hold the session lock. It stores the matches, focuses one, and scrolls the viewport so
+it starts at the top of the view. Cmd+G and Shift+Cmd+G move to the
+next/previous match; Escape clears the highlight instead of being sent to the
+application, and the results are dropped when a resize, an alternate-screen
+switch, an ED 3 scrollback clear or new scrollback changes the document. These
+keys are defaults in `[keybindings]` and can be rebound.
 
 ### Inline images
 
@@ -358,10 +366,12 @@ keeps decoded pixels; a query response is the only side effect sent back to the
 PTY.
 
 `internal/ui` decodes PNG/JPEG/GIF or raw RGB/RGBA once and keeps placements in
-monotonic document coordinates. Each frame converts them to retained document
-rows by subtracting the current eviction count, so images scroll with their
-text. `internal/render` scales placements through a bounded cache and composites
-them over the cell backgrounds and glyphs, below the cursor. Width reflow maps
+monotonic document coordinates. The declared pixel size is checked and room is
+made in the budget before decoding, so a rejected image cannot spike memory.
+Each frame converts them to retained document rows by subtracting the current
+eviction count, so images scroll with their text. `internal/render` scales
+placements through a bounded cache and composites them over the cell
+backgrounds and glyphs, below the cursor. Width reflow maps
 each placement anchor through the same logical-line rewrap as the cursor and
 emits an image-move event, so the image stays with its line instead of covering
 text. A resize keeps placements; a terminal reset or alternate-screen switch
@@ -374,6 +384,17 @@ movement. Decoding errors and unsupported formats are discarded without
 affecting surrounding text.
 
 ## Input
+
+- `internal/platform` owns three small macOS AppKit shims that Gio does not
+  expose: an `NSWindow` no-op `-doCommandBySelector:` so AppKit's text-editing
+  selectors (Ctrl+O/I/D and similar) do not play the system alert next to the
+  byte the terminal sends, an `applicationShouldHandleReopen:` hook that opens
+  a window when the app is running with none visible, and
+  `setApplicationIconImage:` so the running binary shows the embedded icon
+  without an app bundle. All three are cgo glue confined to `internal/platform`;
+  the terminal's own bell remains an `osascript` child. The icon package at the
+  repository root embeds `icon/png/terminal-512.png`; packaged builds use the
+  prepared `.icns`, `.ico` and hicolor assets under `icon/platform/`.
 
 - Encoding follows legacy xterm and honors application cursor keys. Modified
   keys use xterm modifier parameters; `modifyOtherKeys` levels 1/2 and the
@@ -425,6 +446,10 @@ affecting surrounding text.
   in points and `line-height` multiplies the natural line height. Empty
   family/file keeps the embedded Go Mono.
 - Window: `[window] title`, `width` and `height` (device-independent pixels).
+  `quit-on-last-close = true` exits the process when the last window closes;
+  with `false` the app stays running, a Dock click reopens a window, and the
+  quit action (Cmd+Q) still exits. `-e` always exits when its command ends so a
+  run-to-completion invocation cannot hang.
 - Shell: `[shell] program` and `args`; empty program uses `$SHELL`, and `-e`
   overrides the section. Arguments are only defaulted to `-l` for the login
   shell when none are configured.
@@ -459,13 +484,19 @@ affecting surrounding text.
   - `[notifications] enabled = true` gates OSC 9/777 desktop notifications.
   - `[bell] sound = true` enables audible bell feedback.
   - `[paste] warn = true` warns before pastes containing newlines or control
-    characters.
+    characters. `[paste] max-bytes` (default 1 MiB, up to 256 MiB) bounds one
+    clipboard read; a larger paste is truncated only after confirmation. A
+    large paste is streamed to the PTY in bounded chunks with backpressure, so
+    the session write queue never silently drops it.
   - `[selection] copy-on-select = false`, `clear-on-copy = false`.
   The pure decisions live in `internal/policy` (clipboard policy, size cap,
   rate limiters, paste rule, sanitization); `internal/platform` performs the
   macOS effects (dialog, notification, beep).
 - Config reload, padding/opacity/background images, per-style font families and
   keybinding profiles are future work.
+- `internal/config` uses `vt.ParseColor` and `vt.DefaultScrollback`, which the
+  layering allows. The coupling means a `vt` color-parser API change is also a
+  config change; record it in the ADR before stabilising `vt`.
 
 ## Error handling
 

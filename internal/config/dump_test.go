@@ -47,6 +47,7 @@ func TestDumpRoundTripCustom(t *testing.T) {
 	cfg.Notifications.Enabled = false
 	cfg.Bell.Sound = false
 	cfg.Paste.Warn = false
+	cfg.Paste.MaxBytes = 8 << 20
 	cfg.Selection = Selection{CopyOnSelect: true, ClearOnCopy: true}
 	cfg.Search = Search{Case: "sensitive"}
 

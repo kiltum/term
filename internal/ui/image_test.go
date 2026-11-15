@@ -73,6 +73,28 @@ func TestHandleImageEventPNGAndReplace(t *testing.T) {
 	}
 }
 
+// An image whose declared dimensions exceed the pixel budget is rejected
+// before decoding and without evicting the placements already on screen.
+func TestHandleImageEventRejectsOverBudgetBeforeDecode(t *testing.T) {
+	a := &appState{}
+	a.handleImageEvent(&vt.ImageEvent{
+		Action: vt.ImagePut, Format: "rgba",
+		Data: []byte{1, 2, 3, 255}, Width: 1, Height: 1,
+		DisplayWidth: 1, DisplayHeight: 1, Cols: 1, Rows: 1,
+	})
+	if len(a.images) != 1 {
+		t.Fatalf("setup images = %d", len(a.images))
+	}
+	a.handleImageEvent(&vt.ImageEvent{
+		Action: vt.ImagePut, Format: "auto",
+		Data: []byte("not an image"), Width: 20000, Height: 20000,
+		DisplayWidth: 1, DisplayHeight: 1, Cols: 1, Rows: 1,
+	})
+	if len(a.images) != 1 {
+		t.Fatalf("rejected image changed placements: %d", len(a.images))
+	}
+}
+
 func TestDecodeInlineImageRGB(t *testing.T) {
 	src, ok := decodeInlineImage(&vt.ImageEvent{
 		Format: "rgb", Data: []byte{255, 0, 0, 0, 255, 0},

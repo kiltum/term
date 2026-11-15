@@ -32,6 +32,13 @@ const (
 	DefaultWindowWidth = 900
 	// DefaultWindowHeight is the initial window height in dp.
 	DefaultWindowHeight = 600
+	// DefaultPasteMaxBytes bounds one clipboard paste. Larger pastes are
+	// truncated only after confirmation.
+	DefaultPasteMaxBytes = 1 << 20
+	// maxConfigPasteBytes is the largest configurable paste. The clipboard is
+	// read into memory and sent through the PTY, so an unbounded value would
+	// let one paste exhaust the process.
+	maxConfigPasteBytes = 256 << 20
 	// DefaultThemeName selects the built-in theme.
 	DefaultThemeName = "default"
 	// DefaultCursorStyle is the initial DECSCUSR style.
@@ -57,6 +64,10 @@ type Window struct {
 	Title  string `toml:"title"`
 	Width  int    `toml:"width"`
 	Height int    `toml:"height"`
+	// QuitOnLastClose exits the process when the last window closes. When
+	// false the app keeps running and a Dock click reopens a window; the quit
+	// action (Cmd+Q) still exits.
+	QuitOnLastClose bool `toml:"quit-on-last-close"`
 }
 
 // Shell selects the program started in the terminal.
@@ -112,6 +123,9 @@ type Paste struct {
 	// Warn warns before sending pastes that contain newlines or control
 	// characters.
 	Warn bool `toml:"warn"`
+	// MaxBytes bounds one paste. A clipboard larger than this is truncated to
+	// the limit only after a confirmation.
+	MaxBytes int `toml:"max-bytes"`
 }
 
 // Search controls scrollback search behavior.
@@ -173,9 +187,10 @@ func Default() Config {
 		Scrollback:       DefaultScrollback,
 		ScrollMultiplier: DefaultScrollMultiplier,
 		Window: Window{
-			Title:  "term",
-			Width:  DefaultWindowWidth,
-			Height: DefaultWindowHeight,
+			Title:           "term",
+			Width:           DefaultWindowWidth,
+			Height:          DefaultWindowHeight,
+			QuitOnLastClose: true,
 		},
 		Shell:       Shell{Args: []string{}},
 		Env:         map[string]string{},
@@ -194,7 +209,7 @@ func Default() Config {
 		},
 		Notifications: Notifications{Enabled: true},
 		Bell:          Bell{Sound: true},
-		Paste:         Paste{Warn: true},
+		Paste:         Paste{Warn: true, MaxBytes: DefaultPasteMaxBytes},
 		Selection:     Selection{},
 		Search:        Search{Case: "smart"},
 	}
@@ -585,6 +600,10 @@ func (c Config) Validate() error {
 	}
 	if c.Window.Width < 100 || c.Window.Width > 10000 || c.Window.Height < 100 || c.Window.Height > 10000 {
 		return fmt.Errorf("config: window width/height must be between 100 and 10000, got %dx%d", c.Window.Width, c.Window.Height)
+	}
+	if c.Paste.MaxBytes < 1024 || c.Paste.MaxBytes > maxConfigPasteBytes {
+		return fmt.Errorf("config: paste.max-bytes must be between 1024 and %d, got %d",
+			maxConfigPasteBytes, c.Paste.MaxBytes)
 	}
 	if c.Shell.WorkingDirectory != "" && strings.ContainsRune(c.Shell.WorkingDirectory, 0) {
 		return fmt.Errorf("config: shell.working-directory contains NUL")

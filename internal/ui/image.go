@@ -92,12 +92,18 @@ func (a *appState) handleImageEvent(ev *vt.ImageEvent) {
 		return
 	}
 
-	src, ok := decodeInlineImage(ev)
-	if !ok {
-		slog.Debug("image decode failed", "format", ev.Format, "bytes", len(ev.Data))
+	if ev.Cols <= 0 || ev.Rows <= 0 {
 		return
 	}
-	if ev.Cols <= 0 || ev.Rows <= 0 {
+	// Reserve the declared pixel budget before decoding. The core reads the
+	// image header and caps it at 16 Mi pixels; a rejected image must not be
+	// decoded (up to 64 MiB of RGBA) on top of an already full budget.
+	declared := ev.Width * ev.Height
+	if declared < 0 {
+		declared = 0
+	}
+	if declared > maxImagePlacementPixels {
+		slog.Debug("image rejected: pixel cap", "width", ev.Width, "height", ev.Height)
 		return
 	}
 	if ev.ID != 0 && ev.PlacementID != 0 {
@@ -111,6 +117,18 @@ func (a *appState) handleImageEvent(ev *vt.ImageEvent) {
 		a.images = kept
 	}
 	a.imagePixels = placementPixels(a.images)
+	for len(a.images) > 0 && (len(a.images) >= maxImagePlacements || a.imagePixels+declared > maxImagePlacementPixels) {
+		// Be a bounded consumer: a client that never deletes images cannot
+		// grow the placement list or decoded-pixel budget without limit.
+		a.imagePixels -= placementPixelsOf(a.images[0])
+		a.images = append(a.images[:0], a.images[1:]...)
+	}
+
+	src, ok := decodeInlineImage(ev)
+	if !ok {
+		slog.Debug("image decode failed", "format", ev.Format, "bytes", len(ev.Data))
+		return
+	}
 	key := ev.Key
 	if key == 0 {
 		a.nextImageID++
@@ -121,12 +139,12 @@ func (a *appState) handleImageEvent(ev *vt.ImageEvent) {
 	}
 	bounds := src.Bounds()
 	pixels := bounds.Dx() * bounds.Dy()
-	if pixels <= 0 {
+	if pixels <= 0 || pixels > maxImagePlacementPixels {
 		return
 	}
+	// The decoded size can be smaller or larger than the header claimed; make
+	// room for the real cost too.
 	for len(a.images) > 0 && (len(a.images) >= maxImagePlacements || a.imagePixels+pixels > maxImagePlacementPixels) {
-		// Be a bounded consumer: a client that never deletes images cannot
-		// grow the placement list or decoded-pixel budget without limit.
 		a.imagePixels -= placementPixelsOf(a.images[0])
 		a.images = append(a.images[:0], a.images[1:]...)
 	}

@@ -127,7 +127,21 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: [FuzzParser, FuzzOSC, FuzzDCS, FuzzAPC]
+        include:
+          - pkg: ./vt
+            target: FuzzParser
+          - pkg: ./vt
+            target: FuzzOSC
+          - pkg: ./vt
+            target: FuzzDCS
+          - pkg: ./vt
+            target: FuzzAPC
+          - pkg: ./internal/themes
+            target: FuzzSniffContent
+          - pkg: ./internal/search
+            target: FuzzFind
+          - pkg: ./internal/config
+            target: FuzzDecode
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -135,7 +149,7 @@ jobs:
           go-version-file: go.mod
           cache: true
       - name: Fuzz ${{ matrix.target }}
-        run: go test ./vt -run '^$' -fuzz '${{ matrix.target }}' -fuzztime 60s
+        run: go test ${{ matrix.pkg }} -run '^$' -fuzz '${{ matrix.target }}' -fuzztime 60s
 
   esctest2:
     # The checkout is a git submodule pinned in .gitmodules, so acquisition is

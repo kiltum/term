@@ -56,9 +56,9 @@ Run flags: `-e <command>`, `-config <path>`, `-font-size <sp>`;
 2. **Every sequence is documented and tested.** Add a row to
    `docs/PROTOCOL.md` and a golden test in the same change. Never mark a
    sequence supported without a test that names it.
-3. **cgo is quarantined.** In M2 it comes only from `internal/ui` via Gio
-   (and future `internal/platform/**` glue). `vt`, `internal/session`,
-   `internal/input` and `internal/render` stay pure Go.
+3. **cgo is quarantined.** It comes from `internal/ui` via Gio and from
+   `internal/platform` macOS glue (AppKit selector and reopen hooks).
+   `vt`, `internal/session`, `internal/input` and `internal/render` stay pure Go.
 4. **No panics in `vt`.** Return errors; wrap with `%w`. Panics are reserved for
    programmer errors in app code and are never reachable from terminal input.
 5. **Hot paths do not allocate per byte or per cell.** Parse into reusable

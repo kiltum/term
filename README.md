@@ -8,8 +8,9 @@ A GPU-accelerated terminal emulator written in Go, targeting macOS first.
 > report set, rectangular and column editing, X11 color spaces, DECSCL
 > conformance, xterm window operations, selection and Cmd+C copy, reflow on
 > resize (including saved cursors), scrollback search, kitty/modifyOtherKeys
-> encoding, OSC 52 policy, notifications, bell, the unsafe-paste warning and
-> inline images (iTerm2 OSC 1337 and kitty graphics) are implemented. The headless esctest2 baseline is
+> encoding, OSC 52 policy, notifications, bell, the unsafe-paste warning, the
+> embedded Dock icon and inline images (iTerm2 OSC 1337 and kitty graphics) are
+> implemented. The headless esctest2 baseline is
 > 526 passed, 41 known xterm bugs, 0 failed, and vttest screen features pass.
 > Remaining before release: recorded benchmarks and release packaging. See
 > [docs/ROADMAP.md](docs/ROADMAP.md).
@@ -69,11 +70,11 @@ Settings cover:
   a kitty `.conf`, Ghostty `.toml`, YAML, iTerm2 `.itermcolors` or Apple
   Terminal `.terminal` theme instead. Inline color keys override the selected
   theme; `selection` sets the highlight accent.
-- **Window and shell** — `[window] title/width/height`, `[shell]
-  program/args/working-directory`, `[env]`, `[cursor] style/blink`.
+- **Window and shell** — `[window] title/width/height/quit-on-last-close`,
+  `[shell] program/args/working-directory`, `[env]`, `[cursor] style/blink`.
 - **Behavior** — `scrollback`, `scroll-multiplier`, `[selection]
   copy-on-select/clear-on-copy/word-chars`, `[clipboard] osc52`,
-  `[notifications]`, `[bell]`, `[paste] warn` and `[search] case`.
+  `[notifications]`, `[bell]`, `[paste] warn/max-bytes` and `[search] case`.
 - **Keybindings** — `[keybindings]` is written action first, for example
   `paste = "cmd+v"`, `new-window = "cmd+n"` or
   `font-increase = ["cmd+equal", "cmd+shift+plus"]`; `"none"` unbinds an

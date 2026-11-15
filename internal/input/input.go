@@ -615,16 +615,26 @@ func EncodeText(text string) []byte { return []byte(text) }
 // EncodePaste wraps text in bracketed-paste markers when the application has
 // enabled them.
 func EncodePaste(text string, bracketed bool) []byte {
+	return EncodePasteBytes([]byte(text), bracketed)
+}
+
+// EncodePasteBytes is EncodePaste without the string conversion. An unbracketed
+// paste returns data itself; the caller must not reuse it. A bracketed paste
+// allocates one payload-sized buffer.
+func EncodePasteBytes(data []byte, bracketed bool) []byte {
 	if !bracketed {
-		return []byte(text)
+		return data
 	}
-	out := make([]byte, 0, len(text)+12)
+	out := make([]byte, 0, len(data)+12)
 	out = append(out, "\x1b[200~"...)
-	out = append(out, text...)
+	out = append(out, data...)
 	out = append(out, "\x1b[201~"...)
 	return out
 }
 
+// encodeRune encodes a Ctrl/Alt combination. Ctrl+punctuation outside the
+// classic ASCII control range has no legacy byte; like xterm it is dropped,
+// and only the kitty keyboard protocol can report it.
 func encodeRune(r rune, mods Mods) []byte {
 	if r == 0 {
 		return nil

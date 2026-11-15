@@ -129,34 +129,45 @@ func normalizeAction(s string) string {
 // ParseKey parses a key specification such as "cmd+shift+pageup" into a
 // canonical key token and its modifier set.
 func ParseKey(spec string) (key string, mods Mods, err error) {
-	if strings.TrimSpace(spec) == "" {
+	display := spec
+	spec = strings.TrimSpace(spec)
+	if spec == "" {
 		return "", 0, fmt.Errorf("keybind: empty key spec")
+	}
+	// "+" is a key, not a separator. A trailing "++" is the usual way to
+	// write a modifier plus the plus key ("ctrl++"), so rewrite it to the
+	// unambiguous "plus" token before splitting.
+	if spec == "+" {
+		return "+", 0, nil
+	}
+	if strings.HasSuffix(spec, "++") {
+		spec = strings.TrimSuffix(spec, "++") + "+plus"
 	}
 
 	for _, raw := range strings.Split(spec, "+") {
 		tok := strings.TrimSpace(raw)
 		if tok == "" {
-			return "", 0, fmt.Errorf("keybind: invalid key spec %q: empty token", spec)
+			return "", 0, fmt.Errorf("keybind: invalid key spec %q: empty token", display)
 		}
 		if m, ok := parseModifier(tok); ok {
 			if mods&m != 0 {
-				return "", 0, fmt.Errorf("keybind: invalid key spec %q: duplicate modifier %q", spec, strings.ToLower(tok))
+				return "", 0, fmt.Errorf("keybind: invalid key spec %q: duplicate modifier %q", display, strings.ToLower(tok))
 			}
 			mods |= m
 			continue
 		}
 		k, ok := canonicalKey(tok)
 		if !ok {
-			return "", 0, fmt.Errorf("keybind: invalid key spec %q: unknown key %q", spec, tok)
+			return "", 0, fmt.Errorf("keybind: invalid key spec %q: unknown key %q", display, tok)
 		}
 		if key != "" {
-			return "", 0, fmt.Errorf("keybind: invalid key spec %q: multiple keys %q and %q", spec, key, k)
+			return "", 0, fmt.Errorf("keybind: invalid key spec %q: multiple keys %q and %q", display, key, k)
 		}
 		key = k
 	}
 
 	if key == "" {
-		return "", 0, fmt.Errorf("keybind: invalid key spec %q: missing key", spec)
+		return "", 0, fmt.Errorf("keybind: invalid key spec %q: missing key", display)
 	}
 	return key, mods, nil
 }

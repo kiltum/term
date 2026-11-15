@@ -8,8 +8,11 @@ in `vt`, `internal/*` and esctest2; this file is the interactive layer.
 ## Build and launch
 
 - [ ] `make fmt-check lint test` passes.
-- [ ] `make run` opens a window with a working shell prompt.
+- [ ] `make run` opens a window with a working shell prompt and the prepared
+      terminal icon in the Dock and the app switcher.
 - [ ] `Cmd+Q` / `Cmd+W` closes cleanly; the child process group is gone.
+- [ ] With `[window] quit-on-last-close = false`, closing the last window keeps
+      the app running; a Dock click opens a new window and `Cmd+Q` exits.
 - [ ] `-e 'printf "hello\n"; read x'` starts that command and exits on Enter.
 - [ ] `-font-size 20`, `-config <file>` and `TERM_DEBUG=1` behave.
 
@@ -39,7 +42,10 @@ in `vt`, `internal/*` and esctest2; this file is the interactive layer.
 - [ ] `Cmd+V` pastes; bracketed-paste applications (`read -e`, `vim`) receive
       `00~`/`01~` markers.
 - [ ] A multiline paste or a paste containing ESC asks for confirmation; Cancel
-      sends nothing and OK sends the original bytes.
+      sends nothing and OK sends the original bytes. A clipboard larger than
+      `[paste] max-bytes` also asks before sending the truncated prefix.
+- [ ] With `max-bytes` raised, paste a large payload into `cat > /tmp/paste-test`;
+      the whole payload arrives and the UI stays responsive while it streams.
 - [ ] Focus in/out is reported when the application enables DECSET 1004.
 
 ## Clipboard, notifications and bell
@@ -69,6 +75,8 @@ in `vt`, `internal/*` and esctest2; this file is the interactive layer.
 - [ ] Option/IME-composed text still inserts the composed character; no
       duplicate characters appear under kitty flag 8.
 - [ ] `vim`, `htop`, `less`, `fzf`, `tmux` and the shell all behave normally.
+- [ ] `mc` receives Ctrl+O/I/D (panel toggle, tab, delete) without the macOS
+      system alert sound; the terminal's own BEL still sounds.
 
 ## Search and keybindings
 

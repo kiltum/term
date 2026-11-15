@@ -236,6 +236,12 @@ func (s *Screen) csiGreater(params [][]int, final byte) {
 	case 'u': // kitty keyboard: push flags
 		if len(s.kittyStack) < 16 {
 			s.kittyStack = append(s.kittyStack, s.modes.KittyKeyboardFlags)
+		} else {
+			// A full stack drops the oldest entry rather than silently failing
+			// the push. The flags below still take effect, and a later pop
+			// restores the previous set instead of a stale base value.
+			copy(s.kittyStack, s.kittyStack[1:])
+			s.kittyStack[len(s.kittyStack)-1] = s.modes.KittyKeyboardFlags
 		}
 		s.modes.KittyKeyboardFlags = param(params, 0, 0)
 	}
@@ -271,6 +277,10 @@ func (s *Screen) csiLess(params [][]int, final byte) {
 	}
 	if n > len(s.kittyStack) {
 		n = len(s.kittyStack)
+	}
+	if n == 0 {
+		// Popping an empty stack leaves the current flags alone.
+		return
 	}
 	flags := 0
 	for i := 0; i < n; i++ {

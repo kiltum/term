@@ -65,6 +65,10 @@ func Dump(c Config) string {
 	b.WriteString("# Initial window size in device-independent pixels.\n")
 	value(&b, c.Window.Width != defaults.Window.Width, "width = %d", c.Window.Width)
 	value(&b, c.Window.Height != defaults.Window.Height, "height = %d", c.Window.Height)
+	b.WriteString("# Exit when the last window closes. When false the app stays running\n")
+	b.WriteString("# and a Dock click opens a new window; the quit action still exits.\n")
+	value(&b, c.Window.QuitOnLastClose != defaults.Window.QuitOnLastClose,
+		"quit-on-last-close = %t", c.Window.QuitOnLastClose)
 	b.WriteString("\n")
 
 	b.WriteString("[shell]\n")
@@ -142,6 +146,9 @@ func Dump(c Config) string {
 	b.WriteString("# Ask before sending a paste containing newlines or control\n")
 	b.WriteString("# characters.\n")
 	value(&b, c.Paste.Warn != defaults.Paste.Warn, "warn = %t", c.Paste.Warn)
+	b.WriteString("# Largest clipboard paste in bytes. A larger paste is truncated to\n")
+	b.WriteString("# this limit only after confirmation. 1024 to 268435456.\n")
+	value(&b, c.Paste.MaxBytes != defaults.Paste.MaxBytes, "max-bytes = %d", c.Paste.MaxBytes)
 	b.WriteString("\n")
 
 	b.WriteString("[selection]\n")

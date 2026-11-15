@@ -48,6 +48,21 @@ func newLine(cols int, blank Cell) Line {
 	return Line{Cells: cells, ExitCode: -1}
 }
 
+// resetLine reuses a cell slice for a fresh blank line, allocating only when
+// the recycled storage is too small. Scrolling hands the evicted line back so
+// a `yes`-style flood does not allocate one row per line.
+func resetLine(cells []Cell, cols int, blank Cell) Line {
+	if cap(cells) < cols {
+		cells = make([]Cell, cols)
+	} else {
+		cells = cells[:cols]
+	}
+	for i := range cells {
+		cells[i] = blank
+	}
+	return Line{Cells: cells, ExitCode: -1}
+}
+
 func newGrid(cols, rows int, blank Cell) grid {
 	g := grid{cols: cols, rows: rows, lines: make([]Line, rows)}
 	for i := range g.lines {
@@ -67,17 +82,22 @@ type scrollback struct {
 	total int
 }
 
-func (r *scrollback) push(l Line) {
+// push adds l and returns the line whose cell storage became unreferenced, if
+// any. A ring-buffer eviction and a disabled scrollback both free a row that
+// the caller can recycle instead of allocating a fresh one.
+func (r *scrollback) push(l Line) *Line {
 	r.total++
 	if r.max <= 0 {
-		return
+		return &l
 	}
 	if len(r.lines) < r.max {
 		r.lines = append(r.lines, l)
-		return
+		return nil
 	}
+	old := r.lines[r.start]
 	r.lines[r.start] = l
 	r.start = (r.start + 1) % r.max
+	return &old
 }
 
 func (r *scrollback) len() int { return len(r.lines) }
@@ -274,6 +294,14 @@ type Screen struct {
 
 	cellW, cellH int
 	kittyStack   []int
+
+	// Scratch buffers reused by scrolling, damage extraction and reflow. They
+	// are owned by the screen and never returned to callers except through the
+	// documented TakeDamage lifetime.
+	linePool   []Line
+	damageRows []int
+	reflowAll  []Line
+	reflowOut  []Line
 }
 
 // New creates a screen of the given size. The minimum is 1x1.
@@ -324,6 +352,9 @@ func (s *Screen) Cursor() Cursor {
 
 // Modes returns a copy of the current mode state.
 func (s *Screen) Modes() Modes { return s.modes }
+
+// ReverseVideo reports whether DECSCNM (mode 5) is set.
+func (s *Screen) ReverseVideo() bool { return s.modes.ReverseVideo }
 
 // Title returns the last title set by OSC 0/2.
 func (s *Screen) Title() string { return s.title }
@@ -499,16 +530,19 @@ func (s *Screen) ScrollbackExitCode(i int) int {
 // only ever grows during normal output and lets selection code notice eviction.
 func (s *Screen) ScrollbackTotal() int { return s.scrollback.total }
 
-// TakeDamage returns changed rows and resets the damage set.
+// TakeDamage returns changed rows and resets the damage set. The Rows slice is
+// owned by the screen and remains valid until the next TakeDamage call; callers
+// that need to keep it must copy.
 func (s *Screen) TakeDamage() Damage {
 	d := Damage{Full: s.fullDirty}
 	if !d.Full {
-		d.Rows = make([]int, 0, len(s.dirty))
+		s.damageRows = s.damageRows[:0]
 		for y, dirty := range s.dirty {
 			if dirty {
-				d.Rows = append(d.Rows, y)
+				s.damageRows = append(s.damageRows, y)
 			}
 		}
+		d.Rows = s.damageRows
 	}
 	s.fullDirty = false
 	clear(s.dirty)
@@ -948,6 +982,31 @@ func (s *Screen) moveBack(n int) {
 	if limit := s.cols * s.rows; n > limit {
 		n = limit
 	}
+	if n < 1 {
+		return
+	}
+	// Fast path for the common full-screen cursor with no pending wrap. Reverse
+	// wrap walks the screen cyclically; without it CUB stops at the left edge
+	// of the current row instead of crossing into the previous one.
+	if s.left == 0 && s.right == s.cols-1 && s.top == 0 && s.bottom == s.rows-1 &&
+		!s.cursor.pendingWrap && !s.suppressRevWrap {
+		total := s.cols * s.rows
+		pos := s.cursor.y*s.cols + s.cursor.x
+		oldY := s.cursor.y
+		if s.modes.ReverseWrap && s.modes.AutoWrap {
+			pos = ((pos-n)%total + total) % total
+		} else if rowStart := s.cursor.y * s.cols; pos-n < rowStart {
+			pos = rowStart
+		} else {
+			pos -= n
+		}
+		y, x := pos/s.cols, pos%s.cols
+		s.cursor.x, s.cursor.y = x, y
+		s.pending.valid = false
+		s.markRow(oldY)
+		s.markRow(y)
+		return
+	}
 	for i := 0; i < n; i++ {
 		s.backspace()
 	}
@@ -1127,12 +1186,33 @@ func (s *Screen) scrollUp(n int) {
 		return
 	}
 	fullScreen := top == 0 && bottom == g.rows-1
-	for i := 0; i < n; i++ {
-		if fullScreen && !s.usingAlt {
-			s.scrollback.push(g.lines[top])
+	blank := s.lineBlankCell()
+
+	// Collect the rows whose cell storage becomes unreferenced. A full-screen
+	// primary scroll hands its top rows to the scrollback (which may evict an
+	// older line); every other scroll drops its top rows. Reusing those cells
+	// removes one row allocation per scrolled line.
+	s.linePool = s.linePool[:0]
+	if fullScreen && !s.usingAlt {
+		// Every old row either moves up or goes to the scrollback, so only an
+		// evicted (or dropped, when scrollback is disabled) line is free.
+		for i := 0; i < n; i++ {
+			if evicted := s.scrollback.push(g.lines[top+i]); evicted != nil {
+				s.linePool = append(s.linePool, *evicted)
+			}
 		}
-		copy(g.lines[top:bottom], g.lines[top+1:bottom+1])
-		g.lines[bottom] = newLine(g.cols, s.lineBlankCell())
+	} else {
+		s.linePool = append(s.linePool, g.lines[top:top+n]...)
+	}
+
+	copy(g.lines[top:bottom+1-n], g.lines[top+n:bottom+1])
+	for i := 0; i < n; i++ {
+		y := bottom - n + 1 + i
+		if i < len(s.linePool) {
+			g.lines[y] = resetLine(s.linePool[i].Cells, g.cols, blank)
+		} else {
+			g.lines[y] = newLine(g.cols, blank)
+		}
 	}
 	s.markRows(top, bottom)
 }
@@ -1160,23 +1240,36 @@ func (s *Screen) scrollDown(n int) {
 		s.scrollRegionDown(g, top, bottom, n)
 		return
 	}
+	blank := s.lineBlankCell()
+	// The bottom rows are shifted out of the grid and freed; reuse their cells
+	// for the blank rows opening at the top.
+	s.linePool = s.linePool[:0]
+	s.linePool = append(s.linePool, g.lines[bottom-n+1:bottom+1]...)
+	copy(g.lines[top+n:bottom+1], g.lines[top:bottom+1-n])
 	for i := 0; i < n; i++ {
-		copy(g.lines[top+1:bottom+1], g.lines[top:bottom])
-		g.lines[top] = newLine(g.cols, s.lineBlankCell())
+		y := top + i
+		if i < len(s.linePool) {
+			g.lines[y] = resetLine(s.linePool[i].Cells, g.cols, blank)
+		} else {
+			g.lines[y] = newLine(g.cols, blank)
+		}
 	}
 	s.markRows(top, bottom)
 }
 
 // scrollRegionUp shifts only the left/right margin columns, preserving cells
-// outside the margins on each row.
+// outside the margins on each row. The rows move as a block, so the cost is one
+// pass over the region regardless of n.
 func (s *Screen) scrollRegionUp(g *grid, top, bottom, n int) {
 	blank := s.lineBlankCell()
-	for i := 0; i < n; i++ {
-		for y := top; y < bottom; y++ {
-			copy(g.lines[y].Cells[s.left:s.right+1], g.lines[y+1].Cells[s.left:s.right+1])
-		}
-		for x := s.left; x <= s.right && x < g.cols; x++ {
-			g.lines[bottom].Cells[x] = blank
+	left, right := s.left, s.right
+	for y := top; y <= bottom-n; y++ {
+		copy(g.lines[y].Cells[left:right+1], g.lines[y+n].Cells[left:right+1])
+	}
+	for y := bottom - n + 1; y <= bottom; y++ {
+		row := g.lines[y].Cells
+		for x := left; x <= right && x < len(row); x++ {
+			row[x] = blank
 		}
 	}
 	for y := top; y <= bottom; y++ {
@@ -1188,12 +1281,14 @@ func (s *Screen) scrollRegionUp(g *grid, top, bottom, n int) {
 // scrollRegionDown is the reverse of scrollRegionUp.
 func (s *Screen) scrollRegionDown(g *grid, top, bottom, n int) {
 	blank := s.lineBlankCell()
-	for i := 0; i < n; i++ {
-		for y := bottom; y > top; y-- {
-			copy(g.lines[y].Cells[s.left:s.right+1], g.lines[y-1].Cells[s.left:s.right+1])
-		}
-		for x := s.left; x <= s.right && x < g.cols; x++ {
-			g.lines[top].Cells[x] = blank
+	left, right := s.left, s.right
+	for y := bottom; y >= top+n; y-- {
+		copy(g.lines[y].Cells[left:right+1], g.lines[y-n].Cells[left:right+1])
+	}
+	for y := top; y < top+n; y++ {
+		row := g.lines[y].Cells
+		for x := left; x <= right && x < len(row); x++ {
+			row[x] = blank
 		}
 	}
 	for y := top; y <= bottom; y++ {
@@ -2052,7 +2147,10 @@ type reflowAnchor struct {
 func (s *Screen) reflowPrimary(cols, rows int, live, saved reflowCursor, extra []reflowCursor) (liveY, liveX, savedY, savedX int, extraOut []reflowCursor) {
 	blank := defaultBlankCell()
 	sbLen := s.scrollback.len()
-	all := make([]Line, 0, sbLen+len(s.primary.lines))
+	all := s.reflowAll[:0]
+	if cap(all) < sbLen+len(s.primary.lines) {
+		all = make([]Line, 0, sbLen+len(s.primary.lines))
+	}
 	for i := 0; i < sbLen; i++ {
 		all = append(all, *s.scrollback.at(i))
 	}
@@ -2071,7 +2169,10 @@ func (s *Screen) reflowPrimary(cols, rows int, live, saved reflowCursor, extra [
 		savedAbs = sbLen + y
 	}
 
-	out := make([]Line, 0, len(all))
+	out := s.reflowOut[:0]
+	if cap(out) < len(all) {
+		out = make([]Line, 0, len(all))
+	}
 	cursorLine, cursorCol := -1, -1
 	savedLine, savedCol := -1, -1
 	extraOut = make([]reflowCursor, len(extra))
@@ -2284,6 +2385,12 @@ func (s *Screen) reflowPrimary(cols, rows int, live, saved reflowCursor, extra [
 			savedX--
 		}
 	}
+	// Release the source cell references but keep the line arrays for the next
+	// resize.
+	clear(all)
+	s.reflowAll = all[:0]
+	clear(out)
+	s.reflowOut = out[:0]
 	return liveY, liveX, savedY, savedX, extraOut
 }
 
@@ -2332,14 +2439,28 @@ func reflowCells(src []Cell, cols int, blank Cell, anchors []reflowAnchor) (rows
 	for i := range anchors {
 		anchors[i].row, anchors[i].col = -1, -1
 	}
-	rows = make([][]Cell, 0, (len(src)+cols-1)/cols+1)
-	row := make([]Cell, 0, cols)
+	// The rows of one logical line share a single backing array. A full-screen
+	// rewrap would otherwise allocate one cell slice per output row.
+	perRow := cols
+	if perRow > 1 {
+		perRow--
+	}
+	maxRows := len(src)/max(perRow, 1) + 2
+	backing := make([]Cell, maxRows*cols)
+	rows = make([][]Cell, 0, maxRows)
+	used := 0
+	row := backing[0:0:cols]
 	flush := func() {
 		for len(row) < cols {
 			row = append(row, blank)
 		}
 		rows = append(rows, row)
-		row = make([]Cell, 0, cols)
+		used += cols
+		if used+cols <= len(backing) {
+			row = backing[used : used : used+cols]
+		} else {
+			row = make([]Cell, 0, cols)
+		}
 	}
 	mark := func(i int) {
 		for a := range anchors {

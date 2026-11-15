@@ -23,6 +23,12 @@ func TestDefault(t *testing.T) {
 	if !cfg.Notifications.Enabled || !cfg.Bell.Sound || !cfg.Paste.Warn {
 		t.Fatalf("safety defaults = %+v %+v %+v", cfg.Notifications, cfg.Bell, cfg.Paste)
 	}
+	if cfg.Paste.MaxBytes != DefaultPasteMaxBytes {
+		t.Fatalf("paste.max-bytes default = %d", cfg.Paste.MaxBytes)
+	}
+	if !cfg.Window.QuitOnLastClose {
+		t.Fatal("quit-on-last-close should default to true")
+	}
 	if err := cfg.Validate(); err != nil {
 		t.Fatal(err)
 	}
@@ -51,6 +57,34 @@ warn = false
 	}
 	if cfg.Notifications.Enabled || cfg.Bell.Sound || cfg.Paste.Warn {
 		t.Fatalf("booleans not overridden: %+v %+v %+v", cfg.Notifications, cfg.Bell, cfg.Paste)
+	}
+}
+
+func TestParsePasteLimitAndWindowLifecycle(t *testing.T) {
+	cfg, err := Parse([]byte(`
+[paste]
+max-bytes = 8388608
+
+[window]
+quit-on-last-close = false
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Paste.MaxBytes != 8<<20 {
+		t.Fatalf("paste.max-bytes = %d", cfg.Paste.MaxBytes)
+	}
+	if cfg.Window.QuitOnLastClose {
+		t.Fatal("window.quit-on-last-close was not disabled")
+	}
+
+	// The limit is bounded: neither an unbounded nor a tiny value is valid.
+	for _, bad := range []int{0, 1023, maxConfigPasteBytes + 1} {
+		cfg := Default()
+		cfg.Paste.MaxBytes = bad
+		if err := cfg.Validate(); err == nil {
+			t.Fatalf("paste.max-bytes = %d was accepted", bad)
+		}
 	}
 }
 

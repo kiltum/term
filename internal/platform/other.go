@@ -33,3 +33,10 @@ func (unsupportedSystem) OpenURL(string) error { return ErrUnsupported }
 func PromptText(string, string) (string, bool, error) {
 	return "", false, ErrUnsupported
 }
+
+// SetReopenHandler is a no-op where the window system has no reopen
+// notification.
+func SetReopenHandler(func()) {}
+
+// SetAppIcon reports ErrUnsupported on platforms without a runtime app icon.
+func SetAppIcon([]byte) error { return ErrUnsupported }

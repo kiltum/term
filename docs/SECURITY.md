@@ -11,15 +11,15 @@ untrusted input.
 |---|---|---|
 | OSC 52 clipboard write | Exfiltration, clipboard poisoning | Ask, with payload size cap; configurable `ask`/`allow`/`deny` |
 | OSC 52 clipboard read (`?`) | Silent exfiltration | **Deny**, not configurable in v1 |
-| OSC 8 hyperlinks | Phishing via misleading display text | Parsed and stored; never opened in v1. Scheme allowlist, visible underline and activation are planned (see below) |
+| OSC 8 hyperlinks | Phishing via misleading display text | `http`/`https`/`mailto` only; sanitized, underlined, and opened only after a confirmation that shows the full URI |
 | OSC 9 / 777 notifications | Spam, spoofed system notices | Rate-limited, sanitized, labeled with the session name |
-| OSC 1337 / kitty graphics | Memory exhaustion, decompression bombs, local file reads | Dimension and byte caps; inline transfers only; file/shared-memory transfers refused; rejected images discarded |
+| OSC 1337 / kitty graphics | Memory exhaustion, decompression bombs, local file reads | Dimension and byte caps; inline transfers only; file/shared-memory transfers refused; rejected images discarded; decode budget checked before decoding |
 | OSC 50 font change | UI spoofing / font bugs | v2; requires explicit opt-in |
-| OSC 7 cwd | Misleading shell integration | Accepted for display only; never used for privileged actions |
+| OSC 7 cwd | Misleading shell integration | Accepted for display only; sanitized and capped; never used for privileged actions |
 | DCS DECUDK | Keystroke injection | **Disabled** |
 | PM (`ESC ^`) | Smuggling | Consumed and discarded |
-| Paste | Accidental command execution | Bracketed paste; multiline/control-char paste warns |
-| URL opening | Command execution via unusual schemes | Not implemented in v1; links are never opened |
+| Paste | Accidental command execution | Bracketed paste; multiline/control-char paste warns; an oversized paste is truncated only after an explicit confirmation |
+| URL opening | Command execution via unusual schemes | Scheme allowlist, sanitized URI, Command/Ctrl-click confirmation, backend re-check |
 | Config | Code execution | TOML data only; no scripting in v1 |
 
 ## Sequence handling
@@ -51,8 +51,10 @@ stripped at ingest.
 Link cells are underlined by the renderer. A platform-shortcut click
 (Command-click on macOS, Ctrl-click elsewhere) resolves the link under the
 pointer and shows the full URI in a confirmation dialog before calling the
-system handler. Nothing is auto-opened, and the platform backend re-checks the
-scheme. The link reference survives reflow and copy.
+system handler. On platforms where the shortcut is Ctrl, a mouse-aware
+application keeps Ctrl-click and the terminal does not intercept it. Nothing
+is auto-opened, and the platform backend re-checks the scheme. The link
+reference survives reflow and copy.
 
 ## Images and graphics protocols
 
@@ -81,6 +83,11 @@ scheme. The link reference survives reflow and copy.
   other C0 control other than horizontal tab, plus DEL. Tabs and printable
   UTF-8 do not warn. Bracketed paste does not suppress the warning, because the
   unsafe bytes are still delivered to the application in one chunk.
+- A clipboard larger than `[paste] max-bytes` (default 1 MiB, capped at
+  256 MiB) is truncated only after a confirmation that says so; it is never
+  silently shortened into a well-formed but corrupted paste. An accepted large
+  paste is streamed to the PTY in bounded chunks with backpressure so the
+  session writer's queue cannot silently drop part of it.
 - Paste is never converted into key presses (no synthetic Enter).
 
 ## Notifications and title changes

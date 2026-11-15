@@ -274,6 +274,29 @@ func TestNotifySanitizesAndWrapperError(t *testing.T) {
 	}
 }
 
+func TestSilenceUnhandledSelectors(t *testing.T) {
+	// Idempotent; the app calls it from Default on every window.
+	silenceUnhandledSelectors()
+	silenceUnhandledSelectors()
+	if !selectorOverrideInstalled() {
+		t.Fatal("NSWindow doCommandBySelector override is not installed")
+	}
+}
+
+func TestReopenHandler(t *testing.T) {
+	called := 0
+	SetReopenHandler(func() { called++ })
+	termGoReopen()
+	if called != 1 {
+		t.Fatalf("reopen handler called %d times", called)
+	}
+	SetReopenHandler(nil)
+	termGoReopen()
+	if called != 1 {
+		t.Fatal("nil reopen handler was called")
+	}
+}
+
 func TestBeep(t *testing.T) {
 	r := &recordingRunner{}
 	sys := &darwinSystem{run: r.run}

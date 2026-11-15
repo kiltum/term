@@ -29,5 +29,8 @@ func TestPasteNeedsWarning(t *testing.T) {
 		if got := PasteNeedsWarning(tc.text, tc.bracketed); got != tc.want {
 			t.Errorf("%s: PasteNeedsWarning(%q, %v) = %v, want %v", tc.name, tc.text, tc.bracketed, got, tc.want)
 		}
+		if got := PasteNeedsWarningBytes([]byte(tc.text), tc.bracketed); got != tc.want {
+			t.Errorf("%s: PasteNeedsWarningBytes(%q, %v) = %v, want %v", tc.name, tc.text, tc.bracketed, got, tc.want)
+		}
 	}
 }
