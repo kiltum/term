@@ -274,6 +274,12 @@ func runeWidth(r rune) uint8 {
 		}
 		return 1
 	}
+	// Regional indicators are width 1 each; a pair forms a width-2 flag when
+	// clustering is enabled. uniseg reports 2 for a lone indicator, which
+	// disagrees with line editors that use wcwidth.
+	if r >= 0x1F1E6 && r <= 0x1F1FF {
+		return 1
+	}
 	// Fast path for East Asian wide characters; uniseg handles emoji,
 	// variation selectors and the remaining ambiguous cases.
 	if isWideRune(r) {

@@ -506,6 +506,26 @@ func TestRendererScrollbackView(t *testing.T) {
 	}
 }
 
+func TestRendererWideCursor(t *testing.T) {
+	s := vt.New(5, 1)
+	s.Write([]byte("界"))
+	r, cw, ch := testRenderer(t, s, 16)
+	defer r.Close()
+
+	for _, col := range []int{1, 2} { // lead cell, then continuation cell
+		s.Write([]byte("\x1b[1;" + string(rune('0'+col)) + "H"))
+		r.Draw(s, vt.Damage{Full: true}, View{CursorOn: false})
+		off0 := r.Image().RGBAAt(cw/2, ch/2)
+		off1 := r.Image().RGBAAt(cw+cw/2, ch/2)
+		r.Draw(s, vt.Damage{Full: true}, View{CursorOn: true})
+		on0 := r.Image().RGBAAt(cw/2, ch/2)
+		on1 := r.Image().RGBAAt(cw+cw/2, ch/2)
+		if on0 == off0 || on1 == off1 {
+			t.Fatalf("cursor at column %d did not cover both halves of the wide glyph", col)
+		}
+	}
+}
+
 func TestRendererCursorBlink(t *testing.T) {
 	s := vt.New(5, 2)
 	r, cw, ch := testRenderer(t, s, 16)

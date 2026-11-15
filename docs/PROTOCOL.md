@@ -214,7 +214,7 @@ machine-checked test. Rows marked v2 are not implemented yet.
 | ALT1039 | 1039 | Alt sends ESC (variant) | Follow xterm semantics | v1 |
 | BRACKETPASTE | 2004 | Bracketed paste | | v1 |
 | SYNCOUT | 2026 | Synchronized output | Buffer frames; safety timeout | v1 |
-| GRAPHEME | 2027 | Grapheme clustering | Cluster-per-cell width | v1 |
+| GRAPHEME | 2027 | Grapheme clustering | Off by default, matching xterm; when set, a cell stores a cluster and wide sequences occupy the cluster width. With it reset, widths follow wcwidth: regional indicators are one column each, ZWJ/combining marks are zero-width, and flag/ZWJ sequences stay separate cells so line editors stay aligned | v1 |
 | INBAND-RESIZE | 2048 | In-band resize reports | | v2 |
 
 ## ANSI modes (`CSI Ps h/l`)

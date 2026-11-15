@@ -1359,7 +1359,21 @@ func (r *Renderer) drawCursor(s ScreenSource, def vt.Color) {
 	}
 	x0 := cur.X * r.cellW
 	y0 := cur.Y * r.cellH
-	rect := image.Rect(x0, y0, x0+r.cellW, y0+r.cellH)
+	// A wide glyph gets a wide cursor. If the cursor sits on the continuation
+	// cell, cover the base cell instead of half a glyph.
+	cw := r.cellW
+	if cells := s.Row(cur.Y); cur.X < len(cells) {
+		switch cells[cur.X].Width {
+		case 2:
+			cw = 2 * r.cellW
+		case 0:
+			if cur.X > 0 {
+				x0 -= r.cellW
+				cw = 2 * r.cellW
+			}
+		}
+	}
+	rect := image.Rect(x0, y0, x0+cw, y0+r.cellH)
 	c := resolve(s, def, vt.RGBColor(0xff, 0xff, 0xff))
 
 	switch cur.Style {
@@ -1370,7 +1384,7 @@ func (r *Renderer) drawCursor(s ScreenSource, def vt.Color) {
 		if h < 2 {
 			h = 2
 		}
-		fillRect(r.img, image.Rect(x0, y0+r.cellH-h, x0+r.cellW, y0+r.cellH), c)
+		fillRect(r.img, image.Rect(x0, y0+r.cellH-h, x0+cw, y0+r.cellH), c)
 	case vt.CursorBar:
 		w := r.cellW / 6
 		if w < 2 {

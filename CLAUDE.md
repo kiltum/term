@@ -85,7 +85,10 @@ Run flags: `-e <command>`, `-config <path>`, `-font-size <sp>`;
 - A wide character occupies two cells: the second is a continuation cell. Never
   render or copy it independently; edits must clear both halves.
 - Grapheme clusters (ZWJ emoji, combining marks, flags) can span several runes;
-  a cell stores a cluster, not a rune, when mode 2027 is enabled.
+  a cell stores a cluster, not a rune, when mode 2027 is enabled. Mode 2027 is
+  off by default (xterm-compatible): widths follow wcwidth, regional indicators
+  are one column each, and zero-width marks attach without consuming a cell so
+  line editors stay aligned. Cursors over wide cells span both columns.
 - Synchronized output (DECSET 2026) means "do not present until reset": buffer
   damage, do not drop it.
 - macOS: plain and Option-composed characters arrive through `key.EditEvent`;

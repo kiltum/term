@@ -93,6 +93,14 @@ Rules:
 - Cell: rune or grapheme-cluster reference, foreground/background/underline
   colors, an attribute bitset, and a width marker (`1`, `2`, or wide
   continuation).
+- Grapheme clustering is mode 2027 and is **off by default**, as in xterm. With
+  it reset, widths follow wcwidth: regional indicators are one column each,
+  zero-width marks do not consume a cell, and flag/ZWJ sequences remain
+  separate cells. This keeps line editors (fish, readline) aligned with the
+  grid. An application can enable 2027 to store flag/ZWJ sequences as one
+  width-two cluster.
+- The renderer draws a wide cell's cursor across both columns instead of using
+  a single-cell cursor.
 - Colors are a tagged union: default, palette index (0–255), or RGB. The 16
   base palette entries are theme-provided.
 - Lines carry flags (wrapped, prompt marker) needed for reflow and OSC 133.

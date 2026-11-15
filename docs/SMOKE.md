@@ -44,6 +44,15 @@ in `vt`, `internal/*` and esctest2; this file is the interactive layer.
 - [ ] A multiline paste or a paste containing ESC asks for confirmation; Cancel
       sends nothing and OK sends the original bytes. A clipboard larger than
       `[paste] max-bytes` also asks before sending the truncated prefix.
+- [ ] A wide glyph (CJK or emoji) has a full-width cursor over both columns,
+      not a half-width block. Placing the cursor on the continuation column
+      still highlights the whole glyph.
+- [ ] In fish, paste `tests/emoji.sh`'s sequence, move into it and insert
+      characters between the regional indicators or family components: the
+      cells stay aligned and no neighbouring runes disappear. Mode 2027 is off
+      by default; enabling it (`printf '\e[?2027h'`) combines flags/ZWJ
+      sequences into one width-two cell and is intended for apps that calculate
+      grapheme widths.
 - [ ] With `max-bytes` raised, paste a large payload into `cat > /tmp/paste-test`;
       the whole payload arrives and the UI stays responsive while it streams.
 - [ ] Focus in/out is reported when the application enables DECSET 1004.

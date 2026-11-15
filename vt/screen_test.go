@@ -75,6 +75,7 @@ func TestWideCharacterWrapsAtLastColumn(t *testing.T) {
 
 func TestCombiningMark(t *testing.T) {
 	tm := newTerm(5, 2)
+	tm.write("\x1b[?2027h")
 	tm.write("é")
 	c := tm.s.CellAt(0, 0)
 	if got := tm.s.CellText(c); got != "é" {
@@ -93,6 +94,7 @@ func TestCombiningMark(t *testing.T) {
 
 func TestEmojiZWJCluster(t *testing.T) {
 	tm := newTerm(10, 2)
+	tm.write("\x1b[?2027h")
 	emoji := "👨‍👩‍👧"
 	tm.write(emoji)
 	c := tm.s.CellAt(0, 0)
@@ -508,6 +510,7 @@ func TestResizeReflowPreservesCells(t *testing.T) {
 // TestResizeReflowGraphemeCluster checks a multi-rune cluster remains one cell.
 func TestResizeReflowGraphemeCluster(t *testing.T) {
 	tm := newTerm(4, 2)
+	tm.write("\x1b[?2027h")
 	tm.write("abcdéfg") // "e" + combining acute is one cluster
 	cluster := "é"
 	tm.s.Resize(3, 2)
@@ -1232,8 +1235,36 @@ func TestScrollClearsPendingCluster(t *testing.T) {
 	}
 }
 
+func TestFlagClusterWidth(t *testing.T) {
+	// Line editors use wcwidth: each regional indicator is one column, and a
+	// flag pair occupies two. With mode 2027 the pair is one two-cell cluster;
+	// without it the two indicators stay separate one-cell glyphs.
+	tm := newTerm(5, 1)
+	tm.write("\x1b[?2027h")
+	tm.write("🇺🇦")
+	if c := tm.s.Cursor(); c.X != 2 {
+		t.Fatalf("clustered flag cursor = %+v, want x=2", c)
+	}
+	if c := tm.s.CellAt(0, 0); c.Width != 2 || c.Cluster == 0 {
+		t.Fatalf("clustered flag cell = %+v", c)
+	}
+
+	tm = newTerm(5, 1)
+	tm.write("🇺🇦")
+	if c := tm.s.Cursor(); c.X != 2 {
+		t.Fatalf("unclustered flag cursor = %+v, want x=2", c)
+	}
+	if c := tm.s.CellAt(0, 0); c.Width != 1 || c.Rune != 0x1F1FA {
+		t.Fatalf("first indicator = %+v", c)
+	}
+	if c := tm.s.CellAt(1, 0); c.Width != 1 || c.Rune != 0x1F1E6 {
+		t.Fatalf("second indicator = %+v", c)
+	}
+}
+
 func TestGraphemeClusteringMode(t *testing.T) {
 	tm := newTerm(5, 1)
+	tm.write("\x1b[?2027h")
 	tm.write("é")
 	if c := tm.s.Cursor(); c.X != 1 {
 		t.Fatalf("clustered cursor = %+v, want x=1", c)
@@ -1245,19 +1276,17 @@ func TestGraphemeClusteringMode(t *testing.T) {
 	tm = newTerm(5, 1)
 	tm.write("\x1b[?2027l")
 	tm.write("é")
-	if c := tm.s.Cursor(); c.X != 2 {
-		t.Fatalf("unclustered cursor = %+v, want x=2", c)
+	if c := tm.s.Cursor(); c.X != 1 {
+		t.Fatalf("unclustered cursor = %+v, want x=1 (zero-width mark)", c)
 	}
-	if got := tm.s.CellAt(0, 0).Cluster; got != 0 {
-		t.Fatalf("mode 2027 reset still formed a cluster id %d", got)
-	}
-	if got := tm.s.CellAt(1, 0).Rune; got != 0x301 {
-		t.Fatalf("combining mark cell = %q", got)
+	if got := tm.s.CellAt(1, 0).Rune; got == 0x301 {
+		t.Fatal("zero-width mark consumed a cell")
 	}
 }
 
 func TestClusterWideningClearsWideContinuation(t *testing.T) {
 	tm := newTerm(4, 1)
+	tm.write("\x1b[?2027h")
 	tm.write("\x1b[1;2H")
 	tm.write("界") // wide glyph at columns 1 and 2
 	tm.write("\x1b[1;1H")

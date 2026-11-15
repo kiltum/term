@@ -642,7 +642,7 @@ func (s *Screen) resetState() {
 		AutoWrap:           true,
 		Autorepeat:         true,
 		CursorVisible:      true,
-		GraphemeClustering: true,
+		GraphemeClustering: false,
 		MouseEncoding:      MouseEncodingX10,
 	}
 	s.pen.Reset()
@@ -726,7 +726,7 @@ func (s *Screen) softReset() {
 		AutoWrap:           true,
 		Autorepeat:         true,
 		CursorVisible:      true,
-		GraphemeClustering: true,
+		GraphemeClustering: false,
 		MouseMode:          mouse,
 		MouseEncoding:      enc,
 	}
@@ -1646,13 +1646,13 @@ func (s *Screen) printRune(r rune) {
 				return
 			}
 		}
-		// A combining mark with no pending base attaches to the cell under
-		// the cursor, blank or not; if there is no cell it can join (a
-		// continuation column), xterm stores it as a one-cell grapheme.
-		if s.modes.GraphemeClustering && s.attachCombining(r) {
+		// A zero-width mark joins the cell under the cursor without occupying a
+		// column, whether or not grapheme clustering is enabled. This matches
+		// wcwidth and keeps line editors' cursor math aligned.
+		if s.attachCombining(r) {
 			return
 		}
-		s.placeText(r, string(r), 1)
+		// No cell to attach to: drop it rather than consume a column.
 		return
 	}
 	s.placeText(r, "", w)

@@ -1,6 +1,6 @@
 size 12x5
 cursor x=1 y=0 visible=true style=0 blink=false
-modes appcursor=false appkeypad=false reverse=false origin=false wrap=true insert=false newline=false alt=false bracket=false focus=false sync=false grapheme=true mouse=0 enc=0 meta=false altesc=false modify=0 kitty=0
+modes appcursor=false appkeypad=false reverse=false origin=false wrap=true insert=false newline=false alt=false bracket=false focus=false sync=false grapheme=false mouse=0 enc=0 meta=false altesc=false modify=0 kitty=0
 title "conformance" icon "" cwd ""
 row 0 "X           " wrapped=false prompt=0
 row 1 "            " wrapped=false prompt=0
