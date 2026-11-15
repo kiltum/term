@@ -93,11 +93,24 @@ func TestCSIMissingParameters(t *testing.T) {
 	}
 }
 
-func TestStandaloneCombiningMarkIgnored(t *testing.T) {
+func TestStandaloneCombiningMarkBecomesBase(t *testing.T) {
+	// With no base character, the mark accents the cell under the cursor
+	// instead of being dropped; it does not advance the cursor.
 	tm := newTerm(5, 1)
-	tm.write("́")
-	if got := tm.line(0); got != "" {
-		t.Fatalf("row 0 = %q", got)
+	tm.write("\u0301")
+	if got := tm.s.CellText(tm.s.CellAt(0, 0)); got != " ́" {
+		t.Fatalf("cell 0 = %q, want space+mark", got)
+	}
+	if cursor := tm.s.Cursor(); cursor.X != 0 {
+		t.Fatalf("cursor = %+v", cursor)
+	}
+}
+
+func TestCombiningMarkAfterCursorMoveAccentsCell(t *testing.T) {
+	tm := newTerm(5, 1)
+	tm.write("X\x1b[1;1H\u0301")
+	if got := tm.s.CellText(tm.s.CellAt(0, 0)); got != "X́" {
+		t.Fatalf("cell 0 = %q, want X+mark", got)
 	}
 	if cursor := tm.s.Cursor(); cursor.X != 0 {
 		t.Fatalf("cursor = %+v", cursor)

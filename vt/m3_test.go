@@ -321,3 +321,89 @@ func TestWindowOpsVirtualWindow(t *testing.T) {
 		t.Errorf("window position = %q", got)
 	}
 }
+
+func TestOverwriteWideRuneFirstHalf(t *testing.T) {
+	tm := newTerm(6, 1)
+	// "好e好" puts a wide rune at 2-3; CR then a space and a wide rune at
+	// 1-2 cover that rune's first half. Its continuation at 3 must not be
+	// left orphaned.
+	tm.write("好e\b好\r 你")
+	if got := tm.line(0); got != " 你" {
+		t.Errorf("row = %q, want space+wide", got)
+	}
+	for x := 0; x < 6; x++ {
+		c := tm.s.CellAt(x, 0)
+		if c.Width == 0 && (x == 0 || tm.s.CellAt(x-1, 0).Width != 2) {
+			t.Errorf("orphaned continuation cell at %d: %+v", x, c)
+		}
+	}
+}
+
+func TestEraseCarriesCurrentColors(t *testing.T) {
+	tm := newTerm(4, 2)
+	tm.write("\x1b[31;44mX\x1b[2J")
+	c := tm.s.CellAt(0, 0)
+	if c.FG != IndexedColor(1) || c.BG != IndexedColor(4) {
+		t.Errorf("erased cell colors = %+v/%+v, want indexed 1/4", c.FG, c.BG)
+	}
+}
+
+func TestEraseDoesNotInheritAttributes(t *testing.T) {
+	tm := newTerm(4, 2)
+	tm.write("\x1b[1;4;7m\x1b[2J")
+	c := tm.s.CellAt(0, 0)
+	if c.Attr != 0 || c.Underline != UnderlineNone {
+		t.Errorf("erased cell kept attributes: %+v underline=%d", c.Attr, c.Underline)
+	}
+}
+
+func TestLineBlankCellsUseSelectedColors(t *testing.T) {
+	// With a color selected, inserted/deleted/scrolled-in lines carry both
+	// current colors (xterm's ScrnClearLines).
+	tm := newTerm(4, 3)
+	tm.write("\x1b[32m\x1b[1;1H\x1b[1L")
+	c := tm.s.CellAt(0, 0)
+	if c.FG != IndexedColor(2) || c.BG.Mode != ColorDefault {
+		t.Errorf("inserted line cell = %+v/%+v, want indexed fg 2 and default bg", c.FG, c.BG)
+	}
+
+	// With only attributes set, the new line is unstyled and has default
+	// colors.
+	tm = newTerm(4, 3)
+	tm.write("\x1b[1;4m\x1b[1L")
+	c = tm.s.CellAt(0, 0)
+	if c.Attr != 0 || c.Underline != UnderlineNone ||
+		c.FG.Mode != ColorDefault || c.BG.Mode != ColorDefault {
+		t.Errorf("blank line inherited attributes: %+v/%+v attr=%+v", c.FG, c.BG, c.Attr)
+	}
+}
+
+func TestWideRuneDroppedAtRightEdgeWithoutWrap(t *testing.T) {
+	tm := newTerm(4, 1)
+	tm.write("\x1b[?7labc好")
+	if got := tm.line(0); got != "abc" {
+		t.Errorf("row = %q, want abc", got)
+	}
+	if x := tm.s.Cursor().X; x != 3 {
+		t.Errorf("cursor = %d, want 3", x)
+	}
+	// With auto-wrap on the same glyph wraps to the next line.
+	tm = newTerm(4, 2)
+	tm.write("abc好")
+	if got := tm.line(1); got != "好" {
+		t.Errorf("wrapped row = %q", got)
+	}
+}
+
+func TestIndexClearsPendingWrap(t *testing.T) {
+	tm := newTerm(4, 3)
+	tm.write("abc\x1bDZ")
+	if got := tm.line(1); got != "   Z" {
+		t.Errorf("after IND row 1 = %q, want Z in the last column", got)
+	}
+	tm = newTerm(4, 3)
+	tm.write("abc\nZ")
+	if got := tm.line(1); got != "   Z" {
+		t.Errorf("after LF row 1 = %q, want Z in the last column", got)
+	}
+}

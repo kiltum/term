@@ -251,8 +251,8 @@ func New(cols, rows int) *Screen {
 		s.special[i] = RGBColor(0xff, 0xff, 0xff)
 	}
 	s.resetState()
-	s.primary = newGrid(cols, rows, s.blankCell())
-	s.alt = newGrid(cols, rows, s.blankCell())
+	s.primary = newGrid(cols, rows, defaultBlankCell())
+	s.alt = newGrid(cols, rows, defaultBlankCell())
 	s.dirty = make([]bool, rows)
 	s.fullDirty = true
 	return s
@@ -527,8 +527,8 @@ func (s *Screen) reset() {
 	s.charset = 0
 	s.usingAlt = false
 	s.resetState()
-	s.primary = newGrid(s.cols, s.rows, s.blankCell())
-	s.alt = newGrid(s.cols, s.rows, s.blankCell())
+	s.primary = newGrid(s.cols, s.rows, defaultBlankCell())
+	s.alt = newGrid(s.cols, s.rows, defaultBlankCell())
 	s.dirty = make([]bool, s.rows)
 	s.fullDirty = true
 }
@@ -561,9 +561,26 @@ func (s *Screen) softReset() {
 	s.markAllDirty()
 }
 
-func (s *Screen) blankCell() Cell {
-	return Cell{Rune: ' ', Width: 1, BG: s.pen.BG}
+// eraseCell is the cell written by erase-like operations (ED, EL, ECH, ICH,
+// DCH, and the rectangle ops). Like xterm's ClearCells it carries the current
+// foreground and background colors but no visual attributes.
+func (s *Screen) eraseCell() Cell {
+	return Cell{Rune: ' ', Width: 1, FG: s.pen.FG, BG: s.pen.BG}
 }
+
+// lineBlankCell is the fill for inserted, deleted and scrolled-in lines. xterm
+// applies the current colors to those only when a color has been selected;
+// otherwise the new line uses the default colors. Attributes are never applied.
+func (s *Screen) lineBlankCell() Cell {
+	if s.pen.FG.Mode != ColorDefault || s.pen.BG.Mode != ColorDefault {
+		return Cell{Rune: ' ', Width: 1, FG: s.pen.FG, BG: s.pen.BG}
+	}
+	return Cell{Rune: ' ', Width: 1}
+}
+
+// defaultBlankCell is an unstyled blank, used for fresh grids and for padding
+// added by a resize.
+func defaultBlankCell() Cell { return Cell{Rune: ' ', Width: 1} }
 
 func (s *Screen) resetTabs() {
 	s.tabs = make([]bool, s.cols)
@@ -809,6 +826,7 @@ func (s *Screen) markLineWrapped(y int) {
 
 func (s *Screen) lineFeed() {
 	s.pending.valid = false
+	s.cursor.pendingWrap = false
 	s.suppressRevWrap = false
 	if s.cursor.y == s.bottom {
 		if s.regionalMargins() && (s.cursor.x < s.left || s.cursor.x > s.right) {
@@ -827,6 +845,7 @@ func (s *Screen) lineFeed() {
 
 func (s *Screen) reverseIndex() {
 	s.pending.valid = false
+	s.cursor.pendingWrap = false
 	if s.cursor.y == s.top {
 		if s.regionalMargins() && (s.cursor.x < s.left || s.cursor.x > s.right) {
 			return
@@ -895,7 +914,7 @@ func (s *Screen) scrollUp(n int) {
 			s.scrollback.push(g.lines[top])
 		}
 		copy(g.lines[top:bottom], g.lines[top+1:bottom+1])
-		g.lines[bottom] = newLine(g.cols, s.blankCell())
+		g.lines[bottom] = newLine(g.cols, s.lineBlankCell())
 	}
 	s.markRows(top, bottom)
 }
@@ -924,7 +943,7 @@ func (s *Screen) scrollDown(n int) {
 	}
 	for i := 0; i < n; i++ {
 		copy(g.lines[top+1:bottom+1], g.lines[top:bottom])
-		g.lines[top] = newLine(g.cols, s.blankCell())
+		g.lines[top] = newLine(g.cols, s.lineBlankCell())
 	}
 	s.markRows(top, bottom)
 }
@@ -932,7 +951,7 @@ func (s *Screen) scrollDown(n int) {
 // scrollRegionUp shifts only the left/right margin columns, preserving cells
 // outside the margins on each row.
 func (s *Screen) scrollRegionUp(g *grid, top, bottom, n int) {
-	blank := s.blankCell()
+	blank := s.lineBlankCell()
 	for i := 0; i < n; i++ {
 		for y := top; y < bottom; y++ {
 			copy(g.lines[y].Cells[s.left:s.right+1], g.lines[y+1].Cells[s.left:s.right+1])
@@ -946,7 +965,7 @@ func (s *Screen) scrollRegionUp(g *grid, top, bottom, n int) {
 
 // scrollRegionDown is the reverse of scrollRegionUp.
 func (s *Screen) scrollRegionDown(g *grid, top, bottom, n int) {
-	blank := s.blankCell()
+	blank := s.lineBlankCell()
 	for i := 0; i < n; i++ {
 		for y := bottom; y > top; y-- {
 			copy(g.lines[y].Cells[s.left:s.right+1], g.lines[y-1].Cells[s.left:s.right+1])
@@ -977,7 +996,7 @@ func (s *Screen) insertLines(n int) {
 		for yy := s.bottom; yy >= y+n; yy-- {
 			copy(g.lines[yy].Cells[s.left:s.right+1], g.lines[yy-n].Cells[s.left:s.right+1])
 		}
-		blank := s.blankCell()
+		blank := s.lineBlankCell()
 		for yy := y; yy < y+n; yy++ {
 			for x := s.left; x <= s.right; x++ {
 				g.lines[yy].Cells[x] = blank
@@ -986,7 +1005,7 @@ func (s *Screen) insertLines(n int) {
 	} else {
 		copy(g.lines[y+n:s.bottom+1], g.lines[y:s.bottom+1-n])
 		for i := 0; i < n; i++ {
-			g.lines[y+i] = newLine(g.cols, s.blankCell())
+			g.lines[y+i] = newLine(g.cols, s.lineBlankCell())
 		}
 	}
 	s.markRows(y, s.bottom)
@@ -1014,7 +1033,7 @@ func (s *Screen) deleteLines(n int) {
 		for yy := y; yy <= s.bottom-n; yy++ {
 			copy(g.lines[yy].Cells[s.left:s.right+1], g.lines[yy+n].Cells[s.left:s.right+1])
 		}
-		blank := s.blankCell()
+		blank := s.lineBlankCell()
 		for yy := s.bottom - n + 1; yy <= s.bottom; yy++ {
 			for x := s.left; x <= s.right; x++ {
 				g.lines[yy].Cells[x] = blank
@@ -1023,7 +1042,7 @@ func (s *Screen) deleteLines(n int) {
 	} else {
 		copy(g.lines[y:s.bottom+1-n], g.lines[y+n:s.bottom+1])
 		for i := s.bottom - n + 1; i <= s.bottom; i++ {
-			g.lines[i] = newLine(g.cols, s.blankCell())
+			g.lines[i] = newLine(g.cols, s.lineBlankCell())
 		}
 	}
 	s.markRows(y, s.bottom)
@@ -1059,9 +1078,9 @@ func (s *Screen) insertChars(n int) {
 	line := &g.lines[y]
 	copy(line.Cells[x+n:s.right+1], line.Cells[x:s.right+1-n])
 	for i := x; i < x+n; i++ {
-		line.Cells[i] = s.blankCell()
+		line.Cells[i] = s.eraseCell()
 	}
-	fixWideLine(line.Cells, s.blankCell())
+	fixWideLine(line.Cells, s.eraseCell())
 	s.markRow(y)
 }
 
@@ -1084,9 +1103,9 @@ func (s *Screen) deleteChars(n int) {
 	line := &g.lines[y]
 	copy(line.Cells[x:s.right+1-n], line.Cells[x+n:s.right+1])
 	for i := s.right - n + 1; i <= s.right; i++ {
-		line.Cells[i] = s.blankCell()
+		line.Cells[i] = s.eraseCell()
 	}
-	fixWideLine(line.Cells, s.blankCell())
+	fixWideLine(line.Cells, s.eraseCell())
 	s.markRow(y)
 }
 
@@ -1110,9 +1129,9 @@ func (s *Screen) eraseChars(n int) {
 		if line.Cells[i].Attr&AttrProtected != 0 {
 			continue
 		}
-		line.Cells[i] = s.blankCell()
+		line.Cells[i] = s.eraseCell()
 	}
-	fixWideLine(line.Cells, s.blankCell())
+	fixWideLine(line.Cells, s.eraseCell())
 	s.markRow(y)
 }
 
@@ -1137,7 +1156,7 @@ func fixWideLine(cells []Cell, blank Cell) {
 
 func (s *Screen) eraseDisplay(mode int) {
 	g := s.grid()
-	blank := s.blankCell()
+	blank := s.eraseCell()
 	x, y := s.cursor.x, s.cursor.y
 	switch mode {
 	case 0:
@@ -1174,7 +1193,7 @@ func (s *Screen) eraseLine(mode int) {
 	case 1:
 		s.eraseCellsInLine(y, 0, s.cursor.x)
 	case 2:
-		s.clearLine(&g.lines[y], s.blankCell())
+		s.clearLine(&g.lines[y], s.eraseCell())
 	}
 	s.markRow(y)
 	s.pending.valid = false
@@ -1208,7 +1227,7 @@ func (s *Screen) eraseCellsInLine(y, from, to int) {
 		return
 	}
 	line := &g.lines[y]
-	blank := s.blankCell()
+	blank := s.eraseCell()
 	for x := from; x <= to; x++ {
 		if line.Cells[x].Attr&AttrProtected != 0 {
 			continue
@@ -1243,9 +1262,44 @@ func (s *Screen) printRune(r rune) {
 	}
 	w := runeWidth(r)
 	if w == 0 {
+		// A combining mark with no pending base attaches to the cell under
+		// the cursor, blank or not; if there is no cell it can join (a
+		// continuation column), xterm stores it as a one-cell grapheme.
+		if s.attachCombining(r) {
+			return
+		}
+		s.placeText(r, string(r), 1)
 		return
 	}
 	s.placeText(r, "", w)
+}
+
+// attachCombining joins a zero-width mark to the cell at the cursor. It is the
+// fallback when no base was just written, so CUP followed by a combining mark
+// accents the cell under the cursor instead of dropping the mark.
+func (s *Screen) attachCombining(r rune) bool {
+	g := s.grid()
+	x, y := s.cursor.x, s.cursor.y
+	if y < 0 || y >= g.rows || x < 0 || x >= g.cols {
+		return false
+	}
+	c := &g.lines[y].Cells[x]
+	if c.Width == 0 {
+		return false
+	}
+	base := s.CellText(*c)
+	if base == "" {
+		base = " "
+	}
+	candidate := base + string(r)
+	if !isSingleCluster(candidate) {
+		return false
+	}
+	c.Cluster = s.clusters.intern(candidate)
+	c.Rune = firstRune(candidate)
+	s.pending = pendingCluster{valid: true, x: x, y: y, r: c.Rune, cluster: candidate, width: c.Width}
+	s.markRow(y)
+	return true
 }
 
 // canExtendCluster is a cheap pre-check that avoids building candidate
@@ -1344,7 +1398,7 @@ func (s *Screen) tryExtendCluster(r rune) bool {
 	} else if newW < oldW {
 		for i := int(newW); i < int(oldW); i++ {
 			if x+i < g.cols {
-				line.Cells[x+i] = s.blankCell()
+				line.Cells[x+i] = s.eraseCell()
 			}
 		}
 		if s.cursor.x > x+int(newW) {
@@ -1379,7 +1433,9 @@ func (s *Screen) placeText(r rune, cluster string, w uint8) {
 			s.cursor.x = s.left
 			s.lineFeed()
 		} else {
-			w = 1
+			// A double-width glyph that does not fit at the right edge
+			// is dropped when auto-wrap is off (xterm's WriteText).
+			return
 		}
 	}
 	if s.modes.Insert {
@@ -1400,12 +1456,25 @@ func (s *Screen) placeText(r rune, cluster string, w uint8) {
 		x = g.cols - 1
 	}
 
-	// Overwriting either half of a wide cell must clear the other half.
-	if x > 0 && line.Cells[x].Width == 0 {
-		line.Cells[x-1] = s.blankCell()
+	// Overwriting either half of an existing wide cell must clear the other
+	// half. Check every cell the new glyph covers: a wide glyph can start on
+	// the first half of an old one, which leaves the old continuation behind
+	// at x+2.
+	end := x + int(w)
+	if end > g.cols {
+		end = g.cols
 	}
-	if line.Cells[x].Width == 2 && x+1 < g.cols {
-		line.Cells[x+1] = s.blankCell()
+	for i := x; i < end; i++ {
+		switch line.Cells[i].Width {
+		case 2:
+			if i+1 < g.cols {
+				line.Cells[i+1] = s.eraseCell()
+			}
+		case 0:
+			if i > 0 {
+				line.Cells[i-1] = s.eraseCell()
+			}
+		}
 	}
 
 	var clusterID uint32
@@ -1511,7 +1580,7 @@ func (s *Screen) setAltScreen(on bool) {
 }
 
 func (s *Screen) clearAltScreen() {
-	s.alt = newGrid(s.cols, s.rows, s.blankCell())
+	s.alt = newGrid(s.cols, s.rows, s.eraseCell())
 	s.markAllDirty()
 }
 
@@ -1534,8 +1603,8 @@ func (s *Screen) Resize(cols, rows int) {
 	s.resizeGrid(&s.alt, cols, rows)
 	for i := 0; i < s.scrollback.len(); i++ {
 		line := s.scrollback.at(i)
-		line.Cells = resizeCells(line.Cells, cols, s.blankCell())
-		fixWideLine(line.Cells, s.blankCell())
+		line.Cells = resizeCells(line.Cells, cols, defaultBlankCell())
+		fixWideLine(line.Cells, defaultBlankCell())
 	}
 	s.dirty = make([]bool, rows)
 	s.fullDirty = true
@@ -1548,14 +1617,14 @@ func (s *Screen) Resize(cols, rows int) {
 
 func (s *Screen) resizeGrid(g *grid, cols, rows int) {
 	for len(g.lines) < rows {
-		g.lines = append(g.lines, newLine(cols, s.blankCell()))
+		g.lines = append(g.lines, newLine(cols, defaultBlankCell()))
 	}
 	if len(g.lines) > rows {
 		g.lines = g.lines[:rows]
 	}
 	for i := range g.lines {
-		g.lines[i].Cells = resizeCells(g.lines[i].Cells, cols, s.blankCell())
-		fixWideLine(g.lines[i].Cells, s.blankCell())
+		g.lines[i].Cells = resizeCells(g.lines[i].Cells, cols, defaultBlankCell())
+		fixWideLine(g.lines[i].Cells, defaultBlankCell())
 	}
 	g.cols, g.rows = cols, rows
 }

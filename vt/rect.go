@@ -50,7 +50,7 @@ func (s *Screen) eraseRect(params [][]int, selective bool) {
 	if !ok {
 		return
 	}
-	blank := s.blankCell()
+	blank := s.eraseCell()
 	g := s.grid()
 	for y := top; y <= bottom; y++ {
 		cells := g.lines[y].Cells
@@ -76,7 +76,7 @@ func (s *Screen) fillRect(params [][]int) {
 	if !ok {
 		return
 	}
-	cell := s.blankCell()
+	cell := s.eraseCell()
 	cell.Rune = ch
 	cell.Width = 1
 	g := s.grid()
@@ -85,7 +85,7 @@ func (s *Screen) fillRect(params [][]int) {
 		for x := left; x <= right; x++ {
 			cells[x] = cell
 		}
-		fixWideLine(cells, s.blankCell())
+		fixWideLine(cells, s.eraseCell())
 		s.markRow(y)
 	}
 	s.pending.valid = false
@@ -103,7 +103,7 @@ func (s *Screen) eraseSelective(y, from, to int) {
 	if to >= g.cols {
 		to = g.cols - 1
 	}
-	blank := s.blankCell()
+	blank := s.eraseCell()
 	cells := g.lines[y].Cells
 	for x := from; x <= to; x++ {
 		// xterm has always treated ISO SPA/EPA protection as also
@@ -194,7 +194,7 @@ func (s *Screen) copyRect(params [][]int) {
 		copy(src[y*width:(y+1)*width], g.lines[sTop+y].Cells[sLeft:sLeft+width])
 	}
 
-	blank := s.blankCell()
+	blank := s.eraseCell()
 	for y := 0; y < height; y++ {
 		dy := dTop + y
 		if dy < 0 || dy >= s.rows {
@@ -246,7 +246,7 @@ func (s *Screen) insertColumns(n int) {
 		n = right - s.cursor.x + 1
 	}
 	x := s.cursor.x
-	blank := s.blankCell()
+	blank := s.eraseCell()
 	g := s.grid()
 	for y := top; y <= bottom; y++ {
 		cells := g.lines[y].Cells
@@ -273,7 +273,7 @@ func (s *Screen) deleteColumns(n int) {
 		n = right - s.cursor.x + 1
 	}
 	x := s.cursor.x
-	blank := s.blankCell()
+	blank := s.eraseCell()
 	g := s.grid()
 	for y := top; y <= bottom; y++ {
 		cells := g.lines[y].Cells
@@ -300,7 +300,7 @@ func (s *Screen) horizontalRegion() (left, right int) {
 // right, inserting a blank column at the left margin.
 func (s *Screen) scrollColumnsRight() {
 	left, right := s.horizontalRegion()
-	blank := s.blankCell()
+	blank := s.eraseCell()
 	g := s.grid()
 	for y := s.top; y <= s.bottom; y++ {
 		cells := g.lines[y].Cells
@@ -315,7 +315,7 @@ func (s *Screen) scrollColumnsRight() {
 // left, inserting a blank column at the right margin.
 func (s *Screen) scrollColumnsLeft() {
 	left, right := s.horizontalRegion()
-	blank := s.blankCell()
+	blank := s.eraseCell()
 	g := s.grid()
 	for y := s.top; y <= s.bottom; y++ {
 		cells := g.lines[y].Cells

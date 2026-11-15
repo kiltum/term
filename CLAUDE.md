@@ -21,6 +21,8 @@ scrollback. Tabs, splits, search and copy mode are v2.
 | `make fuzz-short` | 30s parser fuzz run |
 | `make conformance` | protocol conformance fixtures |
 | `make esctest2` | headless esctest2 suite, one fresh session per class |
+| `make vtdiff` | curated differential tests against tuitest's emulator |
+| `make vtdiff-random` | seeded randomized differential sweep |
 | `go test ./vt/... -update` | regenerate golden screens — review the diff |
 
 ## Layout
@@ -36,6 +38,8 @@ internal/ui/       Gio window, event loop, key mapping, image presentation
 internal/config/   TOML config, themes, validation
 docs/              architecture, protocol matrix, testing, security, ADRs
 vt/testdata/       conformance fixtures and golden screens
+tests/esctest2/    third-party esctest2 checkout (not part of the module)
+tests/tuitest/     third-party TUI harness + VT emulator (separate module)
 ```
 
 Run flags: `-e <command>`, `-config <path>`, `-font-size <sp>`;

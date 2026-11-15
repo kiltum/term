@@ -14,6 +14,7 @@
 | Config | defaults, overrides, validation, theme application | `internal/config/config_test.go` |
 | UI routing | Gio focus/filter delivery of EditEvent and keys | `internal/ui/ui_test.go` |
 | Benchmarks | throughput, frame time and allocation regressions | `Benchmark*` |
+| Differential | agreement of `vt` with an independently written VT emulator | `tests/tuitest` (separate module) |
 
 ## Golden screen tests
 
@@ -128,6 +129,71 @@ conformance levels, window operations and the title stack.
 
 The esctest2 checkout itself is third-party code under `tests/esctest2` and is
 not part of the module.
+
+## Differential testing against tuitest's emulator
+
+`tests/tuitest` is a vendored copy of [tuitest](https://github.com/Gaurav-Gosain/tuitest)
+(MIT), a headless harness for TUI programs. It carries a VT emulator
+(`tuios.dev/vt`, on ultraviolet) that is independent of `vt`. The differential
+tests feed the same bytes to both and compare the visible grid, cell widths,
+cursor and alternate-screen state.
+
+The checkout is its own Go module, so nothing in `make test`, `make lint` or
+`go test ./...` from the root module touches it. It has its own dependency graph
+and requires Go 1.26+.
+
+```sh
+make vtdiff          # curated corpus, text-and-layout comparison (~1s)
+make vtdiff-random   # 1000 seeded scripts; failures are minimized
+```
+
+Two environment variables matter:
+
+- `TERM_VTDIFF_ITER=n` — number of randomized scripts (used by `make vtdiff-random`).
+- `TERM_VTDIFF_STYLE=1` — also compare colors and attributes. Off by default
+  because the reference emulator applies the current colors to erased cells
+  inconsistently; xterm's `ClearCells` always does, and `vt` follows xterm.
+
+The differential test is a **discovery tool, not the regression net**. `vt`
+follows xterm and esctest2; when the two emulators disagree, check xterm or DEC
+STD 070, then either fix `vt` and add an ordinary unit test, or record the
+divergence as a reference bug. Known reference divergences, each verified
+against xterm source or esctest2:
+
+- resetting 47/1049 in a different mode than the one used to enter does not
+  leave the alternate screen;
+- entering the alternate screen again (mode 47 then 1049) does not clear it,
+  although xterm's 1049 calls `ClearScreen`;
+- ICH/DCH and insert mode are bounded by the top/bottom margins (xterm edits
+  the line regardless; `DCH_WorksOutsideTopBottomMargin`);
+- IL/DL are performed outside the scroll region (xterm ignores them;
+  `IL_AboveScrollRegion`, `DL_OutsideScrollRegion`) and do not move the cursor
+  to the left margin as xterm's `DeleteLine`/`InsertLine` do;
+- DECOM does not home the cursor to the top margin;
+- SU/SD/RI scroll the whole screen instead of the margins in some positions,
+  and the scroll margins are lost while the alternate screen is active;
+- incomplete UTF-8 interrupted by a control byte is dropped (xterm emits
+  U+FFFD);
+- erase fills do not consistently carry the current colors;
+- a standalone combining mark is dropped when the cell was never written;
+- the pending-wrap (last-column) flag is not set while autowrap is off, and
+  DECSC/DECRC do not preserve it.
+
+The matcher is deliberately coarse: it keys off the minimized script's escape
+sequences, so a genuine bug in an already-classified area would be skipped.
+Keep `make esctest2` green; that suite is the finer net for margins, line
+editing and alt-screen semantics.
+
+Bugs this harness has already found and that are now covered by unit tests:
+wide glyphs overwriting the first half of another wide glyph, erase cells not
+carrying the current colors, standalone combining marks being dropped, a wide
+glyph written past the right edge with autowrap off, and IND/RI/LF not clearing
+the pending-wrap flag.
+
+`TestVTRandomized` minimizes a failing script to a few tokens, matches it
+against these classes, and only fails on a new one. Add a class to
+`referenceBugs` in `term_vtdiff_test.go` only after confirming the reference is
+wrong and xterm agrees with `vt`.
 
 ## External suites
 
