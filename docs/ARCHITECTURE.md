@@ -357,10 +357,12 @@ PTY.
 monotonic document coordinates. Each frame converts them to retained document
 rows by subtracting the current eviction count, so images scroll with their
 text. `internal/render` scales placements through a bounded cache and composites
-them over the cell backgrounds and glyphs, below the cursor. A resize keeps
-placements (the renderer repaints them at the new cell metrics), while a
-terminal reset or alternate-screen switch clears them; a kitty delete event
-removes matching ids. The UI keeps at most 32 placements.
+them over the cell backgrounds and glyphs, below the cursor. Width reflow maps
+each placement anchor through the same logical-line rewrap as the cursor and
+emits an image-move event, so the image stays with its line instead of covering
+text. A resize keeps placements; a terminal reset or alternate-screen switch
+clears them, and a kitty delete event removes matching ids. The UI and the core
+each keep at most 32 placements.
 
 Caps live in `vt`: 32 MiB per image, 64 MiB of stored kitty images, 16 Mi pixels
 and 16384 pixels per side, clamped to 1000 columns by 500 rows for cursor

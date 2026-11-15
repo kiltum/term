@@ -97,9 +97,9 @@ in `vt`, `internal/*` and esctest2; this file is the interactive layer.
       render; the shell remains usable afterwards.
 - [ ] `kitten icat --transfer-mode=stream icon/terminal-icon-1024.png` works
       without local file/shared-memory access.
-- [ ] Resizing the window keeps the image visible and repaints it cleanly;
-      entering/leaving `vim` or resetting the terminal clears it without stale
-      pixels.
+- [ ] Resizing the window keeps the image visible and anchored to its text;
+      text above and below rewraps around it without being covered. Entering or
+      leaving `vim`, or resetting the terminal, clears it without stale pixels.
 - [ ] A malformed or oversized image sequence does not hang or crash the
       terminal and does not corrupt surrounding text.
 

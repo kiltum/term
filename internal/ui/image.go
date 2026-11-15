@@ -20,8 +20,43 @@ func (a *appState) handleImageEvent(ev *vt.ImageEvent) {
 	case vt.ImageDeleteAll:
 		a.clearImages()
 		return
+	case vt.ImageMove:
+		kept := a.images[:0]
+		for _, p := range a.images {
+			if p.key != ev.Key {
+				kept = append(kept, p)
+				continue
+			}
+			p.row = ev.DocumentRow
+			p.col = ev.Column
+			kept = append(kept, p)
+		}
+		a.images = kept
+		a.imagePixels = placementPixels(a.images)
+		a.viewportDirty = true
+		if a.win != nil {
+			a.win.Invalidate()
+		}
+		return
 	case vt.ImageDelete:
 		before := len(a.images)
+		if ev.Key != 0 {
+			kept := a.images[:0]
+			for _, p := range a.images {
+				if p.key != ev.Key {
+					kept = append(kept, p)
+				}
+			}
+			a.images = kept
+			a.imagePixels = placementPixels(a.images)
+			if len(a.images) != before {
+				a.viewportDirty = true
+				if a.win != nil {
+					a.win.Invalidate()
+				}
+			}
+			return
+		}
 		switch {
 		case ev.PlacementID != 0:
 			kept := a.images[:0]
@@ -76,9 +111,13 @@ func (a *appState) handleImageEvent(ev *vt.ImageEvent) {
 		a.images = kept
 	}
 	a.imagePixels = placementPixels(a.images)
-	a.nextImageID++
-	if a.nextImageID == 0 {
-		a.nextImageID = 1
+	key := ev.Key
+	if key == 0 {
+		a.nextImageID++
+		if a.nextImageID == 0 {
+			a.nextImageID = 1
+		}
+		key = a.nextImageID
 	}
 	bounds := src.Bounds()
 	pixels := bounds.Dx() * bounds.Dy()
@@ -92,7 +131,7 @@ func (a *appState) handleImageEvent(ev *vt.ImageEvent) {
 		a.images = append(a.images[:0], a.images[1:]...)
 	}
 	a.images = append(a.images, imagePlacement{
-		key:         a.nextImageID,
+		key:         key,
 		imageID:     ev.ID,
 		placementID: ev.PlacementID,
 		row:         ev.DocumentRow,
@@ -178,10 +217,10 @@ func (a *appState) renderImages(sc *vt.Screen, scrollback int) []render.Image {
 	if len(a.images) == 0 {
 		return nil
 	}
+	// Reflow can grow the retained scrollback beyond the cumulative push
+	// count, so evicted may be negative. Keeping the exact value preserves the
+	// retained row; clamping it would shift or hide the oldest placements.
 	evicted := sc.ScrollbackTotal() - scrollback
-	if evicted < 0 {
-		evicted = 0
-	}
 	images := make([]render.Image, 0, len(a.images))
 	for _, p := range a.images {
 		images = append(images, render.Image{

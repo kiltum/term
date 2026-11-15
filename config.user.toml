@@ -52,7 +52,7 @@ name = "homebrew"
 #foreground = "#e5e5e5"
 #background = "#1a1a1a"
 #cursor = "#e5e5e5"
-#selection = "#3b82f6"
+selection = "#3b82f6"
 # ANSI palette: black, red, green, yellow, blue, magenta, cyan, white,
 # then the bright variants.
 #palette = [

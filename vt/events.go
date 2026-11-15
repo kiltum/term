@@ -26,6 +26,9 @@ const (
 	ImageDelete
 	// ImageDeleteAll removes every image placement in the session.
 	ImageDeleteAll
+	// ImageMove updates an existing placement after reflow. Only Key,
+	// DocumentRow and Column are meaningful.
+	ImageMove
 )
 
 // ImageEvent carries one inline-image request. The core parses and validates
@@ -33,6 +36,10 @@ const (
 // application's job.
 type ImageEvent struct {
 	Action ImageAction
+
+	// Key identifies this placement for later moves and deletes. Every image
+	// gets one, including iTerm2 images whose protocol id is zero.
+	Key uint32
 
 	// ID and PlacementID identify a kitty image and placement. Both are zero
 	// for iTerm2 images.
@@ -55,7 +62,9 @@ type ImageEvent struct {
 	Column int
 	// DocumentRow is a monotonic document row: scrollback pushes plus the
 	// cursor row. Subtract the current evicted count to map it to the retained
-	// document used by selection and rendering.
+	// document used by selection and rendering. Reflow can grow the retained
+	// scrollback beyond the push count, so after a resize this value may be
+	// negative even though the placement is valid.
 	DocumentRow int
 	// XOffset and YOffset are pixel offsets inside the first cell.
 	XOffset, YOffset int

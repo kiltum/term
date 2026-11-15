@@ -224,3 +224,77 @@ func TestKittyDeleteClearsImages(t *testing.T) {
 		t.Fatalf("delete events = %#v", events)
 	}
 }
+
+func TestImageMovesWithReflow(t *testing.T) {
+	payload := base64.StdEncoding.EncodeToString(testPNG(t, 1, 1))
+	tm := newTerm(20, 20)
+	tm.s.SetCellSize(1, 1)
+	tm.write(strings.Repeat("a", 25))
+	tm.write("\x1b[3;1H")
+	tm.write("\x1b]1337;File=inline=1;width=1:" + payload + "\a")
+	events := imageEvents(tm.s)
+	if len(events) != 1 || events[0].DocumentRow != 2 {
+		t.Fatalf("initial placement = %#v", events)
+	}
+	key := events[0].Key
+
+	tm.s.Resize(10, 20)
+	moved := false
+	for _, ev := range imageEvents(tm.s) {
+		if ev.Action == ImageMove && ev.Key == key {
+			moved = true
+			// The logical text line above grew by one row; the bottom-anchored
+			// viewport scrolled one line, so the image stays on visible row 2
+			// but remains after the reflowed text.
+			if ev.DocumentRow != 2 {
+				t.Fatalf("moved row = %d, want 2", ev.DocumentRow)
+			}
+		}
+	}
+	if !moved {
+		t.Fatal("resize did not emit an image move")
+	}
+}
+
+func TestImageMoveKeepsOldestPlacement(t *testing.T) {
+	// Reflow can grow the retained scrollback beyond the cumulative push
+	// count, making an old placement's monotonic row negative. That is a valid
+	// coordinate, not a deletion.
+	payload := base64.StdEncoding.EncodeToString(testPNG(t, 1, 1))
+	tm := newTerm(20, 4)
+	tm.s.SetCellSize(1, 1)
+	tm.s.SetScrollback(100)
+	tm.write("\x1b]1337;File=inline=1;width=1:" + payload + "\a")
+	first := imageEvents(tm.s)
+	if len(first) != 1 {
+		t.Fatal("first placement missing")
+	}
+	key := first[0].Key
+	tm.write(strings.Repeat("a", 25))
+	for i := 0; i < 6; i++ {
+		tm.write("\r\n")
+	}
+	tm.write("\x1b]1337;File=inline=1;width=1:" + payload + "\a")
+	imageEvents(tm.s)
+
+	tm.s.Resize(10, 4)
+	if tm.s.ScrollbackLen() <= tm.s.ScrollbackTotal() {
+		t.Fatalf("test did not create negative eviction: retained=%d total=%d",
+			tm.s.ScrollbackLen(), tm.s.ScrollbackTotal())
+	}
+	found := false
+	for _, ev := range imageEvents(tm.s) {
+		if ev.Action == ImageDelete && ev.Key == key {
+			t.Fatal("reflow deleted the oldest image instead of moving it")
+		}
+		if ev.Action == ImageMove && ev.Key == key {
+			found = true
+			if ev.DocumentRow >= 0 {
+				t.Fatalf("oldest move row = %d, want a negative monotonic row", ev.DocumentRow)
+			}
+		}
+	}
+	if !found {
+		t.Fatal("oldest image was not moved")
+	}
+}

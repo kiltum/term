@@ -6,6 +6,7 @@ import (
 	"image"
 	"image/color"
 	"image/png"
+	"strings"
 	"testing"
 
 	"github.com/kiltum/term/internal/render"
@@ -146,5 +147,45 @@ func TestImagePipelineRendersPixels(t *testing.T) {
 	got := r.Image().RGBAAt(cw+cw/2, ch/2)
 	if got.R < 200 || got.G > 80 || got.B > 80 {
 		t.Fatalf("pipeline pixel = %#v, want red", got)
+	}
+}
+
+func TestHandleImageMove(t *testing.T) {
+	a := &appState{images: []imagePlacement{{key: 7, row: 3, col: 2, src: image.NewNRGBA(image.Rect(0, 0, 1, 1))}}}
+	a.handleImageEvent(&vt.ImageEvent{Action: vt.ImageMove, Key: 7, DocumentRow: 9, Column: 4})
+	if len(a.images) != 1 || a.images[0].row != 9 || a.images[0].col != 4 {
+		t.Fatalf("moved placement = %#v", a.images)
+	}
+	a.handleImageEvent(&vt.ImageEvent{Action: vt.ImageMove, Key: 7, DocumentRow: -1, Column: 0})
+	if len(a.images) != 1 || a.images[0].row != -1 {
+		t.Fatalf("negative move = %#v", a.images)
+	}
+	a.handleImageEvent(&vt.ImageEvent{Action: vt.ImageDelete, Key: 7})
+	if len(a.images) != 0 {
+		t.Fatalf("keyed delete kept %#v", a.images)
+	}
+}
+
+func TestRenderImagesKeepsNegativeMonotonicRows(t *testing.T) {
+	sc := vt.New(20, 4)
+	sc.SetCellSize(1, 1)
+	sc.SetScrollback(100)
+	sc.Write([]byte(strings.Repeat("a", 25)))
+	for i := 0; i < 6; i++ {
+		sc.Write([]byte("\r\n"))
+	}
+	sc.Resize(10, 4)
+	if sc.ScrollbackLen() <= sc.ScrollbackTotal() {
+		t.Fatalf("test did not produce a negative eviction: retained=%d total=%d",
+			sc.ScrollbackLen(), sc.ScrollbackTotal())
+	}
+	a := &appState{images: []imagePlacement{{key: 1, row: -1, col: 0, src: image.NewNRGBA(image.Rect(0, 0, 1, 1))}}}
+	images := a.renderImages(sc, sc.ScrollbackLen())
+	if len(images) != 1 {
+		t.Fatalf("images = %#v", images)
+	}
+	evicted := sc.ScrollbackTotal() - sc.ScrollbackLen()
+	if want := -1 - evicted; images[0].Row != want {
+		t.Fatalf("mapped row = %d, want %d (evicted=%d)", images[0].Row, want, evicted)
 	}
 }

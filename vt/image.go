@@ -29,6 +29,15 @@ const (
 	fallbackImageCellH = 16
 )
 
+// screenImagePlacement is the anchor the core keeps so reflow can move an
+// image with its line. row is monotonic (scrollback pushes plus cursor row).
+type screenImagePlacement struct {
+	key         uint32
+	imageID     uint32
+	placementID uint32
+	row, col    int
+}
+
 type storedImage struct {
 	data   []byte
 	format string
@@ -55,6 +64,8 @@ func (s *Screen) clearImages() {
 	s.kittyChunk = kittyTransfer{}
 	s.itermChunk = itermTransfer{}
 	s.imagePlaced = false
+	s.imagePlacements = nil
+	s.nextImageKey = 0
 }
 
 func (s *Screen) imageCellSize() (int, int) {
@@ -142,9 +153,12 @@ func (s *Screen) emitPlacedImage(data []byte, format string, srcW, srcH, dispW, 
 	cols = min(cols, maxImageCols)
 	rows = min(rows, maxImageRows)
 	s.imagePlaced = true
+	row := s.scrollback.total + s.cursor.y
+	key := s.registerImagePlacement(id, placement, row, s.cursor.x)
 	copied := append([]byte(nil), data...)
 	s.emit(Event{Kind: EventImage, Image: &ImageEvent{
 		Action:        ImagePut,
+		Key:           key,
 		ID:            id,
 		PlacementID:   placement,
 		Data:          copied,
@@ -156,7 +170,7 @@ func (s *Screen) emitPlacedImage(data []byte, format string, srcW, srcH, dispW, 
 		Cols:          cols,
 		Rows:          rows,
 		Column:        s.cursor.x,
-		DocumentRow:   s.scrollback.total + s.cursor.y,
+		DocumentRow:   row,
 		XOffset:       xoff,
 		YOffset:       yoff,
 		Z:             z,
@@ -183,13 +197,83 @@ func (s *Screen) advanceImageCursor(rows int) {
 
 // emitImageDelete asks the application to drop one image or every image.
 func (s *Screen) emitImageDelete(id, placement uint32) {
+	s.removeImagePlacements(id, placement)
 	s.emit(Event{Kind: EventImage, Image: &ImageEvent{
 		Action: ImageDelete, ID: id, PlacementID: placement,
 	}})
 }
 
 func (s *Screen) emitImageDeleteAll() {
+	s.imagePlacements = nil
 	s.emit(Event{Kind: EventImage, Image: &ImageEvent{Action: ImageDeleteAll}})
+}
+
+func (s *Screen) registerImagePlacement(id, placement uint32, row, col int) uint32 {
+	for len(s.imagePlacements) >= 32 {
+		s.imagePlacements = append(s.imagePlacements[:0], s.imagePlacements[1:]...)
+	}
+	s.nextImageKey++
+	if s.nextImageKey == 0 {
+		s.nextImageKey = 1
+	}
+	s.imagePlacements = append(s.imagePlacements, screenImagePlacement{
+		key: s.nextImageKey, imageID: id, placementID: placement, row: row, col: col,
+	})
+	return s.nextImageKey
+}
+
+func (s *Screen) removeImagePlacements(id, placement uint32) {
+	if id == 0 && placement == 0 {
+		s.imagePlacements = nil
+		return
+	}
+	kept := s.imagePlacements[:0]
+	for _, p := range s.imagePlacements {
+		if id != 0 && p.imageID != id {
+			kept = append(kept, p)
+			continue
+		}
+		if placement != 0 && p.placementID != placement {
+			kept = append(kept, p)
+			continue
+		}
+	}
+	s.imagePlacements = kept
+}
+
+// imageAnchors converts core placements to absolute rows in the pre-reflow
+// primary+scrollback document. Placements that have already fallen out of the
+// retained document report a negative row and are dropped by the reflow.
+func (s *Screen) imageAnchors() []reflowCursor {
+	evicted := s.scrollback.total - s.scrollback.len()
+	anchors := make([]reflowCursor, len(s.imagePlacements))
+	for i, p := range s.imagePlacements {
+		anchors[i] = reflowCursor{y: p.row - evicted, x: p.col}
+	}
+	return anchors
+}
+
+// applyMovedImages updates core anchors from a reflow result and emits the
+// matching moves/deletes. moved rows are retained document rows.
+func (s *Screen) applyMovedImages(moved []reflowCursor) {
+	if len(s.imagePlacements) == 0 {
+		return
+	}
+	evicted := s.scrollback.total - s.scrollback.len()
+	kept := s.imagePlacements[:0]
+	for i, p := range s.imagePlacements {
+		if i >= len(moved) || moved[i].y < 0 {
+			s.emit(Event{Kind: EventImage, Image: &ImageEvent{Action: ImageDelete, Key: p.key}})
+			continue
+		}
+		p.row = moved[i].y + evicted
+		p.col = moved[i].x
+		kept = append(kept, p)
+		s.emit(Event{Kind: EventImage, Image: &ImageEvent{
+			Action: ImageMove, Key: p.key, DocumentRow: p.row, Column: p.col,
+		}})
+	}
+	s.imagePlacements = kept
 }
 
 // --- iTerm2 OSC 1337 ------------------------------------------------------

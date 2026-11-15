@@ -226,6 +226,8 @@ type Screen struct {
 	imageStoreBytes int
 	kittyChunk      kittyTransfer
 	itermChunk      itermTransfer
+	imagePlacements []screenImagePlacement
+	nextImageKey    uint32
 	// imagePlaced records that the application may hold image placements, so
 	// a reset emits a clear event without changing event counts for sessions
 	// that never used graphics.
@@ -1678,15 +1680,19 @@ func (s *Screen) Resize(cols, rows int) {
 		// remapped; savedAlt belongs to the fixed-size alternate cell buffer,
 		// so it is never reflowed. restoreCursor clamps it to the current
 		// bounds instead (see reflowPrimary and restoreCursor).
-		_, _, savedY, savedX := s.reflowPrimary(cols, rows,
+		_, _, savedY, savedX, moved := s.reflowPrimary(cols, rows,
 			reflowCursor{y: -1},
-			reflowCursor{y: s.savedMain.cursor.y, x: s.savedMain.cursor.x})
+			reflowCursor{y: s.savedMain.cursor.y, x: s.savedMain.cursor.x},
+			s.imageAnchors())
+		s.applyMovedImages(moved)
 		s.savedMain.cursor.y, s.savedMain.cursor.x = savedY, savedX
 		s.clampCursor()
 	default:
-		y, x, savedY, savedX := s.reflowPrimary(cols, rows,
+		y, x, savedY, savedX, moved := s.reflowPrimary(cols, rows,
 			reflowCursor{y: cursorY, x: cursorX},
-			reflowCursor{y: s.savedMain.cursor.y, x: s.savedMain.cursor.x})
+			reflowCursor{y: s.savedMain.cursor.y, x: s.savedMain.cursor.x},
+			s.imageAnchors())
+		s.applyMovedImages(moved)
 		s.cursor.y, s.cursor.x = y, x
 		s.cursor.pendingWrap = false
 		s.savedMain.cursor.y, s.savedMain.cursor.x = savedY, savedX
@@ -1743,7 +1749,7 @@ type reflowAnchor struct {
 // lines joined by Line.Wrapped. Only such runs are rewrapped; a lone line is
 // truncated or padded. Prompt and ExitCode metadata is kept on the first
 // segment of a rewrapped logical line.
-func (s *Screen) reflowPrimary(cols, rows int, live, saved reflowCursor) (liveY, liveX, savedY, savedX int) {
+func (s *Screen) reflowPrimary(cols, rows int, live, saved reflowCursor, extra []reflowCursor) (liveY, liveX, savedY, savedX int, extraOut []reflowCursor) {
 	blank := defaultBlankCell()
 	sbLen := s.scrollback.len()
 	all := make([]Line, 0, sbLen+len(s.primary.lines))
@@ -1768,6 +1774,10 @@ func (s *Screen) reflowPrimary(cols, rows int, live, saved reflowCursor) (liveY,
 	out := make([]Line, 0, len(all))
 	cursorLine, cursorCol := -1, -1
 	savedLine, savedCol := -1, -1
+	extraOut = make([]reflowCursor, len(extra))
+	for i := range extraOut {
+		extraOut[i].y = -1
+	}
 	for i := 0; i < len(all); {
 		start := i
 		for i < len(all) && all[i].Wrapped && i+1 < len(all) {
@@ -1787,6 +1797,11 @@ func (s *Screen) reflowPrimary(cols, rows int, live, saved reflowCursor) (liveY,
 			if savedAbs == start {
 				savedLine = len(out)
 				savedCol = min(max(saved.x, 0), cols-1)
+			}
+			for i, pos := range extra {
+				if pos.y == start {
+					extraOut[i] = reflowCursor{y: len(out), x: min(max(pos.x, 0), cols-1)}
+				}
 			}
 			out = append(out, Line{
 				Cells:    cells,
@@ -1817,20 +1832,30 @@ func (s *Screen) reflowPrimary(cols, rows int, live, saved reflowCursor) (liveY,
 			}
 			return off
 		}
-		var anchors [2]reflowAnchor
-		anchors[0].off, anchors[1].off = -1, -1
+		anchors := make([]reflowAnchor, 2+len(extra))
+		for k := range anchors {
+			anchors[k].off = -1
+		}
 		if cursorAbs >= start && cursorAbs <= end {
 			anchors[0].off = offsetOf(live, cursorAbs)
 		}
 		if savedAbs >= start && savedAbs <= end {
 			anchors[1].off = offsetOf(saved, savedAbs)
 		}
+		for k, pos := range extra {
+			if pos.y >= start && pos.y <= end {
+				anchors[2+k].off = offsetOf(pos, pos.y)
+			}
+		}
 
 		// Trailing default blanks are padding, not content. Keep them only
 		// when a remapped position sits in the padding so its logical
 		// position survives; content after the positions always wins.
 		trimmed := trimReflowBlanks(stream)
-		maxOff := max(anchors[0].off, anchors[1].off)
+		maxOff := -1
+		for k := range anchors {
+			maxOff = max(maxOff, anchors[k].off)
+		}
 		if maxOff >= 0 && maxOff >= len(trimmed) {
 			if maxOff+1 < len(stream) {
 				stream = stream[:maxOff+1]
@@ -1840,7 +1865,7 @@ func (s *Screen) reflowPrimary(cols, rows int, live, saved reflowCursor) (liveY,
 		}
 
 		base := len(out)
-		segs := reflowCells(stream, cols, blank, anchors[:])
+		segs := reflowCells(stream, cols, blank, anchors)
 		for k, cells := range segs {
 			line := Line{Cells: cells, Wrapped: k < len(segs)-1}
 			if k == 0 {
@@ -1865,6 +1890,17 @@ func (s *Screen) reflowPrimary(cols, rows int, live, saved reflowCursor) (liveY,
 				savedLine, savedCol = base, 0
 			}
 		}
+		for k := range extra {
+			a := anchors[2+k]
+			if a.off < 0 {
+				continue
+			}
+			if a.row >= 0 {
+				extraOut[k] = reflowCursor{y: base + a.row, x: a.col}
+			} else {
+				extraOut[k] = reflowCursor{y: base, x: 0}
+			}
+		}
 	}
 
 	// Anchor the viewport at the newest lines, then move it so the live cursor
@@ -1885,10 +1921,22 @@ func (s *Screen) reflowPrimary(cols, rows int, live, saved reflowCursor) (liveY,
 	split = min(max(split, 0), len(out))
 
 	sb := out[:split]
+	dropped := 0
 	if s.scrollback.max <= 0 {
 		sb = nil
+		dropped = split
 	} else if len(sb) > s.scrollback.max {
+		dropped = len(sb) - s.scrollback.max
 		sb = sb[len(sb)-s.scrollback.max:]
+	}
+	for i := range extraOut {
+		if extraOut[i].y < 0 {
+			continue
+		}
+		extraOut[i].y -= dropped
+		if extraOut[i].y < 0 {
+			extraOut[i].y = -1
+		}
 	}
 	s.scrollback.lines = append([]Line(nil), sb...)
 	s.scrollback.start = 0
@@ -1923,7 +1971,7 @@ func (s *Screen) reflowPrimary(cols, rows int, live, saved reflowCursor) (liveY,
 			savedX--
 		}
 	}
-	return liveY, liveX, savedY, savedX
+	return liveY, liveX, savedY, savedX, extraOut
 }
 
 // trimReflowBlanks drops trailing unstyled blanks from a logical line. Colored
