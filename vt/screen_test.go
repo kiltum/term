@@ -1282,6 +1282,11 @@ func TestGraphemeClusteringMode(t *testing.T) {
 	if got := tm.s.CellAt(1, 0).Rune; got == 0x301 {
 		t.Fatal("zero-width mark consumed a cell")
 	}
+	// Even with clustering reset the mark joins the cell just printed, matching
+	// xterm and wcwidth-based line editors.
+	if got := tm.s.CellText(tm.s.CellAt(0, 0)); got != "é" {
+		t.Fatalf("mode 2027 off cell text = %q, want %q", got, "é")
+	}
 }
 
 func TestClusterWideningClearsWideContinuation(t *testing.T) {

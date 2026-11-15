@@ -1646,6 +1646,13 @@ func (s *Screen) printRune(r rune) {
 				return
 			}
 		}
+		// With clustering disabled, a zero-width mark still joins the cell that
+		// was just printed; it simply does not widen it. Without this, an
+		// accent after "e" would land on the blank cell after the cursor and
+		// diverge from xterm and line editors.
+		if !s.modes.GraphemeClustering && s.attachPendingZeroWidth(r) {
+			return
+		}
 		// A zero-width mark joins the cell under the cursor without occupying a
 		// column, whether or not grapheme clustering is enabled. This matches
 		// wcwidth and keeps line editors' cursor math aligned.
@@ -1656,6 +1663,40 @@ func (s *Screen) printRune(r rune) {
 		return
 	}
 	s.placeText(r, "", w)
+}
+
+// attachPendingZeroWidth joins a zero-width rune to the cell that was just
+// printed, without changing its width. It is the mode-2027-off counterpart of
+// tryExtendCluster: accents and ZWJ/variation selectors attach in place, but
+// regional indicators and other base runes stay separate cells for wcwidth
+// alignment.
+func (s *Screen) attachPendingZeroWidth(r rune) bool {
+	if !s.pending.valid {
+		return false
+	}
+	base := s.pending.cluster
+	if base == "" {
+		base = string(s.pending.r)
+	}
+	if clusterAtLimit(base, r) {
+		return false
+	}
+	candidate := base + string(r)
+	if !isSingleCluster(candidate) {
+		return false
+	}
+	g := s.grid()
+	y, x := s.pending.y, s.pending.x
+	if y < 0 || y >= g.rows || x < 0 || x >= g.cols || g.lines[y].Cells[x].Width == 0 {
+		return false
+	}
+	cell := &g.lines[y].Cells[x]
+	cell.Rune = firstRune(candidate)
+	cell.Cluster = s.clusters.intern(candidate)
+	s.pending.cluster = candidate
+	s.pending.r = cell.Rune
+	s.markRow(y)
+	return true
 }
 
 // attachCombining joins a zero-width mark to the cell at the cursor. It is the
