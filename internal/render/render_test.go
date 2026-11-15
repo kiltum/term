@@ -293,8 +293,8 @@ func cellPixel(img *image.RGBA, x, y, cellW, cellH int) color.RGBA {
 
 // cellPixels copies every pixel of a cell, so glyph-bearing cells can be
 // compared without assuming where the ink lands.
-func cellPixels(img *image.RGBA, x, y, cellW, cellH int) []byte {
-	rect := image.Rect(x*cellW, y*cellH, (x+1)*cellW, (y+1)*cellH)
+func cellPixels(img *image.RGBA, cellW, cellH int) []byte {
+	rect := image.Rect(0, 0, cellW, cellH)
 	out := make([]byte, 0, rect.Dx()*rect.Dy()*4)
 	for yy := rect.Min.Y; yy < rect.Max.Y; yy++ {
 		start := img.PixOffset(rect.Min.X, yy)
@@ -502,7 +502,7 @@ func TestRendererSelectionCoversWideCells(t *testing.T) {
 	defer r.Close()
 
 	r.Draw(s, vt.Damage{Full: true}, View{})
-	plain := cellPixels(r.Image(), 0, 0, cw, ch)
+	plain := cellPixels(r.Image(), cw, ch)
 
 	// The range names only the continuation cell; the whole wide glyph must
 	// still highlight.
@@ -511,7 +511,7 @@ func TestRendererSelectionCoversWideCells(t *testing.T) {
 		Focus:  selection.Point{Row: 0, Col: 1},
 	}
 	r.Draw(s, vt.Damage{}, View{Selection: sel})
-	if got := cellPixels(r.Image(), 0, 0, cw, ch); bytes.Equal(got, plain) {
+	if got := cellPixels(r.Image(), cw, ch); bytes.Equal(got, plain) {
 		t.Fatal("wide glyph with a selected continuation was not highlighted")
 	}
 }
@@ -557,5 +557,214 @@ func TestSelectionColorReadableOnLightAndDark(t *testing.T) {
 	}
 	if luma(dark) > 90 {
 		t.Fatalf("selection over black has luma %d, want a dark highlight", luma(dark))
+	}
+}
+
+func asNRGBA(c color.RGBA) color.NRGBA {
+	return color.NRGBA(c)
+}
+
+func asRGBA(c color.NRGBA) color.RGBA {
+	return color.RGBA(c)
+}
+
+func TestRendererSearchHighlightsCells(t *testing.T) {
+	s := vt.New(8, 3)
+	s.Write([]byte("\x1b[?25l"))
+	r, cw, ch := testRenderer(t, s, 16)
+	defer r.Close()
+
+	r.Draw(s, vt.Damage{Full: true}, View{})
+	plainMatch := cellPixel(r.Image(), 2, 0, cw, ch)
+	plainOther := cellPixel(r.Image(), 5, 2, cw, ch)
+
+	search := []selection.Range{{
+		Anchor: selection.Point{Row: 0, Col: 1},
+		Focus:  selection.Point{Row: 0, Col: 3},
+	}}
+	// An empty damage list: the search highlight itself repaints the row.
+	r.Draw(s, vt.Damage{}, View{Search: search})
+
+	got := cellPixel(r.Image(), 2, 0, cw, ch)
+	want := blendColorAlpha(asNRGBA(plainMatch), searchAccent, searchAlpha)
+	if got != asRGBA(want) {
+		t.Fatalf("search pixel = %+v, want %+v", got, want)
+	}
+	if other := cellPixel(r.Image(), 5, 2, cw, ch); other != plainOther {
+		t.Fatalf("unmatched cell changed: %+v -> %+v", plainOther, other)
+	}
+
+	// Clearing the search repaints the row back to its normal background.
+	r.Draw(s, vt.Damage{}, View{})
+	if got := cellPixel(r.Image(), 2, 0, cw, ch); got != plainMatch {
+		t.Fatalf("cleared search pixel = %+v, want %+v", got, plainMatch)
+	}
+}
+
+func TestRendererSearchCurrentDiffersFromOrdinary(t *testing.T) {
+	s := vt.New(8, 2)
+	s.Write([]byte("\x1b[?25l"))
+	r, cw, ch := testRenderer(t, s, 16)
+	defer r.Close()
+
+	r.Draw(s, vt.Damage{Full: true}, View{})
+	plain := cellPixel(r.Image(), 2, 0, cw, ch)
+
+	search := []selection.Range{{
+		Anchor: selection.Point{Row: 0, Col: 1},
+		Focus:  selection.Point{Row: 0, Col: 3},
+	}}
+	r.Draw(s, vt.Damage{}, View{Search: search})
+	ordinary := cellPixel(r.Image(), 2, 0, cw, ch)
+
+	r.Draw(s, vt.Damage{}, View{Search: search, SearchCurrent: &search[0]})
+	current := cellPixel(r.Image(), 2, 0, cw, ch)
+	if current == ordinary {
+		t.Fatalf("current match did not differ from ordinary: %+v", current)
+	}
+	want := blendColorAlpha(asNRGBA(plain), searchCurrentAccent, searchCurrentAlpha)
+	if current != asRGBA(want) {
+		t.Fatalf("current match pixel = %+v, want %+v", current, want)
+	}
+}
+
+func TestRendererSelectionColorOverride(t *testing.T) {
+	s := vt.New(8, 2)
+	s.Write([]byte("\x1b[?25l"))
+	r, cw, ch := testRenderer(t, s, 16)
+	defer r.Close()
+
+	r.Draw(s, vt.Damage{Full: true}, View{})
+	plain := cellPixel(r.Image(), 2, 0, cw, ch)
+
+	sel := &selection.Range{
+		Anchor: selection.Point{Row: 0, Col: 1},
+		Focus:  selection.Point{Row: 0, Col: 3},
+	}
+	theme := color.NRGBA{R: 0xc0, G: 0x20, B: 0x40, A: 255}
+	r.Draw(s, vt.Damage{}, View{Selection: sel, SelectionColor: theme})
+
+	got := cellPixel(r.Image(), 2, 0, cw, ch)
+	want := blendColorAlpha(asNRGBA(plain), theme, selectionAlpha)
+	if got != asRGBA(want) {
+		t.Fatalf("themed selection pixel = %+v, want %+v", got, want)
+	}
+
+	// A zero alpha keeps the built-in accent.
+	r.Draw(s, vt.Damage{}, View{Selection: sel, SelectionColor: color.NRGBA{}})
+	fallback := cellPixel(r.Image(), 2, 0, cw, ch)
+	wantFallback := blendColorAlpha(asNRGBA(plain), selectionAccent, selectionAlpha)
+	if fallback != asRGBA(wantFallback) {
+		t.Fatalf("fallback selection pixel = %+v, want %+v", fallback, wantFallback)
+	}
+}
+
+func TestRendererSearchWideCellHighlightsBothColumns(t *testing.T) {
+	s := vt.New(6, 2)
+	s.Write([]byte("\x1b[?25l界"))
+	r, cw, ch := testRenderer(t, s, 16)
+	defer r.Close()
+
+	r.Draw(s, vt.Damage{Full: true}, View{})
+	plain := cellPixels(r.Image(), cw, ch)
+
+	// The range names only the continuation cell; the wide glyph must still
+	// highlight as a whole.
+	search := []selection.Range{{
+		Anchor: selection.Point{Row: 0, Col: 1},
+		Focus:  selection.Point{Row: 0, Col: 1},
+	}}
+	r.Draw(s, vt.Damage{}, View{Search: search})
+	if got := cellPixels(r.Image(), cw, ch); bytes.Equal(got, plain) {
+		t.Fatal("wide glyph with a matched continuation was not highlighted")
+	}
+}
+
+func TestRendererSearchEmptyAndOutOfRangeNoPanic(t *testing.T) {
+	s := vt.New(6, 2)
+	r, _, _ := testRenderer(t, s, 16)
+	defer r.Close()
+
+	r.Draw(s, vt.Damage{Full: true}, View{})
+	r.Draw(s, vt.Damage{}, View{Search: []selection.Range{}})
+	r.Draw(s, vt.Damage{}, View{
+		Search: []selection.Range{{
+			Anchor: selection.Point{Row: -4, Col: -2},
+			Focus:  selection.Point{Row: 99, Col: 99},
+		}},
+		SearchCurrent: &selection.Range{
+			Anchor: selection.Point{Row: 99, Col: 99},
+			Focus:  selection.Point{Row: 99, Col: 99},
+		},
+	})
+}
+
+func TestRendererSearchDamageWhenScrolling(t *testing.T) {
+	s := vt.New(5, 2)
+	s.Write([]byte("\x1b[?25l1\r\n2\r\n3")) // scrollback row 0 is "1"; screen is "2","3"
+	r, cw, ch := testRenderer(t, s, 16)
+	defer r.Close()
+
+	// Baseline pixels for both viewport positions. Column 3 is blank in every
+	// row here, so the center pixel is pure background.
+	r.Draw(s, vt.Damage{Full: true}, View{ScrollOffset: 0})
+	plainTop0 := cellPixel(r.Image(), 3, 0, cw, ch)
+	plainBottom0 := cellPixel(r.Image(), 3, 1, cw, ch)
+	r.Draw(s, vt.Damage{Full: true}, View{ScrollOffset: 1})
+	plainTop1 := cellPixel(r.Image(), 3, 0, cw, ch)
+	plainBottom1 := cellPixel(r.Image(), 3, 1, cw, ch)
+
+	// Document row 1 is the screen's first row ("2"), highlighted at offset 0.
+	search := []selection.Range{{
+		Anchor: selection.Point{Row: 1, Col: 3},
+		Focus:  selection.Point{Row: 1, Col: 3},
+	}}
+	r.Draw(s, vt.Damage{}, View{ScrollOffset: 0, Search: search})
+	if got := cellPixel(r.Image(), 3, 0, cw, ch); got == plainTop0 {
+		t.Fatal("search match was not highlighted at offset 0")
+	}
+	if got := cellPixel(r.Image(), 3, 1, cw, ch); got != plainBottom0 {
+		t.Fatalf("search leaked to the next row: %+v -> %+v", plainBottom0, got)
+	}
+
+	// Scrolling one line with empty terminal damage must repaint both the row
+	// the match left (now the scrollback line) and the row it entered.
+	r.Draw(s, vt.Damage{}, View{ScrollOffset: 1, Search: search})
+	if got := cellPixel(r.Image(), 3, 0, cw, ch); got != plainTop1 {
+		t.Fatalf("row the match left = %+v, want plain %+v", got, plainTop1)
+	}
+	if got := cellPixel(r.Image(), 3, 1, cw, ch); got == plainBottom1 {
+		t.Fatal("row the match entered was not highlighted after scrolling")
+	}
+}
+
+func TestRendererSearchDamageWhenMatchMoves(t *testing.T) {
+	s := vt.New(10, 2)
+	s.Write([]byte("\x1b[?25l"))
+	r, cw, ch := testRenderer(t, s, 16)
+	defer r.Close()
+
+	r.Draw(s, vt.Damage{Full: true}, View{})
+	plain := cellPixel(r.Image(), 1, 0, cw, ch)
+
+	first := []selection.Range{{
+		Anchor: selection.Point{Row: 0, Col: 1},
+		Focus:  selection.Point{Row: 0, Col: 1},
+	}}
+	r.Draw(s, vt.Damage{}, View{Search: first})
+	if got := cellPixel(r.Image(), 1, 0, cw, ch); got == plain {
+		t.Fatal("first match was not highlighted")
+	}
+
+	second := []selection.Range{{
+		Anchor: selection.Point{Row: 0, Col: 6},
+		Focus:  selection.Point{Row: 0, Col: 6},
+	}}
+	r.Draw(s, vt.Damage{}, View{Search: second})
+	if got := cellPixel(r.Image(), 1, 0, cw, ch); got != plain {
+		t.Fatalf("old match cell = %+v, want plain %+v", got, plain)
+	}
+	if got := cellPixel(r.Image(), 6, 0, cw, ch); got == plain {
+		t.Fatal("new match cell was not highlighted")
 	}
 }

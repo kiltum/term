@@ -1,15 +1,18 @@
 // Package platform provides the OS-facing side effects the UI needs for
 // untrusted terminal output: confirmation dialogs (OSC 52 writes and unsafe
-// paste), desktop notifications (OSC 9/777) and the audible bell.
+// paste), a text prompt (the search query), desktop notifications (OSC 9/777)
+// and the audible bell.
 //
 // It is an app-layer package. The macOS implementation shells out to
 // /usr/bin/osascript without cgo and never interpolates untrusted text into an
 // AppleScript source string: text is passed as a separate argv value and the
 // script reads it with "item N of argv". Other platforms return ErrUnsupported.
 //
-// Every method is safe to call from a goroutine. The UI must not call these
-// from the Gio event loop directly because they block for the duration of the
-// prompt or process; see the package documentation on Default.
+// PromptText is a package function rather than a System method so adding the
+// search prompt does not break existing Prompter or System implementations and
+// test doubles. Every effect is safe to call from a goroutine. The UI must not
+// call these from the Gio event loop directly because they block for the
+// duration of the prompt or process; see the package documentation on Default.
 package platform
 
 import (

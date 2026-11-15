@@ -31,6 +31,9 @@ untrusted input.
   100 KiB, DCS 1 MiB, APC 1 MiB.
 - **C1 8-bit controls** are not interpreted in UTF-8 mode; they are invalid and
   ignored. This prevents sequence smuggling through mixed encodings.
+- **Window operations** can resize the text area (DECCOLM with Allow80To132,
+  `CSI 8/4 t`, maximize/fullscreen). Dimensions are clamped (1000 columns,
+  500 rows) and the UI asks the window manager to match; a manager may refuse.
 - **Responses** are only sent to the PTY, never to the screen, and are bounded.
   XTGETTCAP responses in particular must not reflect arbitrary input verbatim.
 - **OSC 52 queries** are denied in v1; a terminal has no safe way to distinguish

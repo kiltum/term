@@ -26,6 +26,7 @@ type Theme struct {
 	Foreground string   `toml:"foreground"`
 	Background string   `toml:"background"`
 	Cursor     string   `toml:"cursor"`
+	Selection  string   `toml:"selection"`
 	Palette    []string `toml:"palette"`
 }
 
@@ -83,6 +84,7 @@ func Default() Config {
 			Foreground: "#e5e5e5",
 			Background: "#1a1a1a",
 			Cursor:     "#e5e5e5",
+			Selection:  "#3b82f6",
 			Palette:    palette,
 		},
 		Clipboard: Clipboard{
@@ -157,6 +159,9 @@ func (c Config) Validate() error {
 		return fmt.Errorf("config: clipboard.osc52 must be %q, %q or %q, got %q",
 			policy.PolicyAsk, policy.PolicyAllow, policy.PolicyDeny, c.Clipboard.OSC52)
 	}
+	if sel, ok := vt.ParseColor(c.Theme.Selection); !ok || sel.Mode != vt.ColorRGB {
+		return fmt.Errorf("config: theme.selection must be an #RRGGBB or rgb: color, got %q", c.Theme.Selection)
+	}
 	if len(c.Theme.Palette) != 16 {
 		return fmt.Errorf("config: theme.palette must have 16 colors, got %d", len(c.Theme.Palette))
 	}
@@ -167,6 +172,7 @@ func (c Config) Validate() error {
 		{"theme.foreground", c.Theme.Foreground},
 		{"theme.background", c.Theme.Background},
 		{"theme.cursor", c.Theme.Cursor},
+		{"theme.selection", c.Theme.Selection},
 	} {
 		if _, ok := vt.ParseColor(spec.value); !ok {
 			return fmt.Errorf("config: %s: invalid color %q", spec.name, spec.value)
@@ -178,6 +184,12 @@ func (c Config) Validate() error {
 		}
 	}
 	return nil
+}
+
+// SelectionColor returns the configured selection highlight color.
+func (t Theme) SelectionColor() vt.Color {
+	c, _ := vt.ParseColor(t.Selection)
+	return c
 }
 
 // Apply installs the theme on a screen.

@@ -195,6 +195,14 @@ against these classes, and only fails on a new one. Add a class to
 `referenceBugs` in `term_vtdiff_test.go` only after confirming the reference is
 wrong and xterm agrees with `vt`.
 
+## Manual smoke matrix
+
+`docs/SMOKE.md` is the interactive checklist: rendering, selection/copy, paste
+safety, clipboard/notification/bell policy, keyboard protocols, search, resize
+and vttest. Run it before tagging a release; the automated suites cover the
+deterministic parts, but platform dialogs, clipboard permissions and window
+manager behavior only show up interactively.
+
 ## External suites
 
 - **vttest** (xterm) is interactive and expects a human-readable terminal; run

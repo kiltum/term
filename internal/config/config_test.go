@@ -177,3 +177,20 @@ func TestDefaultPathNonEmpty(t *testing.T) {
 		t.Fatalf("default path = %q", DefaultPath())
 	}
 }
+
+func TestThemeSelectionColor(t *testing.T) {
+	cfg := Default()
+	if got := cfg.Theme.SelectionColor(); got != vt.RGBColor(0x3b, 0x82, 0xf6) {
+		t.Fatalf("default selection = %+v", got)
+	}
+	cfg, err := Parse([]byte("[theme]\nselection = \"#ff8800\"\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := cfg.Theme.SelectionColor(); got != vt.RGBColor(0xff, 0x88, 0x00) {
+		t.Fatalf("selection = %+v", got)
+	}
+	if _, err := Parse([]byte("[theme]\nselection = \"not-a-color\"\n")); err == nil {
+		t.Fatal("invalid selection color was accepted")
+	}
+}

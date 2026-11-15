@@ -76,6 +76,109 @@ func TestBeepArgs(t *testing.T) {
 	}
 }
 
+func TestPromptArgsPassUntrustedTextAsArgv(t *testing.T) {
+	title := `x"; do shell script "touch /tmp/pwned"; --`
+	message := `$(whoami) '\''`
+	args := promptArgs(title, message)
+
+	want := []string{"-e", promptScript, "--", title, message}
+	if len(args) != len(want) {
+		t.Fatalf("args = %q", args)
+	}
+	for i := range want {
+		if args[i] != want[i] {
+			t.Fatalf("args[%d] = %q, want %q", i, args[i], want[i])
+		}
+	}
+	if strings.Contains(promptScript, title) || strings.Contains(promptScript, message) {
+		t.Fatal("untrusted text leaked into the AppleScript source")
+	}
+	if args[2] != "--" {
+		t.Fatal("osascript arguments must follow -- so text is positional")
+	}
+	if !strings.Contains(promptScript, "default answer") {
+		t.Fatal("prompt script must offer an editable default answer")
+	}
+	if !strings.Contains(promptScript, "on error number -128") {
+		t.Fatal("prompt script must map AppleScript cancellation (-128)")
+	}
+}
+
+func TestPromptTextReturnsSanitizedAnswer(t *testing.T) {
+	r := &recordingRunner{stdout: "OK\n  needle\x1b[31m\n"}
+	got, ok, err := promptTextWith(r.run, "\x1bterm", "Find:\x07")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !ok {
+		t.Fatal("PromptText should report ok for an accepted answer")
+	}
+	if want := "  needle[31m"; got != want {
+		t.Fatalf("answer = %q, want %q", got, want)
+	}
+	if r.name != osascriptPath {
+		t.Fatalf("command = %q", r.name)
+	}
+	if got := r.args[3]; got != "term" {
+		t.Fatalf("sanitized title = %q, want %q", got, "term")
+	}
+	if got := r.args[4]; got != "Find:" {
+		t.Fatalf("sanitized message = %q, want %q", got, "Find:")
+	}
+	if !r.hasLimit {
+		t.Fatal("PromptText should pass a context deadline to the command")
+	}
+	if remaining := time.Until(r.deadline); remaining > confirmTimeout || remaining < confirmTimeout-time.Minute {
+		t.Fatalf("deadline in %v, want about %v", remaining, confirmTimeout)
+	}
+}
+
+func TestPromptTextEmptyTitleDefaults(t *testing.T) {
+	r := &recordingRunner{stdout: "OK\n\n"}
+	got, ok, err := promptTextWith(r.run, "", "Find:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !ok || got != "" {
+		t.Fatalf("PromptText = %q, %t, want empty accepted answer", got, ok)
+	}
+	if got := r.args[3]; got != defaultTitle {
+		t.Fatalf("title = %q, want %q", got, defaultTitle)
+	}
+}
+
+func TestPromptTextCanceled(t *testing.T) {
+	r := &recordingRunner{stdout: "CANCEL\n"}
+	got, ok, err := promptTextWith(r.run, "term", "Find:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ok {
+		t.Fatal("PromptText should report not ok for cancellation")
+	}
+	if got != "" {
+		t.Fatalf("cancel answer = %q, want empty", got)
+	}
+}
+
+func TestPromptTextErrorWrapped(t *testing.T) {
+	r := &recordingRunner{err: errors.New("boom")}
+	got, ok, err := promptTextWith(r.run, "term", "Find:")
+	if ok || got != "" {
+		t.Fatalf("PromptText = %q, %t on error", got, ok)
+	}
+	if err == nil || !strings.Contains(err.Error(), "platform: prompt") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestPromptTextUnexpectedOutputIsAnError(t *testing.T) {
+	r := &recordingRunner{stdout: "surprise\n"}
+	if _, ok, err := promptTextWith(r.run, "term", "Find:"); ok || err == nil {
+		t.Fatalf("PromptText = %t, %v; want an error", ok, err)
+	}
+}
+
 func TestConfirmApproved(t *testing.T) {
 	r := &recordingRunner{stdout: "OK\n"}
 	sys := &darwinSystem{run: r.run}

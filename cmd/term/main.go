@@ -75,6 +75,7 @@ func main() {
 			NotificationsEnabled: cfg.Notifications.Enabled,
 			BellSound:            cfg.Bell.Sound,
 			PasteWarn:            cfg.Paste.Warn,
+			SelectionColor:       cfg.Theme.SelectionColor(),
 			SessionLabel:         "term",
 		})
 		if err != nil {

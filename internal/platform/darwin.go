@@ -5,6 +5,7 @@ package platform
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"os/exec"
 	"strings"
@@ -46,6 +47,23 @@ end run`
 end run`
 
 	beepScript = `beep`
+
+	promptScript = `on run argv
+	try
+		set answer to display dialog (item 2 of argv) with title (item 1 of argv) default answer ""
+		return "OK" & linefeed & (text returned of answer)
+	on error number -128
+		return "CANCEL"
+	end try
+end run`
+)
+
+// The prompt status protocol keeps the cancel sentinel on its own first line,
+// so answer text can never be mistaken for cancellation.
+const (
+	promptStatusOK     = "OK"
+	promptStatusCancel = "CANCEL"
+	maxPromptRunes     = policy.DefaultMaxRunes
 )
 
 type darwinSystem struct {
@@ -120,6 +138,52 @@ func (s *darwinSystem) Beep() error {
 	return nil
 }
 
+// PromptText asks the user for a line of text, such as a search query.
+//
+// The title and message are sanitized and passed as argv, never interpolated
+// into AppleScript source. ok is false when the user cancelled; a cancelled
+// prompt is not an error. The returned text is sanitized and capped, so a
+// control character typed or pasted into the dialog cannot leak into a search
+// query or keybinding.
+func PromptText(title, message string) (text string, ok bool, err error) {
+	return promptTextWith(execRunner, title, message)
+}
+
+// promptTextWith is the test seam that lets tests observe argument
+// construction without launching osascript.
+func promptTextWith(run commandRunner, title, message string) (string, bool, error) {
+	title = normalizeTitle(title)
+	message = policy.SanitizeText(message, maxPromptRunes)
+
+	ctx, cancel := context.WithTimeout(context.Background(), confirmTimeout)
+	defer cancel()
+
+	out, err := run(ctx, osascriptPath, promptArgs(title, message)...)
+	if err != nil {
+		return "", false, fmt.Errorf("platform: prompt: %w", err)
+	}
+	return parsePromptOutput(out)
+}
+
+// parsePromptOutput splits the two-line protocol the AppleScript uses: a status
+// line followed by the answer. Any other output is an error and is not echoed,
+// so a misbehaving helper cannot smuggle display text into an error message.
+func parsePromptOutput(out []byte) (string, bool, error) {
+	// osascript terminates the handler's return value with a newline.
+	s := strings.TrimRight(string(out), "\r\n")
+	switch {
+	case s == promptStatusCancel:
+		return "", false, nil
+	case s == promptStatusOK:
+		return "", true, nil
+	case strings.HasPrefix(s, promptStatusOK+"\n"):
+		text := strings.TrimPrefix(s, promptStatusOK+"\n")
+		return policy.SanitizeText(text, maxPromptRunes), true, nil
+	default:
+		return "", false, errors.New("platform: prompt: unexpected osascript output")
+	}
+}
+
 // normalizeTitle sanitizes title and substitutes a default when it is empty.
 func normalizeTitle(title string) string {
 	title = policy.SanitizeText(title, maxTitleRunes)
@@ -144,4 +208,10 @@ func notifyArgs(title, body string) []string {
 // beepArgs returns the osascript arguments for a beep.
 func beepArgs() []string {
 	return []string{"-e", beepScript}
+}
+
+// promptArgs returns the osascript arguments for a text prompt. Like
+// confirmArgs, untrusted text follows "--" and is read from argv.
+func promptArgs(title, message string) []string {
+	return []string{"-e", promptScript, "--", title, message}
 }

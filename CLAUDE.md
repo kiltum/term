@@ -118,4 +118,5 @@ Run flags: `-e <command>`, `-config <path>`, `-font-size <sp>`;
 - @docs/TESTING.md — golden/fuzz/conformance workflow
 - @docs/SECURITY.md — OSC 52/8, images, paste policy
 - @docs/ROADMAP.md — milestones
+- @docs/SMOKE.md — interactive pre-release checklist
 - @docs/adr/ — recorded decisions

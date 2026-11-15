@@ -705,6 +705,10 @@ func (s *Screen) restoreCursor() {
 	s.pen = saved.pen
 	s.charset = saved.charset
 	s.modes.Origin = saved.origin
+	// savedAlt is deliberately not reflowed (the alternate screen is a
+	// fixed-size cell buffer), so clamp here in case a resize shrank the grid
+	// after the position was saved. savedMain is already remapped by
+	// reflowPrimary and lands in range; this clamp is a no-op for it.
 	s.clampCursor()
 	s.pending.valid = false
 	s.markRow(oldY)
@@ -1644,14 +1648,24 @@ func (s *Screen) Resize(cols, rows int) {
 		s.clampCursor()
 	case s.usingAlt:
 		// Reflow the hidden primary screen and scrollback so leaving the
-		// alternate screen shows correctly rewrapped content. The alt cursor
-		// is not part of the primary reflow, so it is only clamped.
-		s.reflowPrimary(cols, rows, -1, -1)
+		// alternate screen shows correctly rewrapped content. The live cursor
+		// is the alt cursor, which is not part of the primary reflow, so it is
+		// only clamped. savedMain still belongs to the primary document and is
+		// remapped; savedAlt belongs to the fixed-size alternate cell buffer,
+		// so it is never reflowed. restoreCursor clamps it to the current
+		// bounds instead (see reflowPrimary and restoreCursor).
+		_, _, savedY, savedX := s.reflowPrimary(cols, rows,
+			reflowCursor{y: -1},
+			reflowCursor{y: s.savedMain.cursor.y, x: s.savedMain.cursor.x})
+		s.savedMain.cursor.y, s.savedMain.cursor.x = savedY, savedX
 		s.clampCursor()
 	default:
-		y, x := s.reflowPrimary(cols, rows, cursorY, cursorX)
+		y, x, savedY, savedX := s.reflowPrimary(cols, rows,
+			reflowCursor{y: cursorY, x: cursorX},
+			reflowCursor{y: s.savedMain.cursor.y, x: s.savedMain.cursor.x})
 		s.cursor.y, s.cursor.x = y, x
 		s.cursor.pendingWrap = false
+		s.savedMain.cursor.y, s.savedMain.cursor.x = savedY, savedX
 		s.clampCursor()
 	}
 	s.dirty = make([]bool, rows)
@@ -1676,15 +1690,36 @@ func (s *Screen) resizeGrid(g *grid, cols, rows int) {
 	g.cols, g.rows = cols, rows
 }
 
+// reflowCursor names a position in the visible primary grid before a resize.
+// A negative y means the position is not remapped.
+type reflowCursor struct {
+	y, x int
+}
+
+// reflowAnchor is one position to remap through a logical-line rewrap. off is
+// its source cell offset in the joined cell stream; row and col receive the
+// packed position (-1 when the offset was not emitted).
+type reflowAnchor struct {
+	off      int
+	row, col int
+}
+
 // reflowPrimary rewraps the primary grid and scrollback to cols columns.
-// curY/curX locate the cursor in the visible grid before the resize; pass -1
-// when the caller does not want it remapped (the alternate screen is active).
-// It returns the cursor's new position in the visible grid.
 //
-// Logical lines are runs of consecutive lines joined by Line.Wrapped. Only such
-// runs are rewrapped; a lone line is truncated or padded. Prompt and ExitCode
-// metadata is kept on the first segment of a rewrapped logical line.
-func (s *Screen) reflowPrimary(cols, rows, curY, curX int) (int, int) {
+// live and saved locate positions in the visible primary grid before the
+// resize; a negative y means that position is not remapped. The live cursor is
+// remapped only when the primary screen is active. savedMain is part of the
+// primary document and is remapped even while the alternate screen is visible.
+// savedAlt is not handled here: the alternate screen is a fixed-size cell
+// buffer that is never reflowed, so restoreCursor clamps its saved position to
+// the current bounds instead.
+//
+// It returns the remapped positions in the visible grid. A position that is
+// not found keeps its input coordinates. Logical lines are runs of consecutive
+// lines joined by Line.Wrapped. Only such runs are rewrapped; a lone line is
+// truncated or padded. Prompt and ExitCode metadata is kept on the first
+// segment of a rewrapped logical line.
+func (s *Screen) reflowPrimary(cols, rows int, live, saved reflowCursor) (liveY, liveX, savedY, savedX int) {
 	blank := defaultBlankCell()
 	sbLen := s.scrollback.len()
 	all := make([]Line, 0, sbLen+len(s.primary.lines))
@@ -1694,12 +1729,21 @@ func (s *Screen) reflowPrimary(cols, rows, curY, curX int) (int, int) {
 	all = append(all, s.primary.lines...)
 
 	cursorAbs := -1
-	if curY >= 0 && curX >= 0 && curY < len(s.primary.lines) {
-		cursorAbs = sbLen + curY
+	if live.y >= 0 && live.y < len(s.primary.lines) {
+		cursorAbs = sbLen + live.y
+	}
+	// The saved slot stores raw screen coordinates. If an earlier height-only
+	// resize left it out of range, clamp it to the last source line so it is
+	// still mapped rather than silently retained.
+	savedAbs := -1
+	if saved.y >= 0 {
+		y := min(max(saved.y, 0), len(s.primary.lines)-1)
+		savedAbs = sbLen + y
 	}
 
 	out := make([]Line, 0, len(all))
 	cursorLine, cursorCol := -1, -1
+	savedLine, savedCol := -1, -1
 	for i := 0; i < len(all); {
 		start := i
 		for i < len(all) && all[i].Wrapped && i+1 < len(all) {
@@ -1714,7 +1758,11 @@ func (s *Screen) reflowPrimary(cols, rows, curY, curX int) (int, int) {
 			fixWideLine(cells, blank)
 			if cursorAbs == start {
 				cursorLine = len(out)
-				cursorCol = min(max(curX, 0), cols-1)
+				cursorCol = min(max(live.x, 0), cols-1)
+			}
+			if savedAbs == start {
+				savedLine = len(out)
+				savedCol = min(max(saved.x, 0), cols-1)
 			}
 			out = append(out, Line{
 				Cells:    cells,
@@ -1734,33 +1782,41 @@ func (s *Screen) reflowPrimary(cols, rows, curY, curX int) (int, int) {
 			stream = append(stream, all[j].Cells...)
 		}
 
-		cursorOffset := -1
-		if cursorAbs >= start && cursorAbs <= end {
+		offsetOf := func(pos reflowCursor, abs int) int {
 			off := 0
-			for j := start; j < cursorAbs; j++ {
+			for j := start; j < abs; j++ {
 				off += len(all[j].Cells)
 			}
-			off += min(max(curX, 0), len(all[cursorAbs].Cells))
+			off += min(max(pos.x, 0), len(all[abs].Cells))
 			if total > 0 && off >= total {
 				off = total - 1
 			}
-			cursorOffset = off
+			return off
+		}
+		var anchors [2]reflowAnchor
+		anchors[0].off, anchors[1].off = -1, -1
+		if cursorAbs >= start && cursorAbs <= end {
+			anchors[0].off = offsetOf(live, cursorAbs)
+		}
+		if savedAbs >= start && savedAbs <= end {
+			anchors[1].off = offsetOf(saved, savedAbs)
 		}
 
 		// Trailing default blanks are padding, not content. Keep them only
-		// when the cursor sits in the padding so its logical position
-		// survives; content after the cursor always wins.
+		// when a remapped position sits in the padding so its logical
+		// position survives; content after the positions always wins.
 		trimmed := trimReflowBlanks(stream)
-		if cursorOffset >= 0 && cursorOffset >= len(trimmed) {
-			if cursorOffset+1 < len(stream) {
-				stream = stream[:cursorOffset+1]
+		maxOff := max(anchors[0].off, anchors[1].off)
+		if maxOff >= 0 && maxOff >= len(trimmed) {
+			if maxOff+1 < len(stream) {
+				stream = stream[:maxOff+1]
 			}
 		} else {
 			stream = trimmed
 		}
 
 		base := len(out)
-		segs, cRow, cCol := reflowCells(stream, cols, blank, cursorOffset)
+		segs := reflowCells(stream, cols, blank, anchors[:])
 		for k, cells := range segs {
 			line := Line{Cells: cells, Wrapped: k < len(segs)-1}
 			if k == 0 {
@@ -1769,20 +1825,27 @@ func (s *Screen) reflowPrimary(cols, rows, curY, curX int) (int, int) {
 			}
 			out = append(out, line)
 		}
-		if cursorOffset >= 0 && cRow >= 0 {
-			cursorLine = base + cRow
-			cursorCol = cCol
-		} else if cursorOffset >= 0 {
-			// The logical line had no cells; the cursor sits on the blank row
-			// that reflowCells emits for it.
-			cursorLine = base
-			cursorCol = 0
+		if anchors[0].off >= 0 {
+			if anchors[0].row >= 0 {
+				cursorLine, cursorCol = base+anchors[0].row, anchors[0].col
+			} else {
+				// The logical line had no mapped cell; sit on the blank row
+				// that reflowCells emits for it.
+				cursorLine, cursorCol = base, 0
+			}
+		}
+		if anchors[1].off >= 0 {
+			if anchors[1].row >= 0 {
+				savedLine, savedCol = base+anchors[1].row, anchors[1].col
+			} else {
+				savedLine, savedCol = base, 0
+			}
 		}
 	}
 
-	// Anchor the viewport at the newest lines, then move it so the cursor is
-	// visible. Lines between the cursor and the bottom are only dropped when
-	// they cannot fit at all (matching the old bottom-row truncation).
+	// Anchor the viewport at the newest lines, then move it so the live cursor
+	// is visible. The saved cursor never moves the viewport; if its line fell
+	// into the scrollback it is clamped to the visible area below.
 	split := len(out) - rows
 	if split < 0 {
 		split = 0
@@ -1818,16 +1881,25 @@ func (s *Screen) reflowPrimary(cols, rows, curY, curX int) (int, int) {
 	s.primary.lines = lines
 	s.primary.cols, s.primary.rows = cols, rows
 
-	if cursorLine < 0 {
-		return s.cursor.y, s.cursor.x
+	liveY, liveX = s.cursor.y, s.cursor.x
+	if cursorLine >= 0 {
+		liveY = min(max(cursorLine-split, 0), rows-1)
+		liveX = min(max(cursorCol, 0), cols-1)
+		// Never leave the cursor on the continuation half of a wide glyph.
+		if cells := lines[liveY].Cells; liveX > 0 && liveX < len(cells) && cells[liveX].Width == 0 {
+			liveX--
+		}
 	}
-	cursorLine = min(max(cursorLine-split, 0), rows-1)
-	cursorCol = min(max(cursorCol, 0), cols-1)
-	// Never leave the cursor on the continuation half of a wide glyph.
-	if cells := lines[cursorLine].Cells; cursorCol > 0 && cursorCol < len(cells) && cells[cursorCol].Width == 0 {
-		cursorCol--
+
+	savedY, savedX = saved.y, saved.x
+	if savedAbs >= 0 && savedLine >= 0 {
+		savedY = min(max(savedLine-split, 0), rows-1)
+		savedX = min(max(savedCol, 0), cols-1)
+		if cells := lines[savedY].Cells; savedX > 0 && savedX < len(cells) && cells[savedX].Width == 0 {
+			savedX--
+		}
 	}
-	return cursorLine, cursorCol
+	return liveY, liveX, savedY, savedX
 }
 
 // trimReflowBlanks drops trailing unstyled blanks from a logical line. Colored
@@ -1848,12 +1920,15 @@ func isReflowBlank(c Cell) bool {
 
 // reflowCells packs a logical cell stream into rows of cols cells. Wide cells
 // and their continuations stay together: when a wide cell does not fit at the
-// end of a row it moves to the next one and the short row is padded. If
-// cursorOffset is non-negative it is the source index of the cell under the
-// cursor, and the returned position records where that cell landed (including
-// any padding inserted before it).
-func reflowCells(src []Cell, cols int, blank Cell, cursorOffset int) (rows [][]Cell, cursorRow, cursorCol int) {
-	cursorRow, cursorCol = -1, -1
+// end of a row it moves to the next one and the short row is padded.
+//
+// Each anchor's off is a source index; row and col receive the packed position
+// of that cell (including any padding inserted before it). Anchors whose cell
+// is not emitted (for example an orphan continuation) are left at row -1.
+func reflowCells(src []Cell, cols int, blank Cell, anchors []reflowAnchor) (rows [][]Cell) {
+	for i := range anchors {
+		anchors[i].row, anchors[i].col = -1, -1
+	}
 	rows = make([][]Cell, 0, (len(src)+cols-1)/cols+1)
 	row := make([]Cell, 0, cols)
 	flush := func() {
@@ -1862,6 +1937,13 @@ func reflowCells(src []Cell, cols int, blank Cell, cursorOffset int) (rows [][]C
 		}
 		rows = append(rows, row)
 		row = make([]Cell, 0, cols)
+	}
+	mark := func(i int) {
+		for a := range anchors {
+			if anchors[a].off == i {
+				anchors[a].row, anchors[a].col = len(rows), len(row)
+			}
+		}
 	}
 	for i := 0; i < len(src); i++ {
 		c := src[i]
@@ -1884,9 +1966,7 @@ func reflowCells(src []Cell, cols int, blank Cell, cursorOffset int) (rows [][]C
 		if len(row)+w > cols {
 			flush()
 		}
-		if i == cursorOffset {
-			cursorRow, cursorCol = len(rows), len(row)
-		}
+		mark(i)
 		row = append(row, c)
 		if w == 2 {
 			cont := Cell{Width: 0, BG: c.BG, Link: c.Link}
@@ -1894,16 +1974,14 @@ func reflowCells(src []Cell, cols int, blank Cell, cursorOffset int) (rows [][]C
 				i++
 				cont = src[i]
 			}
-			if i == cursorOffset {
-				cursorRow, cursorCol = len(rows), len(row)
-			}
+			mark(i)
 			row = append(row, cont)
 		}
 	}
 	if len(row) > 0 || len(rows) == 0 {
 		flush()
 	}
-	return rows, cursorRow, cursorCol
+	return rows
 }
 
 func resizeCells(cells []Cell, cols int, blank Cell) []Cell {

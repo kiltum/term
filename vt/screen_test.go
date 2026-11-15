@@ -655,6 +655,122 @@ func TestResizeAltScreenNoReflow(t *testing.T) {
 	}
 }
 
+// TestResizeReflowSavedCursor checks that DECSC/DECRC keeps the saved position
+// on the same logical text when the primary screen reflows, across narrowing,
+// widening back and narrowing again.
+func TestResizeReflowSavedCursor(t *testing.T) {
+	tm := newTerm(10, 4)
+	tm.write("abcdefghijklmnopqrst")
+	// Save on 'o' (logical offset 14) and move the live cursor elsewhere.
+	tm.write("\x1b[2;5H\x1b7")
+	tm.write("\x1b[3;1H")
+
+	tm.s.Resize(5, 4)
+	if got := tm.line(0); got != "klmno" {
+		t.Fatalf("narrow row 0 = %q, want %q", got, "klmno")
+	}
+	tm.write("\x1b8")
+	if c := tm.s.Cursor(); c.X != 4 || c.Y != 0 {
+		t.Fatalf("narrow restore = %+v, want x=4 y=0", c)
+	}
+	if got := tm.s.CellText(tm.s.CellAt(4, 0)); got != "o" {
+		t.Fatalf("narrow restored cell = %q, want %q", got, "o")
+	}
+
+	tm.s.Resize(10, 4)
+	tm.write("\x1b8")
+	if c := tm.s.Cursor(); c.X != 4 || c.Y != 1 {
+		t.Fatalf("wide restore = %+v, want x=4 y=1", c)
+	}
+	if got := tm.s.CellText(tm.s.CellAt(4, 1)); got != "o" {
+		t.Fatalf("wide restored cell = %q, want %q", got, "o")
+	}
+
+	tm.s.Resize(5, 4)
+	tm.write("\x1b8")
+	if c := tm.s.Cursor(); c.X != 4 || c.Y != 0 {
+		t.Fatalf("second narrow restore = %+v, want x=4 y=0", c)
+	}
+	if got := tm.s.CellText(tm.s.CellAt(4, 0)); got != "o" {
+		t.Fatalf("second narrow cell = %q, want %q", got, "o")
+	}
+}
+
+// TestResizeReflowSavedMainWhileAltActive checks that savedMain is remapped
+// even when the primary screen is hidden behind the alternate screen; the alt
+// cursor itself is not part of the primary reflow.
+func TestResizeReflowSavedMainWhileAltActive(t *testing.T) {
+	tm := newTerm(10, 2)
+	tm.write("abcdefghijklmnopqrst")
+	tm.write("\x1b[2;5H\x1b7") // savedMain on 'o'
+	tm.write("\x1b[?47h")      // alternate screen, without touching savedMain
+
+	tm.s.Resize(5, 3) // width+height resize while alt is visible
+	if !tm.s.usingAlt {
+		t.Fatal("resize must keep the alternate screen active")
+	}
+	tm.write("\x1b[?47l")
+	tm.write("\x1b8")
+	if c := tm.s.Cursor(); c.X != 4 || c.Y != 1 {
+		t.Fatalf("restore = %+v, want x=4 y=1", c)
+	}
+	if got := tm.s.CellText(tm.s.CellAt(4, 1)); got != "o" {
+		t.Fatalf("restored cell = %q, want %q", got, "o")
+	}
+}
+
+// TestResizeSavedAltClamped checks that savedAlt is never reflowed and is
+// clamped to the new bounds when it is restored.
+func TestResizeSavedAltClamped(t *testing.T) {
+	tm := newTerm(10, 4)
+	tm.write("\x1b[?47h")
+	tm.write("\x1b[4;9H\x1b7") // savedAlt at x=8 y=3
+	tm.s.Resize(5, 2)
+
+	if x, y := tm.s.savedAlt.cursor.x, tm.s.savedAlt.cursor.y; x != 8 || y != 3 {
+		t.Fatalf("savedAlt = %d,%d, want raw 8,3 (must not be reflowed)", x, y)
+	}
+	tm.write("\x1b8")
+	if c := tm.s.Cursor(); c.X != 4 || c.Y != 1 {
+		t.Fatalf("restored alt cursor = %+v, want clamped x=4 y=1", c)
+	}
+}
+
+// TestResizeReflowSavedCursorPadding checks that a saved cursor parked in the
+// trailing padding of a soft-wrapped run keeps its logical position instead of
+// being trimmed away.
+func TestResizeReflowSavedCursorPadding(t *testing.T) {
+	tm := newTerm(5, 3)
+	tm.write("abcdef")         // wraps: "abcde" + "f"
+	tm.write("\x1b[2;5H\x1b7") // saved on the trailing blank after 'f'
+	tm.write("\x1b[1;1H")      // live cursor at the start of the run
+
+	tm.s.Resize(3, 3)
+	tm.write("\x1b8")
+	if c := tm.s.Cursor(); c.X != 0 || c.Y != 2 {
+		t.Fatalf("restore = %+v, want x=0 y=2", c)
+	}
+}
+
+// TestResizeReflowSavedCursorWide checks that a saved cursor follows a wide
+// glyph when it relocates, and that a position on its continuation half is
+// moved to the lead cell.
+func TestResizeReflowSavedCursorWide(t *testing.T) {
+	tm := newTerm(5, 2)
+	tm.write("ab界cd")
+	tm.write("\x1b[1;4H\x1b7") // save on the continuation half of 界
+	tm.write("\x1b[2;2H")      // move the live cursor into the padding
+
+	tm.s.Resize(3, 2) // the pair no longer fits after "ab"
+	tm.write("\x1b8")
+	if c := tm.s.Cursor(); c.X != 0 || c.Y != 0 {
+		t.Fatalf("restore = %+v, want x=0 y=0", c)
+	}
+	if cell := tm.s.CellAt(0, 0); cell.Rune != '界' || cell.Width != 2 {
+		t.Fatalf("restored cell = %+v, want wide 界", cell)
+	}
+}
+
 func TestCharsetDECGraphics(t *testing.T) {
 	tm := newTerm(10, 1)
 	tm.write("\x1b(0q\x1b(Bq")

@@ -2,6 +2,7 @@ package ui
 
 import (
 	"encoding/base64"
+	"image/color"
 	"sync"
 	"testing"
 	"time"
@@ -387,5 +388,51 @@ func TestSyncSelectionClearsOnReset(t *testing.T) {
 	a.syncSelection(sc)
 	if !a.sel.Empty() {
 		t.Fatal("selection survived a full reset")
+	}
+}
+
+func TestFindMatchesAcrossWrap(t *testing.T) {
+	sc := vt.New(6, 3)
+	sc.Write([]byte("abcdefgh"))
+	a := &appState{}
+	matches := a.findMatches(sc, "efgh")
+	if len(matches) != 1 {
+		t.Fatalf("matches = %d, want 1", len(matches))
+	}
+	start, end := matches[0].Normalize()
+	if start != (selection.Point{Row: 0, Col: 4}) || end != (selection.Point{Row: 1, Col: 1}) {
+		t.Fatalf("match = %+v..%+v", start, end)
+	}
+}
+
+func TestScrollToMatch(t *testing.T) {
+	sc := vt.New(8, 2)
+	sc.Write([]byte("one\r\ntwo\r\nthree\r\nfour\r\nneedle"))
+	a := &appState{}
+	matches := a.findMatches(sc, "needle")
+	if len(matches) != 1 {
+		t.Fatalf("matches = %d", len(matches))
+	}
+	a.searchMatches = matches
+	a.scrollToMatch(sc, 0)
+	start, _ := matches[0].Normalize()
+	sb := sc.ScrollbackLen()
+	want := sb - start.Row
+	if want < 0 {
+		want = 0
+	}
+	if a.scrollOffset != want {
+		t.Fatalf("scroll offset = %d, want %d", a.scrollOffset, want)
+	}
+}
+
+func TestSelectionColorConversion(t *testing.T) {
+	if got := selectionNRGBA(vt.Color{}); got.A != 0 {
+		t.Fatalf("default color = %+v, want zero alpha", got)
+	}
+	got := selectionNRGBA(vt.RGBColor(1, 2, 3))
+	want := color.NRGBA{R: 1, G: 2, B: 3, A: 255}
+	if got != want {
+		t.Fatalf("color = %+v, want %+v", got, want)
 	}
 }

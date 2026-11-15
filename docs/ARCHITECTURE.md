@@ -281,9 +281,52 @@ panic the UI.
 The renderer's `View.Selection` is an optional `*selection.Range` in those same
 document coordinates. Selected cells get a fixed translucent blue blended into
 their resolved background before the glyph is drawn; the accent stays readable
-on light and dark themes and is not configurable yet. A selection change
-invalidates the visible rows it left and entered, so a drag repaints without a
-full frame.
+on light and dark themes. A selection change invalidates the visible rows it
+left and entered, so a drag repaints without a full frame. `View.SelectionColor`
+lets the UI theme the accent: a zero alpha keeps the built-in blue, and a
+non-zero alpha selects the color while keeping the fixed translucent blend.
+
+### Search
+
+`internal/search` is the pure scrollback search model. Its `Source` mirrors the
+selection accessors and adds `Wrapped`: `Line(absRow)` returns a document row's
+cells or nil out of range, `CellText` resolves grapheme clusters and `Wrapped`
+reports a soft wrap into the next row. Rows use the same absolute document
+coordinates as selection, so a match found in scrollback survives scrolling and
+maps to the viewport through the current offset.
+
+`Find(src, query, Options{Case, MaxMatches, MaxRows})` returns
+`[]selection.Range` for every non-overlapping match. Soft-wrapped rows are
+joined into one logical line so a query can span the wrap boundary; an
+unwrapped row ends the line and is a hard boundary. Matching is smart-case by
+default: case-insensitive unless the query contains an uppercase letter;
+`CaseSensitive` and `CaseInsensitive` force a mode. Results are capped at
+`DefaultMaxMatches` (10,000), rows are bounded by `MaxRows`, and the scan stops
+when the `Line` accessor reports the end with nil. Continuation cells are
+skipped when mapping matched text back to columns, so a wide glyph is reported
+at its lead cell, and all runes of a grapheme cluster share one cell reference,
+so a range highlights and copies whole cells.
+
+`View.Search` carries all matches and `View.SearchCurrent` the focused one, in
+document coordinates. Ordinary matches get a fixed translucent amber highlight;
+the current match is a stronger orange, is drawn after the selection blend and
+wins when a cell belongs to both. A wide cell highlights when either of its
+columns is covered. The renderer remembers the visible rows of the previous
+search state and viewport window and adds the rows left and entered to the
+damage list, so scrolling or moving the highlight repaints with empty terminal
+damage. Search colors are fixed for now; the selection accent is themeable with
+`theme.selection`.
+
+The UI opens a temporary query prompt with Cmd+F. It calls
+`platform.PromptText` off the event loop (the dialog blocks), passes the result
+to `Find` with a `Source` built over `Screen.ScrollbackRow`/`Screen.Row` plus
+`CellText` and the wrapped flags, stores the matches, focuses one, and scrolls
+the viewport so it starts at the top of the view. Cmd+G and Shift+Cmd+G move to
+the next/previous match; Escape clears the highlight instead of being sent to
+the application, and the results are dropped when a resize, an alternate-screen
+switch or new scrollback changes the document. Keybindings, including Cmd+F,
+will move into the configurable keybinding engine later; these bindings are
+placeholders until then.
 
 ## Input
 
@@ -318,8 +361,9 @@ full frame.
 
 - TOML loaded from the user config directory or `-config`, decoded over
   defaults with strict unknown-field checking and validated.
-- The theme sets the default foreground/background/cursor and the 16-color
-  palette. `session.Config.Init` applies it to the screen before output is read.
+- The theme sets the default foreground/background/cursor, the selection
+  highlight (`theme.selection`, RGB only) and the 16-color palette.
+  `session.Config.Init` applies it to the screen before output is read.
 - Safety settings default to the cautious choice:
   - `[clipboard] osc52 = "ask" | "allow" | "deny"` (default `"ask"`). OSC 52
     reads are always denied by the core and have no configuration switch.

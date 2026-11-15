@@ -7,8 +7,9 @@ A GPU-accelerated terminal emulator written in Go, targeting macOS first.
 > scrollback, synchronized output, cursor blinking, the full DECRQSS/DECDSR
 > report set, rectangular and column editing, X11 color spaces, DECSCL
 > conformance, xterm window operations, selection and Cmd+C copy, reflow on
-> resize, kitty/modifyOtherKeys encoding, OSC 52 policy, notifications, bell and
-> the unsafe-paste warning are implemented. The headless esctest2 baseline is
+> resize (including saved cursors), scrollback search, kitty/modifyOtherKeys
+> encoding, OSC 52 policy, notifications, bell and the unsafe-paste warning are
+> implemented. The headless esctest2 baseline is
 > 526 passed, 41 known xterm bugs, 0 failed, and vttest screen features pass.
 > Remaining before release: recorded benchmarks and release packaging. See
 > [docs/ROADMAP.md](docs/ROADMAP.md).

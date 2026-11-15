@@ -1,0 +1,102 @@
+# Manual smoke checklist
+
+Run these against `make run` (or `./bin/term`) on macOS before tagging a release.
+Each item says what the user should see, so a failure is a concrete bug rather
+than a vague "terminal feels wrong". Automated coverage exists for most of these
+in `vt`, `internal/*` and esctest2; this file is the interactive layer.
+
+## Build and launch
+
+- [ ] `make fmt-check lint test` passes.
+- [ ] `make run` opens a window with a working shell prompt.
+- [ ] `Cmd+Q` / `Cmd+W` closes cleanly; the child process group is gone.
+- [ ] `-e 'printf "hello\n"; read x'` starts that command and exits on Enter.
+- [ ] `-font-size 20`, `-config <file>` and `TERM_DEBUG=1` behave.
+
+## Core rendering and input
+
+- [ ] Type ASCII, accented text, CJK, emoji (including a ZWJ family), and a
+      combining mark; the cursor and column widths stay correct.
+- [ ] `printf '\e[4:3mcurly\e[4:0m \e[4:2mdouble\e[0m\n'` shows distinct
+      underline styles.
+- [ ] `printf '\e[?5h'` flips to a light background with dark text;
+      `printf '\e[?5l'` restores the theme.
+- [ ] Scroll with the wheel, Shift+PageUp/PageDown, Shift+Home/End; typing
+      returns to the live screen.
+- [ ] Resize the window narrower and wider over a wrapped paragraph: the text
+      rewraps instead of being truncated, and the cursor stays on its text.
+- [ ] While scrolled back, run a command that prints; the viewport stays
+      anchored instead of jumping.
+
+## Mouse, focus and paste
+
+- [ ] Mouse reporting in `htop`/`vim` works (click, drag, wheel) after the
+      application enables it.
+- [ ] Shift+drag selects text even while mouse reporting is on.
+- [ ] Click-drag selects; double-click selects a word; triple-click selects a
+      line; dragging above/below the grid auto-scrolls and extends.
+- [ ] `Cmd+C` copies the selection; paste it into TextEdit and compare.
+- [ ] `Cmd+V` pastes; bracketed-paste applications (`read -e`, `vim`) receive
+      `00~`/`01~` markers.
+- [ ] A multiline paste or a paste containing ESC asks for confirmation; Cancel
+      sends nothing and OK sends the original bytes.
+- [ ] Focus in/out is reported when the application enables DECSET 1004.
+
+## Clipboard, notifications and bell
+
+- [ ] With `[clipboard] osc52 = "ask"` (default):
+      `printf '\e]52;c;%s\a' "$(printf hello | base64)"` shows a confirmation.
+      OK writes `hello`, Cancel writes nothing. Reads (`...;?`) never reply.
+- [ ] `osc52 = "allow"` writes without a prompt; `"deny"` never writes and never
+      prompts. A payload above 100 KiB is dropped.
+- [ ] `printf '\e]9;hello\a'` shows a notification labeled `term`; sending a
+      burst is rate-limited.
+- [ ] `printf '\a'` beeps; a burst is rate-limited. Disable with
+      `[bell] sound = false`.
+- [ ] Control characters and bidirectional overrides in titles/notifications are
+      not displayed.
+
+## Keyboard protocols
+
+- [ ] `printf '\e[>1u'; cat -v` then Ctrl+A prints `^[[97;5u`; with kitty flag
+      8 (`\e[>8u`), plain `a` prints `^[[97u` and Shift+A `^[[97;2u`.
+- [ ] Ctrl+Shift+A with modifyOtherKeys level 1
+      (`printf '\e[>4;1m'; cat -v`) prints `^[[27;6;65~`.
+- [ ] A kitty-aware TUI sees Enter, arrows and releases as expected (flag 2).
+- [ ] Option/IME-composed text still inserts the composed character; no
+      duplicate characters appear under kitty flag 8.
+- [ ] `vim`, `htop`, `less`, `fzf`, `tmux` and the shell all behave normally.
+
+## Search (temporary bindings)
+
+- [ ] `Cmd+F` prompts for text; a match in scrollback scrolls into view and is
+      highlighted, with all visible matches highlighted.
+- [ ] `Cmd+G` / `Cmd+Shift+G` move to the next/previous match.
+- [ ] `Escape` clears the search highlight; typing does not affect the query.
+- [ ] Search works across a soft-wrapped line and with CJK/emoji.
+- [ ] Keybindings are hard-coded for now; configurability lands with the
+      keybinding engine.
+
+## Window operations and reflow
+
+- [ ] `printf '\e[?40h\e[?3h'` resizes to 132 columns and the OS window follows;
+      `\e[?3l` returns to 80. (Without `?40h`, DECCOLM is ignored, as in xterm.)
+- [ ] `CSI 8;rows;cols t`, maximize (9) and fullscreen (10) resize the grid, and
+      the PTY child receives SIGWINCH.
+- [ ] Hide/show with terminal tabs or the dock; the grid repaints fully.
+
+## vttest
+
+- [ ] Run `vttest`; menu 2 (screen features) passes, including the light/dark
+      background (DECSCNM), tabs, margins and origin-mode pages.
+- [ ] Menu 1 cursor movement, menu 6 reports and menu 8 VT102 features show no
+      layout errors. Record any remaining failure as an issue with the exact
+      menu/page.
+
+## Themes and config
+
+- [ ] A custom `theme.foreground/background/cursor/palette` file applies at
+      startup.
+- [ ] `theme.selection = "#ff8800"` changes the selection and search highlight
+      color family; the highlight stays readable on light and dark themes.
+- [ ] Unknown TOML keys and invalid colors fail startup with a clear message.

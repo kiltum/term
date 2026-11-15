@@ -124,8 +124,8 @@ Status legend:
 | CSI-WINOPS-PIXELS | `CSI 14 t` | Report text area size in pixels | Reply `CSI 4;h;w t` | v1 |
 | CSI-WINOPS-CELL | `CSI 16 t` | Report cell size in pixels | Reply `CSI 6;h;w t` | v1 |
 | CSI-WINOPS-TITLE | `CSI 22;Ps t` / `CSI 23;Ps t` | Title stack push/pop (0 both, 1 icon, 2 window) | v1 |
-| CSI-WINOPS-RESIZE | `CSI 8;rows;cols t` | Resize text area in characters | 0 = maximum, omitted = keep | v1 |
-| CSI-WINOPS-PIXELRESIZE | `CSI 4;h;w t` | Resize text area in pixels | Converted through the cell size | v1 |
+| CSI-WINOPS-RESIZE | `CSI 8;rows;cols t` | Resize text area in characters | 0 = maximum, omitted = keep; the UI asks the window manager to match | v1 |
+| CSI-WINOPS-PIXELRESIZE | `CSI 4;h;w t` | Resize text area in pixels | Converted through the cell size; the UI adopts the grid size | v1 |
 | CSI-WINOPS-SCREENPIXELS | `CSI 15 t` | Report screen size in pixels | Reply `CSI 5;h;w t` | v1 |
 | CSI-WINOPS-SCREENCHARS | `CSI 19 t` | Report screen size in chars | Reply `CSI 9;rows;cols t` | v1 |
 | CSI-WINOPS-STATE | `CSI 1 t` / `CSI 2 t` / `CSI 11 t` | De-iconify, iconify, report state | Core models the state | v1 |

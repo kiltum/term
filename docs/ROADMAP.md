@@ -70,6 +70,8 @@ manual step before M3 sign-off.
   erase, reverse-wrap, rectangular/column editing, X11 color spaces,
   DECSCL conformance, XTSAVE/XTRESTORE, window operations and title stack
 - [x] Selection/copy and OSC 52 policy are wired; no v1 protocol rows remain open
+- [x] Scrollback search with temporary Cmd+F / Cmd+G / Escape bindings
+  (configurable keybindings later)
 - [x] vttest manual run (2026-11-15; includes screen features, DECSCNM)
 - [ ] Recorded benchmark suite
 
@@ -79,7 +81,7 @@ no known protocol gaps in the matrix.
 ## M4 — Post-v1
 
 - [ ] Tabs and splits, window management, keybinding engine with profiles
-- [ ] Search in scrollback; copy mode (vi-style)
+- [ ] Copy mode (vi-style); move search onto configurable keybindings
 - [ ] Font fallback, ligatures, Nerd Font glyphs, color emoji
 - [ ] Images: kitty graphics, sixel, iTerm2 inline images
 - [ ] Pointer shapes (OSC 22), OSC 50 fonts

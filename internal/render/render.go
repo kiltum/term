@@ -23,10 +23,23 @@ import (
 const maxGlyphs = 4096
 
 // selectionAccent is blended over a selected cell's background. A single fixed
-// translucent blue stays readable with both light and dark themes.
+// translucent blue stays readable with both light and dark themes; the UI can
+// override it with View.SelectionColor.
 var selectionAccent = color.NRGBA{R: 0x3b, G: 0x82, B: 0xf6, A: 255}
 
-const selectionAlpha = 96
+// Search highlights are fixed translucent ambers: ordinary matches are dimmer,
+// the focused match is stronger and more orange so it stands out.
+var (
+	searchAccent        = color.NRGBA{R: 0xff, G: 0xc1, B: 0x07, A: 255}
+	searchCurrentAccent = color.NRGBA{R: 0xff, G: 0x8c, B: 0x00, A: 255}
+)
+
+const (
+	selectionAlpha     = 96
+	searchAlpha        = 110
+	searchCurrentAlpha = 160
+	maxDocumentCol     = 1 << 30
+)
 
 var (
 	fontOnce sync.Once
@@ -58,6 +71,17 @@ type View struct {
 	// ScrollOffset. Pass nil for no selection. The range is expected to be
 	// mode-expanded by internal/selection.
 	Selection *selection.Range
+	// Search lists every search match in the same absolute document
+	// coordinates as Selection. Each match gets a translucent amber highlight.
+	Search []selection.Range
+	// SearchCurrent is the focused search match. It is drawn stronger and more
+	// orange than Search and wins when a cell belongs to both. Pass nil when no
+	// match is focused.
+	SearchCurrent *selection.Range
+	// SelectionColor overrides the selection accent. A zero alpha keeps the
+	// built-in accent; a non-zero alpha selects this color while retaining the
+	// fixed translucent blend.
+	SelectionColor color.NRGBA
 }
 
 // Renderer owns a software frame buffer and a glyph cache.
@@ -75,8 +99,23 @@ type Renderer struct {
 
 	// lastSelection tracks the previously drawn highlight so a selection
 	// change can repaint the affected rows without a full frame.
-	lastSelection selection.Range
-	hasSelection  bool
+	lastSelection      selection.Range
+	hasSelection       bool
+	lastSelectionColor color.NRGBA
+
+	// lastSearch tracks the previously drawn search state and the visible
+	// document row window it was mapped through, so a highlight or scroll
+	// change repaints the rows it left and entered.
+	lastSearch      []selection.Range
+	lastCurrent     selection.Range
+	hasCurrent      bool
+	lastSearchFirst int
+	lastSearchLast  int
+	lastSearchRows  int
+	// searchHits and currentHits are the per-row buckets for the current
+	// search state, rebuilt only when that state or the viewport changes.
+	searchHits  map[int][]selection.Range
+	currentHits map[int][]selection.Range
 
 	glyphs   map[glyphKey]*image.Alpha
 	uniforms map[color.NRGBA]*image.Uniform
@@ -215,6 +254,12 @@ func (r *Renderer) Draw(s *vt.Screen, d vt.Damage, view View) {
 		}
 	}
 
+	// first is the document row shown at viewport row 0; last is the document
+	// row at the last image row. Highlight ranges use document coordinates, so
+	// they must be mapped through this window every frame.
+	first := scrollback - offset
+	last := first + imgRows - 1
+
 	// A selection change repaints the rows it left and entered. Scrolling and
 	// output still arrive as normal screen damage; the scroll offset mapping is
 	// only used to find the visible rows for the current frame.
@@ -223,14 +268,48 @@ func (r *Renderer) Draw(s *vt.Screen, d vt.Damage, view View) {
 	if hasSel {
 		sel = *view.Selection
 	}
-	if hasSel != r.hasSelection || (hasSel && sel != r.lastSelection) {
+	selAccent := selectionAccent
+	if view.SelectionColor.A != 0 {
+		selAccent = view.SelectionColor
+	}
+	if hasSel != r.hasSelection || (hasSel && sel != r.lastSelection) || selAccent != r.lastSelectionColor {
 		if !d.Full {
-			rows = addSelectionRows(rows, r.lastSelection, r.hasSelection, scrollback, offset, imgRows)
-			rows = addSelectionRows(rows, sel, hasSel, scrollback, offset, imgRows)
+			rows = addVisibleRangeRows(rows, r.lastSelection, r.hasSelection, first, last, imgRows)
+			rows = addVisibleRangeRows(rows, sel, hasSel, first, last, imgRows)
 		}
 		r.lastSelection = sel
 		r.hasSelection = hasSel
+		r.lastSelectionColor = selAccent
 	}
+
+	// Search highlights get the same treatment, including a scroll or viewport
+	// change that moves visible matches to different image rows.
+	hasCurrent := view.SearchCurrent != nil
+	current := selection.Range{}
+	if hasCurrent {
+		current = *view.SearchCurrent
+	}
+	if !rangesEqual(view.Search, r.lastSearch) ||
+		hasCurrent != r.hasCurrent || (hasCurrent && current != r.lastCurrent) ||
+		first != r.lastSearchFirst || last != r.lastSearchLast || imgRows != r.lastSearchRows {
+		if !d.Full {
+			rows = addSearchRows(rows, r.lastSearch, r.lastCurrent, r.hasCurrent, r.lastSearchFirst, r.lastSearchLast, imgRows)
+			rows = addSearchRows(rows, view.Search, current, hasCurrent, first, last, imgRows)
+		}
+		r.lastSearch = append(r.lastSearch[:0], view.Search...)
+		r.lastCurrent = current
+		r.hasCurrent = hasCurrent
+		r.lastSearchFirst = first
+		r.lastSearchLast = last
+		r.lastSearchRows = imgRows
+		r.searchHits = indexRanges(view.Search, first, last)
+		if hasCurrent {
+			r.currentHits = indexRanges([]selection.Range{current}, first, last)
+		} else {
+			r.currentHits = nil
+		}
+	}
+	searchHits, currentHits := r.searchHits, r.currentHits
 
 	for _, y := range rows {
 		if y < 0 || y >= imgRows {
@@ -279,8 +358,15 @@ func (r *Renderer) Draw(s *vt.Screen, d vt.Damage, view View) {
 			if (c.Attr&vt.AttrReverse != 0) != reverse {
 				fg, cellBG = cellBG, fg
 			}
-			if hasSel && (sel.Contains(index, x) || (w > 1 && sel.Contains(index, x+1))) {
-				cellBG = blendColor(cellBG, selectionAccent)
+			if hasSel && rangeContainsCell(sel, index, x, w) {
+				cellBG = blendColorAlpha(cellBG, selAccent, selectionAlpha)
+			}
+			// The focused match wins over ordinary matches and is drawn after
+			// the selection blend, so it stays visible inside a selection.
+			if rangesContainCell(currentHits[index], index, x, w) {
+				cellBG = blendColorAlpha(cellBG, searchCurrentAccent, searchCurrentAlpha)
+			} else if rangesContainCell(searchHits[index], index, x, w) {
+				cellBG = blendColorAlpha(cellBG, searchAccent, searchAlpha)
 			}
 
 			rect := image.Rect(x*r.cellW, y0, (x+w)*r.cellW, y0+r.cellH)
@@ -342,17 +428,23 @@ func appendRow(rows []int, y int) []int {
 	return append(rows, y)
 }
 
-// addSelectionRows appends the visible image rows covered by a document range.
-// scrollback is the current document offset of the live screen's first row and
-// offset is the viewport's scroll offset, so visible row y shows document row
-// scrollback-offset+y.
-func addSelectionRows(rows []int, sel selection.Range, set bool, scrollback, offset, imgRows int) []int {
+// addSearchRows appends the visible image rows covered by ordinary matches and
+// the focused match. first and last are the document rows mapped to viewport
+// rows 0 and imgRows-1 in the frame those ranges were drawn.
+func addSearchRows(rows []int, ranges []selection.Range, current selection.Range, hasCurrent bool, first, last, imgRows int) []int {
+	for _, rng := range ranges {
+		rows = addVisibleRangeRows(rows, rng, true, first, last, imgRows)
+	}
+	return addVisibleRangeRows(rows, current, hasCurrent, first, last, imgRows)
+}
+
+// addVisibleRangeRows appends the image rows a document range covers inside the
+// window [first,last].
+func addVisibleRangeRows(rows []int, rng selection.Range, set bool, first, last, imgRows int) []int {
 	if !set {
 		return rows
 	}
-	start, end := sel.Normalize()
-	first := scrollback - offset
-	last := first + imgRows - 1
+	start, end := rng.Normalize()
 	if start.Row > last || end.Row < first {
 		return rows
 	}
@@ -363,14 +455,92 @@ func addSelectionRows(rows []int, sel selection.Range, set bool, scrollback, off
 		end.Row = last
 	}
 	for row := start.Row; row <= end.Row; row++ {
-		rows = appendRow(rows, row-first)
+		y := row - first
+		if y >= 0 && y < imgRows {
+			rows = appendRow(rows, y)
+		}
 	}
 	return rows
 }
 
+// indexRanges buckets ranges by document row and clips them to the visible
+// window, so a cell only checks the handful of spans on its own row.
+func indexRanges(ranges []selection.Range, first, last int) map[int][]selection.Range {
+	if len(ranges) == 0 {
+		return nil
+	}
+	out := make(map[int][]selection.Range, len(ranges))
+	for _, rng := range ranges {
+		start, end := rng.Normalize()
+		lo, hi := start.Row, end.Row
+		if lo < first {
+			lo = first
+		}
+		if hi > last {
+			hi = last
+		}
+		for row := lo; row <= hi; row++ {
+			from, to := 0, maxDocumentCol
+			if row == start.Row {
+				from = start.Col
+			}
+			if row == end.Row {
+				to = end.Col
+			}
+			if from < 0 {
+				from = 0
+			}
+			if to < from {
+				continue
+			}
+			out[row] = append(out[row], selection.Range{
+				Anchor: selection.Point{Row: row, Col: from},
+				Focus:  selection.Point{Row: row, Col: to},
+			})
+		}
+	}
+	return out
+}
+
+// rangeContainsCell reports whether a range covers the cell, including the
+// continuation column of a wide glyph.
+func rangeContainsCell(rng selection.Range, row, col, width int) bool {
+	return rng.Contains(row, col) || (width > 1 && rng.Contains(row, col+1))
+}
+
+// rangesContainCell reports whether any range covers the cell, including the
+// continuation column of a wide glyph.
+func rangesContainCell(ranges []selection.Range, row, col, width int) bool {
+	for _, rng := range ranges {
+		if rangeContainsCell(rng, row, col, width) {
+			return true
+		}
+	}
+	return false
+}
+
+// rangesEqual compares two ordered range slices by value, so a caller that
+// rebuilds an identical slice each frame does not trigger a repaint.
+func rangesEqual(a, b []selection.Range) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
 // blendColor blends src over dst with the fixed selection alpha.
 func blendColor(dst, src color.NRGBA) color.NRGBA {
-	a := uint32(selectionAlpha)
+	return blendColorAlpha(dst, src, selectionAlpha)
+}
+
+// blendColorAlpha blends src over dst with the given alpha.
+func blendColorAlpha(dst, src color.NRGBA, alpha uint8) color.NRGBA {
+	a := uint32(alpha)
 	inv := 255 - a
 	return color.NRGBA{
 		R: uint8((uint32(src.R)*a + uint32(dst.R)*inv) / 255),

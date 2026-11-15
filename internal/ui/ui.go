@@ -4,6 +4,7 @@ package ui
 import (
 	"errors"
 	"fmt"
+	"image/color"
 	"io"
 	"log/slog"
 	"strings"
@@ -26,6 +27,7 @@ import (
 	"github.com/kiltum/term/internal/platform"
 	"github.com/kiltum/term/internal/policy"
 	"github.com/kiltum/term/internal/render"
+	"github.com/kiltum/term/internal/search"
 	"github.com/kiltum/term/internal/selection"
 	"github.com/kiltum/term/internal/session"
 	"github.com/kiltum/term/vt"
@@ -52,6 +54,9 @@ type Options struct {
 	BellSound bool
 	// PasteWarn asks before sending multiline or control-character paste.
 	PasteWarn bool
+	// SelectionColor overrides the selection highlight color. The zero value
+	// uses the renderer's default accent.
+	SelectionColor vt.Color
 	// SessionLabel prefixes notifications and confirmations so a spoofed
 	// message is identifiable.
 	SessionLabel string
@@ -102,6 +107,26 @@ type appState struct {
 	clickPoint selection.Point
 	clickChain int
 	lastAlt    bool
+
+	// Drag auto-scroll: -1 above the grid, +1 below, 0 inside.
+	selEdge       int
+	selX, selY    int
+	selNextScroll time.Time
+
+	// Scrollback search. The binding is temporary until keybindings are
+	// configurable; matches are absolute document coordinates.
+	promptText     func(string, string) (string, bool, error)
+	searchPromptCh chan searchPrompt
+	promptBusy     bool
+	searchQuery    string
+	searchMatches  []selection.Range
+	searchIndex    int
+	searchTotal    int
+}
+
+type searchPrompt struct {
+	text string
+	ok   bool
 }
 
 type confirmKind uint8
@@ -142,16 +167,18 @@ func Run(sess *session.Session, opts Options) error {
 		opts.SessionLabel = opts.Title
 	}
 	a := &appState{
-		win:          w,
-		sess:         sess,
-		tag:          new(int),
-		rows:         24,
-		focused:      true,
-		opts:         opts,
-		sys:          platform.Default(),
-		bellLimiter:  policy.NewBellLimiter(nil),
-		notifLimiter: policy.NewNotificationLimiter(nil),
-		confirmCh:    make(chan confirmResult, 1),
+		win:            w,
+		sess:           sess,
+		tag:            new(int),
+		rows:           24,
+		focused:        true,
+		opts:           opts,
+		sys:            platform.Default(),
+		bellLimiter:    policy.NewBellLimiter(nil),
+		notifLimiter:   policy.NewNotificationLimiter(nil),
+		confirmCh:      make(chan confirmResult, 1),
+		promptText:     platform.PromptText,
+		searchPromptCh: make(chan searchPrompt, 1),
 	}
 	filters := inputFilters(a.tag)
 
@@ -165,6 +192,8 @@ func Run(sess *session.Session, opts Options) error {
 		fontPx    int
 		lastCols  int
 		lastRows  int
+		winCols   int
+		winRows   int
 		lastTitle = opts.Title
 		closing   bool
 	)
@@ -219,18 +248,47 @@ func Run(sess *session.Session, opts Options) error {
 			if rows < 1 {
 				rows = 1
 			}
-			if cols != lastCols || rows != lastRows {
+			// Two resize directions:
+			//   1. The window changed size: size the grid and PTY from it.
+			//   2. The core changed size on its own (DECCOLM after
+			//      Allow80To132, CSI 8 t, maximize/fullscreen): adopt the
+			//      core's grid, resize the PTY, and ask the window manager to
+			//      match. lastCols/lastRows track the applied grid while
+			//      winCols/winRows track the last window-derived size, so the
+			//      two directions cannot fight each other.
+			switch {
+			case cols != winCols || rows != winRows:
+				winCols, winRows = cols, rows
 				if err := sess.Resize(cols, rows); err != nil {
 					slog.Debug("resize", "err", err)
 				}
 				lastCols, lastRows = cols, rows
 				a.viewportDirty = true
+				a.sel.Clear()
+				a.clearSearch()
+			default:
+				if coreCols, coreRows := sess.Size(); coreCols != lastCols || coreRows != lastRows {
+					lastCols, lastRows = coreCols, coreRows
+					if err := sess.Resize(coreCols, coreRows); err != nil {
+						slog.Debug("resize pty", "err", err)
+					}
+					// Option waits for the event loop, so schedule it.
+					dw := gtx.Metric.PxToDp(coreCols * a.cellW)
+					dh := gtx.Metric.PxToDp(coreRows * a.cellH)
+					go w.Option(app.Size(dw, dh))
+					a.viewportDirty = true
+					a.sel.Clear()
+					a.clearSearch()
+					rows = coreRows
+				}
 			}
 			a.rows = rows
 			rnd.Resize(size.X, size.Y)
 
 			a.processEvents(gtx, filters)
 			a.pollConfirmations()
+			a.pollSearchPrompt()
+			a.autoScrollSelection(gtx)
 			if a.hasClipboardWrite {
 				gtx.Execute(clipboard.WriteCmd{
 					Type: "application/text",
@@ -274,6 +332,7 @@ func Run(sess *session.Session, opts Options) error {
 				if alt := sc.Modes().AlternateScreen; alt != a.lastAlt {
 					a.lastAlt = alt
 					a.sel.Clear()
+					a.clearSearch()
 				}
 				a.syncSelection(sc)
 				var selPtr *selection.Range
@@ -281,13 +340,31 @@ func Run(sess *session.Session, opts Options) error {
 					r := a.sel.Range
 					selPtr = &r
 				}
+				// Search ranges are absolute; new scrollback or eviction can
+				// shift them, so drop the highlight when the document moved.
+				if len(a.searchMatches) > 0 && sc.ScrollbackTotal() != a.searchTotal {
+					a.searchMatches = nil
+					a.searchIndex = 0
+				}
+				var searchCurrent *selection.Range
+				if len(a.searchMatches) > 0 {
+					a.searchIndex = min(max(a.searchIndex, 0), len(a.searchMatches)-1)
+					searchCurrent = &a.searchMatches[a.searchIndex]
+				}
 
 				cur := sc.Cursor()
 				if cur.Blink && cur.Visible && a.focused && a.scrollOffset == 0 && !sc.Modes().SynchronizedOutput {
 					blinkOn = blinkPhase(gtx.Now)
 					gtx.Execute(op.InvalidateCmd{At: nextBlink(gtx.Now)})
 				}
-				rnd.Draw(sc, d, render.View{ScrollOffset: a.scrollOffset, CursorOn: blinkOn, Selection: selPtr})
+				rnd.Draw(sc, d, render.View{
+					ScrollOffset:   a.scrollOffset,
+					CursorOn:       blinkOn,
+					Selection:      selPtr,
+					SelectionColor: selectionNRGBA(a.opts.SelectionColor),
+					Search:         a.searchMatches,
+					SearchCurrent:  searchCurrent,
+				})
 			})
 			a.handleEvents(events)
 
@@ -431,7 +508,27 @@ func (a *appState) handleKey(gtx layout.Context, e key.Event, held **key.EditEve
 			if e.Name == "C" {
 				a.copySelection(gtx)
 			}
+			// Temporary search bindings; these move to the keybinding engine
+			// when configuration supports it.
+			if e.Name == "F" {
+				a.openSearchPrompt()
+			}
+			if e.Name == "G" {
+				step := 1
+				if e.Modifiers.Contain(key.ModShift) {
+					step = -1
+				}
+				a.advanceSearch(step)
+			}
 		}
+		return
+	}
+
+	// Escape dismisses the search highlight instead of being sent to the
+	// application while a search is showing. Temporary until the search UI
+	// has its own bar.
+	if e.State == key.Press && e.Name == key.NameEscape && len(a.searchMatches) > 0 {
+		a.clearSearch()
 		return
 	}
 
@@ -535,6 +632,130 @@ func routeKey(e key.Event, modes vt.Modes) (ev input.Event, ok, textKey bool) {
 	return ev, true, textKey
 }
 
+// selectionNRGBA converts a configured selection color to the renderer's
+// color type. A default or indexed color leaves the built-in accent.
+func selectionNRGBA(c vt.Color) color.NRGBA {
+	if c.Mode == vt.ColorRGB {
+		return color.NRGBA{R: c.R, G: c.G, B: c.B, A: 255}
+	}
+	return color.NRGBA{}
+}
+
+// --- scrollback search -----------------------------------------------------
+//
+// Cmd+F, Cmd+G and Escape are temporary hard-coded bindings. They move to the
+// configurable keybinding engine once that exists.
+
+func (a *appState) clearSearch() {
+	a.searchQuery = ""
+	a.searchMatches = nil
+	a.searchIndex = 0
+	a.searchTotal = 0
+}
+
+func (a *appState) openSearchPrompt() {
+	if a.promptBusy {
+		return
+	}
+	a.promptBusy = true
+	go func() {
+		text, ok, err := a.promptText("term — search", "Find in scrollback:")
+		if err != nil {
+			slog.Debug("search prompt", "err", err)
+			if errors.Is(err, platform.ErrUnsupported) && !a.unsupportedLogged {
+				a.unsupportedLogged = true
+				slog.Warn("the search prompt is not available on this platform")
+			}
+		}
+		a.searchPromptCh <- searchPrompt{text: text, ok: err == nil && ok}
+		if a.win != nil {
+			a.win.Invalidate()
+		}
+	}()
+}
+
+func (a *appState) pollSearchPrompt() {
+	for {
+		select {
+		case res := <-a.searchPromptCh:
+			a.promptBusy = false
+			if !res.ok {
+				continue
+			}
+			a.runSearch(res.text)
+		default:
+			return
+		}
+	}
+}
+
+func (a *appState) runSearch(query string) {
+	if strings.TrimSpace(query) == "" {
+		a.clearSearch()
+		return
+	}
+	var (
+		matches []selection.Range
+		total   int
+	)
+	a.sess.WithScreen(func(sc *vt.Screen) {
+		matches = a.findMatches(sc, query)
+		total = sc.ScrollbackTotal()
+	})
+	a.searchQuery = query
+	a.searchMatches = matches
+	a.searchIndex = 0
+	a.searchTotal = total
+	if len(matches) == 0 {
+		return
+	}
+	a.sess.WithScreen(func(sc *vt.Screen) { a.scrollToMatch(sc, 0) })
+}
+
+// findMatches must be called under the session lock.
+func (a *appState) findMatches(sc *vt.Screen, query string) []selection.Range {
+	sel := a.selectionSource(sc)
+	src := search.Source{
+		Line:     sel.Line,
+		CellText: sel.CellText,
+		Wrapped:  func(row int) bool { return a.selectionWrapped(sc, row) },
+	}
+	return search.Find(src, query, search.Options{})
+}
+
+func (a *appState) advanceSearch(step int) {
+	if len(a.searchMatches) == 0 {
+		return
+	}
+	n := len(a.searchMatches)
+	a.searchIndex = (a.searchIndex + step) % n
+	if a.searchIndex < 0 {
+		a.searchIndex += n
+	}
+	a.sess.WithScreen(func(sc *vt.Screen) { a.scrollToMatch(sc, a.searchIndex) })
+}
+
+// scrollToMatch moves the viewport so the match starts at the top of the view.
+func (a *appState) scrollToMatch(sc *vt.Screen, i int) {
+	if i < 0 || i >= len(a.searchMatches) {
+		return
+	}
+	start, _ := a.searchMatches[i].Normalize()
+	sb := sc.ScrollbackLen()
+	offset := 0
+	if start.Row < sb {
+		offset = sb - start.Row
+	}
+	if offset < 0 {
+		offset = 0
+	}
+	if offset > sb {
+		offset = sb
+	}
+	a.scrollOffset = offset
+	a.viewportDirty = true
+}
+
 // selectionSource adapts the screen document (scrollback then visible rows) to
 // internal/selection. It must be used under the session lock.
 func (a *appState) selectionSource(sc *vt.Screen) selection.Source {
@@ -620,6 +841,9 @@ func (a *appState) syncSelection(sc *vt.Screen) {
 func (a *appState) beginSelection(x, y int, at time.Duration) {
 	a.selSelecting = true
 	a.selMoved = false
+	a.selEdge = 0
+	a.selNextScroll = time.Time{}
+	a.selX, a.selY = x, y
 	a.sess.WithScreen(func(sc *vt.Screen) {
 		a.syncSelection(sc)
 		p := a.documentPoint(sc, x, y)
@@ -660,6 +884,28 @@ func (a *appState) finishSelection() {
 	}
 	a.selSelecting = false
 	a.selMoved = false
+	a.selEdge = 0
+}
+
+// autoScrollSelection scrolls one line every 50 ms while a drag is held above
+// or below the grid, extending the selection to the new edge each time.
+func (a *appState) autoScrollSelection(gtx layout.Context) {
+	if !a.selSelecting || a.selEdge == 0 || a.rows <= 0 {
+		return
+	}
+	now := gtx.Now
+	if !a.selNextScroll.IsZero() && now.Before(a.selNextScroll) {
+		gtx.Execute(op.InvalidateCmd{At: a.selNextScroll})
+		return
+	}
+	a.scrollUp(a.selEdge)
+	y := 0
+	if a.selEdge > 0 {
+		y = a.rows - 1
+	}
+	a.extendSelection(a.selX, y)
+	a.selNextScroll = now.Add(50 * time.Millisecond)
+	gtx.Execute(op.InvalidateCmd{At: a.selNextScroll})
 }
 
 // copySelection copies the selected text to the system clipboard.
@@ -685,8 +931,10 @@ func (a *appState) copySelection(gtx layout.Context) {
 
 func (a *appState) handlePointer(gtx layout.Context, ev pointer.Event) {
 	cols, rows := a.sess.Size()
-	x := int(ev.Position.X) / max(a.cellW, 1)
-	y := int(ev.Position.Y) / max(a.cellH, 1)
+	rawX := int(ev.Position.X) / max(a.cellW, 1)
+	rawY := int(ev.Position.Y) / max(a.cellH, 1)
+	x := rawX
+	y := rawY
 	if x < 0 {
 		x = 0
 	}
@@ -717,13 +965,25 @@ func (a *appState) handlePointer(gtx layout.Context, ev pointer.Event) {
 		switch ev.Kind {
 		case pointer.Drag, pointer.Move:
 			if ev.Buttons.Contain(pointer.ButtonPrimary) {
+				switch {
+				case rawY < 0:
+					a.selEdge = -1
+				case rawY >= rows:
+					a.selEdge = 1
+				default:
+					a.selEdge = 0
+				}
+				a.selX, a.selY = x, y
 				a.extendSelection(x, y)
 			}
 			return
 		case pointer.Release:
 			a.finishSelection()
 			return
-		case pointer.Cancel, pointer.Press, pointer.Enter, pointer.Leave, pointer.Scroll:
+		case pointer.Cancel:
+			a.finishSelection()
+			return
+		case pointer.Press, pointer.Enter, pointer.Leave, pointer.Scroll:
 			return
 		}
 	}

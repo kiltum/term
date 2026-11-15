@@ -25,3 +25,8 @@ func (unsupportedSystem) Notify(string, string) error {
 func (unsupportedSystem) Beep() error {
 	return ErrUnsupported
 }
+
+// PromptText always reports ErrUnsupported.
+func PromptText(string, string) (string, bool, error) {
+	return "", false, ErrUnsupported
+}
