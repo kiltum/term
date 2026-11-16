@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/kiltum/term/internal/pty"
+	"github.com/kiltum/term/internal/version"
 	"github.com/kiltum/term/vt"
 )
 
@@ -390,7 +391,7 @@ func mergeEnv(env []string) []string {
 		"TERM=xterm-256color",
 		"COLORTERM=truecolor",
 		"TERM_PROGRAM=term",
-		"TERM_PROGRAM_VERSION=0.1.0",
+		"TERM_PROGRAM_VERSION="+version.Terminal(),
 		// Tools often gate OSC 8 on a known terminal; this is the standard
 		// capability override and the core understands the sequences.
 		"FORCE_HYPERLINK=1",

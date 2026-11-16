@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os/exec"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -281,5 +282,83 @@ func TestBuildOptionsRejectsBadKeybinding(t *testing.T) {
 	}
 	if _, err := buildReloadOptions(cfg, ""); err == nil {
 		t.Fatal("buildReloadOptions accepted an invalid action")
+	}
+}
+
+func TestChooseWorkingDir(t *testing.T) {
+	cases := []struct {
+		name       string
+		configured string
+		cwd        string
+		home       string
+		bundled    bool
+		want       string
+	}{
+		{"configured wins", "/work", "/tmp", "/Users/u", true, "/work"},
+		{"bundle starts home", "", "/", "/Users/u", true, "/Users/u"},
+		{"root starts home", "", "/", "/Users/u", false, "/Users/u"},
+		{"cli keeps cwd", "", "/tmp", "/Users/u", false, "/tmp"},
+		{"empty cwd starts home", "", "", "/Users/u", false, "/Users/u"},
+	}
+	for _, tc := range cases {
+		if got := chooseWorkingDir(tc.configured, tc.cwd, tc.home, tc.bundled); got != tc.want {
+			t.Errorf("%s: chooseWorkingDir = %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}
+
+func TestParseUserShell(t *testing.T) {
+	cases := map[string]string{
+		"UserShell: /opt/homebrew/bin/bash\n": "/opt/homebrew/bin/bash",
+		"UserShell: /bin/zsh":                 "/bin/zsh",
+		"not a shell record":                  "",
+		"":                                    "",
+	}
+	for in, want := range cases {
+		if got := parseUserShell(in); got != want {
+			t.Errorf("parseUserShell(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestLocaleFromApple(t *testing.T) {
+	cases := map[string]string{
+		"en_US@rg=ruzzzz": "en_US.UTF-8",
+		"ru-RU":           "ru_RU.UTF-8",
+		"en_US":           "en_US.UTF-8",
+		"":                "en_US.UTF-8",
+		"C":               "en_US.UTF-8",
+	}
+	for in, want := range cases {
+		if got := localeFromApple(in); got != want {
+			t.Errorf("localeFromApple(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestMergedEnvDropsEmptyLocale(t *testing.T) {
+	t.Setenv("LC_CTYPE", "")
+	t.Setenv("LC_COLLATE", "")
+	t.Setenv("LC_ALL", "")
+	t.Setenv("LANG", "")
+	got := map[string]string{}
+	for _, entry := range mergedEnv(map[string]string{"LC_NUMERIC": ""}) {
+		for i := 0; i < len(entry); i++ {
+			if entry[i] == '=' {
+				got[entry[:i]] = entry[i+1:]
+				break
+			}
+		}
+	}
+	if got["LANG"] == "" {
+		t.Fatalf("merged env has no LANG: %v", got)
+	}
+	if !strings.HasSuffix(got["LANG"], ".UTF-8") {
+		t.Fatalf("LANG = %q, want a UTF-8 locale", got["LANG"])
+	}
+	for _, key := range []string{"LC_CTYPE", "LC_COLLATE", "LC_ALL", "LC_NUMERIC"} {
+		if v, ok := got[key]; ok && v == "" {
+			t.Fatalf("%s survived as an empty value", key)
+		}
 	}
 }

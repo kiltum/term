@@ -504,9 +504,12 @@ affecting surrounding text.
   the renderer, and opened only after a Command/Ctrl-click confirmation that
   shows the full URI; the macOS backend re-checks the scheme before calling
   `/usr/bin/open`. The child environment advertises
-  `TERM=xterm-256color`, `COLORTERM=truecolor`, `TERM_PROGRAM=term` and
-  `FORCE_HYPERLINK=1`; the last is the standard override for tools that gate
-  OSC 8 emission on recognizing the terminal.
+  `TERM=xterm-256color`, `COLORTERM=truecolor`, `TERM_PROGRAM=term`,
+  `TERM_PROGRAM_VERSION` from the build identity, and `FORCE_HYPERLINK=1`.
+  The last is the community convention (supports-hyperlinks and tools such as
+  Claude Code) for telling a program that OSC 8 links are welcome even when the
+  terminal is not in its allowlist; links remain sanitized, underlined and
+  confirmation-gated.
 - Focus events (DECSET 1004) are sent on key focus changes.
 - Bracketed paste wraps clipboard data; Cmd+V reads the clipboard through Gio's
   asynchronous transfer API. A paste containing newlines or control characters
@@ -574,9 +577,16 @@ affecting surrounding text.
   with `false` the app stays running, a Dock click reopens a window, and the
   quit action (Cmd+Q) still exits. `-e` always exits when its command ends so a
   run-to-completion invocation cannot hang.
-- Shell: `[shell] program` and `args`; empty program uses `$SHELL`, and `-e`
-  overrides the section. Arguments are only defaulted to `-l` for the login
-  shell when none are configured.
+- Shell: `[shell] program`, `args` and `working-directory`; an empty program
+  uses `$SHELL`, then the account shell from the directory service (a Finder
+  launch inherits no `SHELL`), and `-e` overrides the section. Arguments are
+  only defaulted to `-l` for the login shell when none are configured. An
+  empty working directory keeps the invoking shell's directory, or starts in
+  the home directory for a bundle launch.
+- Launch environment: a GUI launch gets a sparse launchd environment. Empty
+  `LANG`/`LC_*` values are dropped before the session starts, and when no
+  locale survives, `LANG` is derived from the macOS user locale. This prevents
+  bash `setlocale` warnings from inherited empty category variables.
 - Theme: `[theme] name` selects a theme from the embedded Ghostty catalogue
   (`default` and `apprentice` are hand-written; every file in `themes/` is
   compiled in and selected by its name, case-insensitively). `term

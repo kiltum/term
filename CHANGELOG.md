@@ -4,6 +4,24 @@ All notable changes are recorded here. The project follows
 [Semantic Versioning](https://semver.org/): `MAJOR.MINOR.PATCH`, with release
 candidates tagged `-rc.N`.
 
+## [1.0.0-rc.2] - 2026-11-16
+
+### Added
+
+- `make local` packages the app and installs it at `/Applications/term.app` for
+  a one-command local upgrade.
+
+### Fixed
+
+- A Finder/Dock launch now starts sessions in the user's home directory instead
+  of `/`, and uses the account shell from the directory service when `SHELL`
+  is absent.
+- Empty `LANG`/`LC_*` variables inherited from LaunchServices are dropped and a
+  UTF-8 locale is derived from the macOS user locale, eliminating bash
+  `setlocale` warnings at startup.
+- `TERM_PROGRAM_VERSION` now comes from the build identity instead of the
+  hard-coded `0.1.0`.
+
 ## [1.0.0-rc.1] - 2026-11-16
 
 First release candidate.

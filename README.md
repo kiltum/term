@@ -55,12 +55,14 @@ make build VERSION=v1.0.0 COMMIT=$(git rev-parse --short HEAD) \
 
 ```sh
 make package            # dist/term.app + dist/term-<version>-macos.zip
+make local              # same bundle installed at /Applications/term.app
 make sign CODESIGN_IDENTITY='Developer ID Application: Your Name (TEAMID)'
 make notarize NOTARY_PROFILE=term-notary
 ```
 
-`make package` builds arm64 and amd64 and combines them with `lipo`; it does not
-require an Apple Developer key. `make sign` and `make notarize` are separate
+`make local` is `make package` plus a copy to `/Applications/term.app`
+(override with `INSTALL_DIR=...`); quit the running app first. Neither target
+requires an Apple Developer key. `make sign` and `make notarize` are separate
 opt-in steps and explain what to set when the identity or keychain profile is
 missing. `CODESIGN_IDENTITY=-` performs an ad-hoc signature for local testing.
 

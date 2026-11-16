@@ -20,6 +20,7 @@ scrollback. Tabs, splits, search and copy mode are v2.
 | `make bench-compare BENCH_NEW=<file>` | benchstat diff against the baseline |
 | `term -version` | print release, commit, build time and toolchain |
 | `make package` | build universal unsigned `dist/term.app` and zip |
+| `make local` | package and install at `/Applications/term.app` |
 | `make sign` / `make notarize` | optional Developer ID signing / notarization |
 | `make lint` | golangci-lint (v2 config) |
 | `make fmt` / `make fmt-check` | gofumpt + goimports check |

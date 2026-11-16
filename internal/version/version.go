@@ -30,7 +30,33 @@ var (
 
 // String returns the one-line identity printed by term -version.
 func String() string {
-	ver, commit, date := Version, Commit, Date
+	ver, commit, date := identity()
+	details := make([]string, 0, 4)
+	if commit != "" {
+		details = append(details, "commit "+commit)
+	}
+	if date != "" {
+		details = append(details, "built "+date)
+	}
+	details = append(details, runtime.Version()+" "+runtime.GOOS+"/"+runtime.GOARCH)
+	return fmt.Sprintf("term %s (%s)", ver, strings.Join(details, ", "))
+}
+
+// Terminal returns the version advertised in TERM_PROGRAM_VERSION. It has no
+// leading "v" (the convention for terminal version variables) and uses a
+// semver-shaped marker for development builds.
+func Terminal() string {
+	ver, _, _ := identity()
+	ver = strings.TrimPrefix(ver, "v")
+	ver = strings.TrimSuffix(ver, "-dirty")
+	if ver == "" || ver == "dev" || (ver[0] < '0' || ver[0] > '9') {
+		return "0.0.0-dev"
+	}
+	return ver
+}
+
+func identity() (ver, commit, date string) {
+	ver, commit, date = Version, Commit, Date
 	// `go install ...@v1.2.3` does not go through the Makefile. The module
 	// version embedded in the binary is then the release tag; local builds
 	// report "(devel)" and keep the stamped/default identity.
@@ -54,15 +80,7 @@ func String() string {
 	if ver == "" {
 		ver = "dev"
 	}
-	details := make([]string, 0, 4)
-	if commit != "" {
-		details = append(details, "commit "+commit)
-	}
-	if date != "" {
-		details = append(details, "built "+date)
-	}
-	details = append(details, runtime.Version()+" "+runtime.GOOS+"/"+runtime.GOARCH)
-	return fmt.Sprintf("term %s (%s)", ver, strings.Join(details, ", "))
+	return ver, commit, date
 }
 
 func shortRevision(rev string) string {

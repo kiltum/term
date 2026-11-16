@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/kiltum/term/internal/version"
 	"github.com/kiltum/term/vt"
 )
 
@@ -132,11 +133,11 @@ func TestStartMissingCommand(t *testing.T) {
 }
 
 func TestMergeEnv(t *testing.T) {
-	env := mergeEnv([]string{"PATH=/bin", "TERM=dumb", "FORCE_HYPERLINK=0", "FOO=bar"})
+	env := mergeEnv([]string{"PATH=/bin", "TERM=dumb", "TERM_PROGRAM_VERSION=0.1.0", "FORCE_HYPERLINK=0", "FOO=bar"})
 	joined := strings.Join(env, "\n")
 	for _, want := range []string{
 		"PATH=/bin", "FOO=bar", "TERM=xterm-256color", "COLORTERM=truecolor",
-		"TERM_PROGRAM=term", "FORCE_HYPERLINK=1",
+		"TERM_PROGRAM=term", "TERM_PROGRAM_VERSION=" + version.Terminal(), "FORCE_HYPERLINK=1",
 	} {
 		if !strings.Contains(joined, want) {
 			t.Errorf("env missing %q:\n%s", want, joined)
@@ -147,6 +148,9 @@ func TestMergeEnv(t *testing.T) {
 	}
 	if strings.Contains(joined, "FORCE_HYPERLINK=0") {
 		t.Errorf("old FORCE_HYPERLINK was not replaced:\n%s", joined)
+	}
+	if strings.Contains(joined, "TERM_PROGRAM_VERSION=0.1.0") {
+		t.Errorf("old TERM_PROGRAM_VERSION was not replaced:\n%s", joined)
 	}
 }
 

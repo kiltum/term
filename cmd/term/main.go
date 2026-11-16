@@ -501,10 +501,7 @@ func runWindow(cfg config.Config, opts ui.Options, configPath string, cliFontSiz
 	}
 	startSession := func(cmd string, args []string) (*session.Session, error) {
 		name, argv := shellCommand(cmd, args, windowCfg.Shell)
-		cwd, _ := os.Getwd()
-		if windowCfg.Shell.WorkingDirectory != "" {
-			cwd = windowCfg.Shell.WorkingDirectory
-		}
+		cwd := startupWorkingDir(windowCfg.Shell.WorkingDirectory)
 		return session.Start(session.Config{
 			Name: name,
 			Args: argv,
@@ -559,7 +556,10 @@ func resolveFontParts(family, file string, index int, configPath string) (fonts.
 	return fonts.Resolve(family, file, index)
 }
 
-// mergedEnv overlays config values on the current environment.
+// mergedEnv overlays config values on the current environment. Empty locale
+// variables are dropped: a Finder launch inherits LC_CTYPE= and LC_COLLATE=
+// from LaunchServices, and bash then prints setlocale warnings at startup.
+// When no locale survives, a UTF-8 LANG is derived from the system locale.
 func mergedEnv(extra map[string]string) []string {
 	values := make(map[string]string, len(extra)+32)
 	for _, entry := range os.Environ() {
@@ -569,6 +569,14 @@ func mergedEnv(extra map[string]string) []string {
 	}
 	for k, v := range extra {
 		values[k] = v
+	}
+	for k, v := range values {
+		if v == "" && isLocaleKey(k) {
+			delete(values, k)
+		}
+	}
+	if values["LC_ALL"] == "" && values["LANG"] == "" && values["LC_CTYPE"] == "" {
+		values["LANG"] = defaultLocale()
 	}
 	out := make([]string, 0, len(values))
 	for k, v := range values {
@@ -616,10 +624,7 @@ func shellCommand(execCmd string, execArgs []string, cfg config.Shell) (string, 
 	}
 	prog := cfg.Program
 	if prog == "" {
-		prog = os.Getenv("SHELL")
-		if prog == "" {
-			prog = "/bin/sh"
-		}
+		prog = loginShell()
 		if len(cfg.Args) == 0 {
 			return prog, []string{"-l"}
 		}

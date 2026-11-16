@@ -53,7 +53,7 @@
 # program = ""
 # Arguments passed to the shell program.
 # args = []
-# Working directory for the shell; empty uses the current directory.
+# Working directory for the shell; empty uses the launch directory (home when started as an app).
 # working-directory = ""
 
 # Extra environment variables (one key per line).

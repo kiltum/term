@@ -43,7 +43,7 @@ BENCHSTAT_VERSION ?= v0.0.0-20261009192801-be2c69fb417e
 # vendored tuitest checkout under tests/ is not reformatted or linted here.
 PKGDIRS := $(shell $(GO) list -f '{{.Dir}}' ./...)
 
-.PHONY: all build run test test-race bench bench-record bench-compare vet lint fmt fmt-check fuzz-short fuzz-all conformance esctest2 vtdiff vtdiff-random hyperlink-demo package sign notarize tools clean
+.PHONY: all build run test test-race bench bench-record bench-compare vet lint fmt fmt-check fuzz-short fuzz-all conformance esctest2 vtdiff vtdiff-random hyperlink-demo package local sign notarize tools clean
 
 all: fmt-check vet test build
 
@@ -56,6 +56,15 @@ package:
 	VERSION="$(VERSION)" COMMIT="$(COMMIT)" BUILD_DATE="$(BUILD_DATE)" \
 	BUNDLE_ID="$(BUNDLE_ID)" BUILD_NUMBER="$(BUILD_NUMBER)" \
 	MACOS_MIN="$(MACOS_MIN)" ARCHS="$(ARCHS)" ./packaging/package-macos.sh
+
+# Build the bundle and install it for local use. Quit the running app first;
+# replacing a bundle under a live process leaves the old window on the old code.
+INSTALL_DIR ?= /Applications
+local: package
+	@test -w "$(INSTALL_DIR)" || { echo "$(INSTALL_DIR) is not writable; run with sudo or set INSTALL_DIR"; exit 1; }
+	rm -rf "$(INSTALL_DIR)/term.app"
+	ditto "$(APP)" "$(INSTALL_DIR)/term.app"
+	@echo "installed $(INSTALL_DIR)/term.app"
 
 sign: package
 	@test -n "$(CODESIGN_IDENTITY)" || { echo "set CODESIGN_IDENTITY='Developer ID Application: ...' (or '-' for ad-hoc)"; exit 1; }

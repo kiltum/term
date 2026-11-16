@@ -102,7 +102,7 @@ type Shell struct {
 	// overrides the whole shell configuration.
 	Program string   `toml:"program"`
 	Args    []string `toml:"args"`
-	// WorkingDirectory starts the shell here; empty uses the current directory.
+	// WorkingDirectory starts the shell here; empty uses the launch directory (home when launched as an app).
 	WorkingDirectory string `toml:"working-directory"`
 }
 

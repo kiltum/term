@@ -121,7 +121,7 @@ func Dump(c Config) string {
 	value(&b, c.Shell.Program != defaults.Shell.Program, "program = %s", quote(c.Shell.Program))
 	b.WriteString("# Arguments passed to the shell program.\n")
 	value(&b, !reflect.DeepEqual(c.Shell.Args, defaults.Shell.Args), "args = %s", stringArray(c.Shell.Args))
-	b.WriteString("# Working directory for the shell; empty uses the current directory.\n")
+	b.WriteString("# Working directory for the shell; empty uses the launch directory (home when started as an app).\n")
 	value(&b, c.Shell.WorkingDirectory != defaults.Shell.WorkingDirectory, "working-directory = %s", quote(c.Shell.WorkingDirectory))
 	b.WriteString("\n")
 

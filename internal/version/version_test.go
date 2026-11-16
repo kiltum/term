@@ -41,3 +41,23 @@ func TestShortRevision(t *testing.T) {
 		t.Fatalf("shortRevision short = %q", got)
 	}
 }
+
+func TestTerminal(t *testing.T) {
+	oldVersion := Version
+	t.Cleanup(func() { Version = oldVersion })
+
+	cases := map[string]string{
+		"v1.2.3":        "1.2.3",
+		"1.2.3":         "1.2.3",
+		"v1.0.0-rc.1":   "1.0.0-rc.1",
+		"v1.0.0-dirty":  "1.0.0",
+		"dev":           "0.0.0-dev",
+		"feature-build": "0.0.0-dev",
+	}
+	for in, want := range cases {
+		Version = in
+		if got := Terminal(); got != want {
+			t.Errorf("Terminal() with Version=%q = %q, want %q", in, got, want)
+		}
+	}
+}

@@ -56,6 +56,7 @@ from build metadata.
 
 ```sh
 make package                    # unsigned universal dist/term.app + zip
+make local                      # package and install at /Applications/term.app
 make sign CODESIGN_IDENTITY='Developer ID Application: Name (TEAMID)'
 make notarize NOTARY_PROFILE=term-notary
 ```
@@ -65,6 +66,11 @@ with `lipo`, copies `icon/platform/terminal.icns` to `AppIcon.icns` and fills
 `packaging/Info.plist` with the bundle id, numeric version and build number.
 The result is `dist/term.app` and `dist/term-<version>-macos.zip`; no Apple key
 is needed for this step.
+
+`make local` is the developer install path: package, remove the previous
+`/Applications/term.app`, and copy the new bundle with `ditto`. Quit the running
+app first so the old process is not left running old code. `INSTALL_DIR`
+overrides the destination.
 
 `make sign` is opt-in and requires a Developer ID Application identity in the
 keychain. `make notarize` additionally requires a notarytool keychain profile

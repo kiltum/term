@@ -31,11 +31,19 @@ in `vt`, `internal/*` and esctest2; this file is the interactive layer.
 
 - [ ] `make package` creates `dist/term.app` and
       `dist/term-<version>-macos.zip` without an Apple Developer key.
+- [ ] `make local` installs the new bundle at `/Applications/term.app`; after
+      relaunching it, the standalone-launch checks below pass.
+      `INSTALL_DIR=/tmp/term-apps make local` works without writing to
+      `/Applications`.
 - [ ] `file dist/term.app/Contents/MacOS/term` reports a universal binary with
       `x86_64` and `arm64`; `plutil -lint dist/term.app/Contents/Info.plist`
       passes and the icon appears both in the Dock and the app switcher.
 - [ ] `open dist/term.app` starts a working terminal; `-version` from inside the
       bundle matches `./bin/term -version`.
+- [ ] Launching the bundle from Finder (not from a terminal) starts in the home
+      directory, uses the account shell, prints no `setlocale` warnings and has
+      a non-empty UTF-8 `LANG`; `[shell] working-directory` overrides the home
+      default.
 - [ ] `make sign` without `CODESIGN_IDENTITY` prints the missing-variable
       message and leaves the unsigned bundle intact; with
       `CODESIGN_IDENTITY=-` it ad-hoc signs and verifies.
