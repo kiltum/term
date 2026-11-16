@@ -110,8 +110,15 @@ in `vt`, `internal/*` and esctest2; this file is the interactive layer.
       visible, each pane keeps its own prompt, output, selection and search,
       and the cursor appears only in the focused pane. Clicking a pane focuses
       it (and reports focus events when the child enabled DECSET 1004).
-- [ ] `cmd+[` / `cmd+]` cycle panes; `cmd+w` closes the focused pane and
+- [ ] `cmd+[` / `cmd+]` cycle panes; `cmd+alt+left/right/up/down` moves focus
+      to the pane in that direction; `cmd+w` closes the focused pane and
       promotes its sibling; closing the last pane closes the tab.
+- [ ] Dragging a split divider resizes both sides smoothly, keeps each pane at
+      least a few pixels wide/tall, and survives a window resize. Clicking a
+      divider does not start a selection or reach mouse reporting.
+- [ ] With many tabs, the tab strip scrolls with the wheel or trackpad; the
+      active tab is revealed on creation and switching, and clicks still select
+      the visible tab.
 - [ ] A background tab keeps rendering and resizing while hidden; switching
       back shows its current content rather than a stale frame.
 - [ ] `new-window = "cmd+n"` opens a second terminal window with its own shell;
@@ -170,6 +177,10 @@ in `vt`, `internal/*` and esctest2; this file is the interactive layer.
       (for example `printf ' \n'`) render instead of tofu. Nerd
       Fonts do not contain emoji themselves; color emoji come from the separate
       emoji rasterizer.
+- [ ] With `font-family = "Fira Code"` and `font-ligatures = true`, print
+      `-> => != === www`; the ligatures render as composed shapes, the cell
+      grid and cursor stay aligned, and `www`/`===` do not shift following
+      text. With `font-ligatures = false` they render as separate glyphs.
 - [ ] Paste `😀 🚀 ❤️ 🇺🇦 👨‍👩‍👧‍👦` with `font-family = "Fira Code"`:
       the emoji render in color, upright and in two cells; the window stays
       responsive while they rasterise. `emoji-font = "Noto Color Emoji"`

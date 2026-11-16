@@ -53,6 +53,10 @@ const (
 	ActionClosePane      Action = "close-pane"
 	ActionNextPane       Action = "next-pane"
 	ActionPrevPane       Action = "prev-pane"
+	ActionFocusLeft      Action = "focus-left"
+	ActionFocusRight     Action = "focus-right"
+	ActionFocusUp        Action = "focus-up"
+	ActionFocusDown      Action = "focus-down"
 	ActionQuit           Action = "quit"
 	ActionScrollUp       Action = "scroll-up"
 	ActionScrollDown     Action = "scroll-down"
@@ -95,6 +99,10 @@ var actionByName = map[string]Action{
 	string(ActionClosePane):      ActionClosePane,
 	string(ActionNextPane):       ActionNextPane,
 	string(ActionPrevPane):       ActionPrevPane,
+	string(ActionFocusLeft):      ActionFocusLeft,
+	string(ActionFocusRight):     ActionFocusRight,
+	string(ActionFocusUp):        ActionFocusUp,
+	string(ActionFocusDown):      ActionFocusDown,
 	string(ActionQuit):           ActionQuit,
 	string(ActionScrollUp):       ActionScrollUp,
 	string(ActionScrollDown):     ActionScrollDown,
@@ -367,6 +375,10 @@ func Defaults() map[string]string {
 		"cmd+w":           "close-pane",
 		"cmd+]":           "next-pane",
 		"cmd+[":           "prev-pane",
+		"cmd+alt+left":    "focus-left",
+		"cmd+alt+right":   "focus-right",
+		"cmd+alt+up":      "focus-up",
+		"cmd+alt+down":    "focus-down",
 		"cmd+c":           "copy",
 		"cmd+v":           "paste",
 		"cmd+f":           "search",

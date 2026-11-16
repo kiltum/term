@@ -361,3 +361,20 @@ func TestTabBarValidation(t *testing.T) {
 		t.Fatal("an empty theme background was accepted")
 	}
 }
+
+func TestParseFontLigatures(t *testing.T) {
+	cfg, err := Parse([]byte("font-ligatures = true\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.FontLigatures {
+		t.Fatal("font-ligatures was not enabled")
+	}
+	cfg, err = Parse([]byte("font-ligatures = false\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.FontLigatures {
+		t.Fatal("font-ligatures was not disabled")
+	}
+}

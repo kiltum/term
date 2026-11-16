@@ -171,6 +171,9 @@ type Config struct {
 	// FontFallback enables the platform's default fallback fonts for glyphs
 	// the primary font lacks.
 	FontFallback bool `toml:"font-fallback"`
+	// FontLigatures shapes printable ASCII runs so font ligatures (Fira Code,
+	// JetBrains Mono) render. Off by default.
+	FontLigatures bool `toml:"font-ligatures"`
 	// FallbackFonts lists extra installed families tried before the platform
 	// default list, in order.
 	FallbackFonts []string `toml:"fallback-fonts"`

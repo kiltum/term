@@ -54,6 +54,9 @@ func Dump(c Config) string {
 	b.WriteString("# Color emoji family. Empty uses the system emoji font; for example\n")
 	b.WriteString("# \"Noto Color Emoji\" or \"Apple Color Emoji\".\n")
 	value(&b, c.EmojiFont != defaults.EmojiFont, "emoji-font = %s", quote(c.EmojiFont))
+	b.WriteString("# Shape printable ASCII text with the font's OpenType substitutions,\n")
+	b.WriteString("# enabling programming ligatures such as ->, =>, != and ===.\n")
+	value(&b, c.FontLigatures != defaults.FontLigatures, "font-ligatures = %t", c.FontLigatures)
 	b.WriteString("\n")
 
 	b.WriteString("# Font size in points.\n")

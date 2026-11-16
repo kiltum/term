@@ -242,6 +242,8 @@ type Renderer struct {
 	imageLRU   *list.List
 	imageBytes int
 	imageLimit int
+	// lig is non-nil when shaped runs are enabled.
+	lig *ligatureState
 }
 
 // FallbackFont is one parsed fallback font file. Index selects a face inside a
@@ -281,6 +283,11 @@ type Options struct {
 	// may clip descenders) and centers the glyph vertically in the resulting
 	// cell. The cell may not exceed 4096 pixels.
 	LineHeight float64
+	// Ligatures enables font shaping for printable ASCII runs so GSUB/GPOS
+	// substitutions (Fira Code, JetBrains Mono) draw as the font intends.
+	// Off by default; text outside ASCII, fallback glyphs, emoji and grapheme
+	// clusters keep the existing per-cell path.
+	Ligatures bool
 }
 
 // New creates a renderer using the embedded Go Mono font at fontPx device
@@ -357,6 +364,28 @@ func NewWithOptions(opts Options) (*Renderer, error) {
 		cellW = 1
 	}
 
+	var lig *ligatureState
+	if opts.Ligatures {
+		data := opts.FontData
+		index := opts.FontIndex
+		if len(data) == 0 {
+			data = gomono.TTF
+			index = 0
+		}
+		shapeFace, sfntFont, err := parseLigatureFont(data, index)
+		if err != nil {
+			_ = face.Close()
+			return nil, err
+		}
+		lig = &ligatureState{
+			face:    shapeFace,
+			sfnt:    sfntFont,
+			shaped:  make(map[string]shapedRun, 64),
+			masks:   make(map[string]*image.Alpha, 32),
+			covered: make(map[rune]bool, 128),
+		}
+	}
+
 	fallbackFaces, fallbackFonts, err := parseFallbackFonts(opts.FallbackFonts, fontPx)
 	if err != nil {
 		_ = face.Close()
@@ -386,6 +415,7 @@ func NewWithOptions(opts Options) (*Renderer, error) {
 		imageCache:    make(map[scaledImageKey]*list.Element),
 		imageLRU:      list.New(),
 		imageLimit:    maxScaledImageBytes,
+		lig:           lig,
 	}
 	if r.colorGlyph != nil && r.invalidate != nil {
 		r.colorCh = make(chan colorJob, 64)
@@ -482,6 +512,7 @@ func (r *Renderer) Close() error {
 	clear(r.colorPending)
 	r.colorMu.Unlock()
 	r.font = nil
+	r.lig = nil
 	clear(r.glyphs)
 	clear(r.glyphElems)
 	if r.glyphLRU != nil {
@@ -673,6 +704,15 @@ func (r *Renderer) Draw(s ScreenSource, d vt.Damage, view View) {
 		if cells == nil {
 			continue
 		}
+		if r.lig != nil {
+			r.buildRowLigatures(cells, cols)
+		}
+		var pending []pendingLigature
+		var decor []ligatureDecoration
+		if r.lig != nil {
+			pending = r.lig.pending[:0]
+			decor = r.lig.decor[:0]
+		}
 
 		for x := 0; x < cols && x < len(cells); {
 			c := cells[x]
@@ -686,6 +726,16 @@ func (r *Renderer) Draw(s ScreenSource, d vt.Damage, view View) {
 			}
 			if x+w > cols {
 				w = cols - x
+			}
+			covered := false
+			runStart := -1
+			if r.lig != nil {
+				if x < len(r.lig.runCells) {
+					covered = r.lig.runCells[x]
+				}
+				if x < len(r.lig.runStart) {
+					runStart = r.lig.runStart[x]
+				}
 			}
 
 			fg := resolve(s, c.FG, fgDef)
@@ -722,35 +772,97 @@ func (r *Renderer) Draw(s ScreenSource, d vt.Damage, view View) {
 				ch = 0
 			}
 			if text != "" || ch != 0 {
-				if !r.drawColorGlyph(ch, text, w, rect) {
-					alpha := uint8(255)
-					if c.Attr&vt.AttrFaint != 0 {
-						alpha = 140
+				alpha := uint8(255)
+				if c.Attr&vt.AttrFaint != 0 {
+					alpha = 140
+				}
+				bold := c.Attr&vt.AttrBold != 0
+				if covered {
+					if runStart >= 0 && r.lig != nil {
+						run := r.lig.runs[runStart]
+						pending = append(pending, pendingLigature{
+							rect:  image.Rect(x*r.cellW, y0, (run.start+run.cells)*r.cellW, y0+r.cellH),
+							mask:  run.mask,
+							fg:    fg,
+							alpha: alpha,
+							bold:  bold,
+						})
 					}
-					r.drawGlyph(ch, text, w, rect, fg, alpha, c.Attr&vt.AttrBold != 0)
+				} else if !r.drawColorGlyph(ch, text, w, rect) {
+					r.drawGlyph(ch, text, w, rect, fg, alpha, bold)
 				}
 			}
 
-			if c.Attr&vt.AttrUnderline != 0 {
-				ul := fg
-				if c.UL.Mode != vt.ColorDefault {
-					ul = resolve(s, c.UL, fgDef)
+			if r.lig != nil && covered {
+				if c.Attr&vt.AttrUnderline != 0 || c.Link != 0 ||
+					c.Attr&vt.AttrStrike != 0 || c.Attr&vt.AttrOverline != 0 {
+					ul := fg
+					if c.UL.Mode != vt.ColorDefault {
+						ul = resolve(s, c.UL, fgDef)
+					}
+					decor = append(decor, ligatureDecoration{
+						rect:           rect,
+						fg:             fg,
+						underline:      c.Underline,
+						underlineColor: ul,
+						hasUnderline:   c.Attr&vt.AttrUnderline != 0,
+						link:           c.Link != 0,
+						strike:         c.Attr&vt.AttrStrike != 0,
+						overline:       c.Attr&vt.AttrOverline != 0,
+					})
 				}
-				drawUnderline(r.img, rect, ul, c.Underline)
-			} else if c.Link != 0 {
-				// OSC 8 links carry no attribute bit; underline them so display
-				// text cannot visually masquerade as a plain cell.
-				drawUnderline(r.img, rect, fg, vt.UnderlineSingle)
-			}
-			if c.Attr&vt.AttrStrike != 0 {
-				ym := rect.Min.Y + r.cellH/2
-				fillRect(r.img, image.Rect(rect.Min.X, ym, rect.Max.X, ym+1), fg)
-			}
-			if c.Attr&vt.AttrOverline != 0 {
-				fillRect(r.img, image.Rect(rect.Min.X, rect.Min.Y, rect.Max.X, rect.Min.Y+1), fg)
+			} else {
+				if c.Attr&vt.AttrUnderline != 0 {
+					ul := fg
+					if c.UL.Mode != vt.ColorDefault {
+						ul = resolve(s, c.UL, fgDef)
+					}
+					drawUnderline(r.img, rect, ul, c.Underline)
+				} else if c.Link != 0 {
+					// OSC 8 links carry no attribute bit; underline them so display
+					// text cannot visually masquerade as a plain cell.
+					drawUnderline(r.img, rect, fg, vt.UnderlineSingle)
+				}
+				if c.Attr&vt.AttrStrike != 0 {
+					ym := rect.Min.Y + r.cellH/2
+					fillRect(r.img, image.Rect(rect.Min.X, ym, rect.Max.X, ym+1), fg)
+				}
+				if c.Attr&vt.AttrOverline != 0 {
+					fillRect(r.img, image.Rect(rect.Min.X, rect.Min.Y, rect.Max.X, rect.Min.Y+1), fg)
+				}
 			}
 
 			x += w
+		}
+		for _, pl := range pending {
+			drawFG := pl.fg
+			if pl.alpha < 255 {
+				drawFG.A = uint8(uint16(drawFG.A) * uint16(pl.alpha) / 255)
+			}
+			src := r.uniform(drawFG)
+			draw.DrawMask(r.img, pl.rect, src, image.Point{}, pl.mask, image.Point{}, draw.Over)
+			if pl.bold {
+				boldRect := image.Rect(pl.rect.Min.X+1, pl.rect.Min.Y, pl.rect.Max.X+1, pl.rect.Max.Y)
+				draw.DrawMask(r.img, boldRect, src, image.Point{}, pl.mask, image.Point{}, draw.Over)
+			}
+		}
+		for _, d := range decor {
+			if d.hasUnderline {
+				drawUnderline(r.img, d.rect, d.underlineColor, d.underline)
+			} else if d.link {
+				drawUnderline(r.img, d.rect, d.fg, vt.UnderlineSingle)
+			}
+			if d.strike {
+				ym := d.rect.Min.Y + r.cellH/2
+				fillRect(r.img, image.Rect(d.rect.Min.X, ym, d.rect.Max.X, ym+1), d.fg)
+			}
+			if d.overline {
+				fillRect(r.img, image.Rect(d.rect.Min.X, d.rect.Min.Y, d.rect.Max.X, d.rect.Min.Y+1), d.fg)
+			}
+		}
+		if r.lig != nil {
+			r.lig.pending = pending
+			r.lig.decor = decor
 		}
 	}
 

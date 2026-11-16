@@ -92,6 +92,12 @@ func TestLookupBindingDefaultsAndOverrides(t *testing.T) {
 	if action, ok := a.lookupBinding(key.Event{Name: key.NamePageUp, Modifiers: key.ModShift}); !ok || action != keybind.ActionScrollPageUp {
 		t.Fatalf("shift+pageup = (%q, %v)", action, ok)
 	}
+	if action, ok := a.lookupBinding(key.Event{Name: key.NameLeftArrow, Modifiers: key.ModCommand | key.ModAlt}); !ok || action != keybind.ActionFocusLeft {
+		t.Fatalf("cmd+alt+left = (%q, %v)", action, ok)
+	}
+	if action, ok := a.lookupBinding(key.Event{Name: "W", Modifiers: key.ModCommand | key.ModAlt}); !ok || action != keybind.ActionCloseWindow {
+		t.Fatalf("cmd+alt+w = (%q, %v)", action, ok)
+	}
 	// Exact modifiers: Ctrl+Shift+G is not the search-prev binding.
 	if action, ok := a.lookupBinding(key.Event{Name: "G", Modifiers: key.ModCtrl | key.ModShift}); ok {
 		t.Fatalf("ctrl+shift+g unexpectedly matched %q", action)

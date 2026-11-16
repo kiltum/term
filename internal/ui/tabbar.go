@@ -9,6 +9,7 @@ import (
 	"slices"
 	"sync"
 
+	"gioui.org/io/pointer"
 	"gioui.org/layout"
 	"gioui.org/op/clip"
 	"gioui.org/op/paint"
@@ -27,6 +28,7 @@ type tabBarCache struct {
 	width    int
 	height   int
 	active   int
+	offset   int
 	fontPx   int
 	bg       color.NRGBA
 	fg       color.NRGBA
@@ -182,27 +184,125 @@ func (a *appState) tabBarStyle(gtx layout.Context) tabBarStyle {
 	}
 }
 
+// tabWidth returns the device-pixel width of one tab. Tabs share the window
+// width until they would exceed the height-derived cap, then stop shrinking at
+// a legible minimum and overflow into the horizontal scroll.
+func tabWidth(width, height, count int) int {
+	if count <= 0 {
+		return 0
+	}
+	tabW := width / count
+	if capW := height * 9; tabW > capW {
+		tabW = capW
+	}
+	if tabW < 24 {
+		tabW = 24
+	}
+	return tabW
+}
+
+// maxTabOffset is the largest scroll offset that still shows the last tab
+// flush with the right edge.
+func (a *appState) maxTabOffset(width int) int {
+	n := len(a.tabs)
+	if n == 0 || width <= 0 {
+		return 0
+	}
+	total := tabWidth(width, a.tabBarH, n) * n
+	return max(0, total-width)
+}
+
+// clampTabOffset keeps the strip scroll inside its content after tabs are
+// added or closed and after a resize.
+func (a *appState) clampTabOffset(width int) {
+	a.tabOffset = min(max(a.tabOffset, 0), a.maxTabOffset(width))
+}
+
+// revealActiveTab scrolls the strip so the active tab is fully visible. It only
+// does work when the active tab, tab count, bar height or width changed, so a
+// manual wheel scroll away from the active tab is not undone every frame.
+func (a *appState) revealActiveTab(width int) {
+	n := len(a.tabs)
+	if n == 0 || width <= 0 || a.tabBarH <= 0 {
+		return
+	}
+	if a.tabRevealTab == a.activeTab && a.tabRevealCount == n &&
+		a.tabRevealWidth == width && a.tabRevealHeight == a.tabBarH {
+		return
+	}
+	tabW := tabWidth(width, a.tabBarH, n)
+	if tabW > 0 {
+		start := a.activeTab * tabW
+		end := start + tabW
+		if start < a.tabOffset {
+			a.tabOffset = start
+		} else if end > a.tabOffset+width {
+			a.tabOffset = end - width
+		}
+	}
+	a.clampTabOffset(width)
+	a.tabRevealTab = a.activeTab
+	a.tabRevealCount = n
+	a.tabRevealWidth = width
+	a.tabRevealHeight = a.tabBarH
+}
+
+// scrollTabBar handles a wheel event over the tab strip. A notch scrolls one
+// tab; horizontal trackpad deltas are honored as-is.
+func (a *appState) scrollTabBar(gtx layout.Context, ev pointer.Event) {
+	width := gtx.Constraints.Max.X
+	if width <= 0 || len(a.tabs) == 0 {
+		return
+	}
+	delta := ev.Scroll.Y
+	if ev.Scroll.X != 0 {
+		delta = ev.Scroll.X
+	}
+	steps, rest := accumulateScroll(a.tabWheelAccum, delta, scrollUnitsPerNotch)
+	a.tabWheelAccum = rest
+	if steps == 0 {
+		return
+	}
+	step := tabWidth(width, a.tabBarH, len(a.tabs))
+	if step <= 0 {
+		return
+	}
+	a.tabOffset += steps * step
+	a.clampTabOffset(width)
+	// The user chose this offset; do not auto-reveal the active tab next frame.
+	a.tabRevealTab = a.activeTab
+	a.tabRevealCount = len(a.tabs)
+	a.tabRevealWidth = width
+	a.tabRevealHeight = a.tabBarH
+	if a.win != nil {
+		a.win.Invalidate()
+	}
+}
+
 // paintTabBar composites the tab strip at the top of the window.
 func (a *appState) paintTabBar(gtx layout.Context, width int) {
 	if a.tabBarH <= 0 || width <= 0 || len(a.tabs) == 0 {
 		return
 	}
+	a.clampTabOffset(width)
 	labels := tabLabels(a.tabs)
 	style := a.tabBarStyle(gtx)
 	cache := &a.tabBar
 	needs := !cache.valid || cache.width != width || cache.height != a.tabBarH ||
-		cache.active != a.activeTab || cache.fontPx != style.fontPx ||
+		cache.active != a.activeTab || cache.offset != a.tabOffset ||
+		cache.fontPx != style.fontPx ||
 		cache.bg != style.bg || cache.fg != style.fg ||
 		cache.activeBG != style.activeBG || cache.accent != style.accent ||
 		!slices.Equal(cache.labels, labels)
 	if needs {
 		style.face = a.tabFace(style.fontPx)
-		cache.img = renderTabBar(width, a.tabBarH, labels, a.activeTab, style)
+		cache.img = renderTabBar(width, a.tabBarH, labels, a.activeTab, style, a.tabOffset)
 		if style.face != nil {
 			_ = style.face.Close()
 		}
 		cache.width, cache.height = width, a.tabBarH
 		cache.active = a.activeTab
+		cache.offset = a.tabOffset
 		cache.fontPx = style.fontPx
 		cache.bg, cache.fg = style.bg, style.fg
 		cache.activeBG, cache.accent = style.activeBG, style.accent
@@ -213,7 +313,9 @@ func (a *appState) paintTabBar(gtx layout.Context, width int) {
 	paint.PaintOp{}.Add(gtx.Ops)
 }
 
-func renderTabBar(width, height int, labels []string, active int, style tabBarStyle) *image.RGBA {
+// renderTabBar draws the strip with a horizontal scroll offset. Tabs are
+// positioned at i*tabW-offset, so the image edges clip naturally.
+func renderTabBar(width, height int, labels []string, active int, style tabBarStyle, offset int) *image.RGBA {
 	if width < 1 {
 		width = 1
 	}
@@ -228,28 +330,35 @@ func renderTabBar(width, height int, labels []string, active int, style tabBarSt
 	if len(labels) == 0 {
 		return img
 	}
-	tabW := width / len(labels)
-	if capW := height * 9; tabW > capW {
-		tabW = capW
+	tabW := tabWidth(width, height, len(labels))
+	if tabW <= 0 {
+		return img
 	}
-	if tabW < 24 {
-		tabW = 24
-	}
+	offset = min(max(offset, 0), max(0, tabW*len(labels)-width))
 	pad := max(6, height/4)
 	face := style.face
+	bounds := img.Bounds()
+	paintRect := func(r image.Rectangle, c color.NRGBA) {
+		if r = r.Intersect(bounds); !r.Empty() {
+			draw.Draw(img, r, image.NewUniform(c), image.Point{}, draw.Src)
+		}
+	}
 	for i, label := range labels {
-		x := i * tabW
+		x := i*tabW - offset
 		if x >= width {
 			break
 		}
 		end := min(x+tabW, width)
+		if end <= 0 {
+			continue
+		}
 		if i == active {
-			draw.Draw(img, image.Rect(x, 0, end, height), image.NewUniform(activeBG), image.Point{}, draw.Src)
+			paintRect(image.Rect(x, 0, end, height), activeBG)
 			bar := max(2, height/13)
-			draw.Draw(img, image.Rect(x, height-bar, end, height), image.NewUniform(accent), image.Point{}, draw.Src)
+			paintRect(image.Rect(x, height-bar, end, height), accent)
 		}
 		if i > 0 {
-			draw.Draw(img, image.Rect(x, 0, x+1, height), image.NewUniform(bg), image.Point{}, draw.Src)
+			paintRect(image.Rect(x, 0, x+1, height), bg)
 		}
 		if face == nil {
 			continue
@@ -286,19 +395,18 @@ func renderTabBar(width, height int, labels []string, active int, style tabBarSt
 	return img
 }
 
-// tabAt maps a window x coordinate in the tab bar to a tab index.
+// tabAt maps a window x coordinate in the tab bar to a tab index, accounting
+// for the horizontal scroll offset.
 func (a *appState) tabAt(x, width int) int {
 	n := len(a.tabs)
 	if n == 0 || width <= 0 || x < 0 {
 		return -1
 	}
-	tabW := width / n
-	if capW := a.tabBarH * 9; tabW > capW {
-		tabW = capW
+	x += a.tabOffset
+	if x < 0 {
+		return -1
 	}
-	if tabW < 24 {
-		tabW = 24
-	}
+	tabW := tabWidth(width, a.tabBarH, n)
 	if tabW <= 0 {
 		return -1
 	}

@@ -58,9 +58,10 @@ Two constraints shape the design:
   of Gio's text API and testable with pixel assertions. `[tabbar]` and
   `[tabbar.colors]` own its font and colors so they never intersect the
   terminal's font keys.
-- Draggable divider ratios, layout profiles and per-pane font sizes remain
-  future work. The tree stores ratios, so adding divider drags does not change
-  the model.
+- Split ratios are draggable; the tree already stored ratios, so the model did
+  not change. Layout profiles and per-pane font sizes remain future work.
+- The tab strip scrolls horizontally when tabs exceed the window, and
+  directional focus keys choose the nearest pane in that direction.
 
 ## Alternatives considered
 

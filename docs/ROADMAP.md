@@ -97,13 +97,15 @@ no known protocol gaps in the matrix.
 
 - [x] Tabs and splits with per-pane sessions, a split tree, tab bar, pointer
   routing, focus switching and tab/pane keybindings
-- [ ] Draggable split ratios, layout profiles and named keybinding profiles
+- [x] Draggable split ratios, directional pane focus and tab-bar overflow
+- [ ] Layout profiles and named keybinding profiles
 - [ ] Copy mode (vi-style)
 - [x] Basic font fallback: configurable per-rune chain (Menlo, STIX Two Math,
   Apple Symbols, Hiragino on macOS; DejaVu/Noto elsewhere)
 - [x] Color emoji on macOS through CoreText/CoreGraphics; `emoji-font` selects
   the family (system default or e.g. Noto Color Emoji)
-- [ ] Ligatures and Nerd Font glyphs through shaping; color emoji on Linux
+- [x] Programming ligatures through OpenType shaping (`font-ligatures`)
+- [ ] Full fallback shaping and Nerd Font glyph shaping; color emoji on Linux
 - [ ] Sixel graphics and kitty animation/unicode-placeholder features
 - [ ] Pointer shapes (OSC 22), OSC 50 fonts
 - [ ] Config reload; theme auto-discovery and per-style font variants

@@ -138,6 +138,7 @@ func main() {
 		FallbackFonts:        fallbackFonts,
 		EmojiFont:            cfg.EmojiFont,
 		LineHeight:           cfg.LineHeight,
+		Ligatures:            cfg.FontLigatures,
 		SessionLabel:         "term",
 		Keybindings:          bindings,
 		SearchCase:           cfg.Search.Case,

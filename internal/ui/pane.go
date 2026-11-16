@@ -4,6 +4,7 @@ import (
 	"errors"
 	"image"
 	"log/slog"
+	"math"
 	"time"
 
 	"gioui.org/app"
@@ -119,6 +120,12 @@ type paneNode struct {
 	ratio         float64
 	first, second *paneNode
 	pane          *paneState
+
+	// bounds is the node's pixel rectangle from the last layout. Internal
+	// nodes record the gap between their children in divider so the UI can
+	// hit-test and drag it.
+	bounds  image.Rectangle
+	divider image.Rectangle
 }
 
 // tabState is one tab: a split tree and its focused pane.
@@ -160,8 +167,10 @@ func layoutNode(n *paneNode, rect image.Rectangle, gap int) {
 	if n == nil {
 		return
 	}
+	n.bounds = rect
 	if n.pane != nil {
 		n.pane.rect = rect
+		n.divider = image.Rectangle{}
 		return
 	}
 	if gap < 0 {
@@ -169,7 +178,7 @@ func layoutNode(n *paneNode, rect image.Rectangle, gap int) {
 	}
 	if n.axis == splitStacked {
 		h := rect.Dy()
-		top := int(float64(h) * n.ratio)
+		top := int(math.Round(float64(h) * n.ratio))
 		if top < 1 {
 			top = 1
 		}
@@ -179,12 +188,17 @@ func layoutNode(n *paneNode, rect image.Rectangle, gap int) {
 		if top < 0 {
 			top = 0
 		}
-		layoutNode(n.first, image.Rect(rect.Min.X, rect.Min.Y, rect.Max.X, rect.Min.Y+top), gap)
-		layoutNode(n.second, image.Rect(rect.Min.X, rect.Min.Y+top+gap, rect.Max.X, rect.Max.Y), gap)
+		first := image.Rect(rect.Min.X, rect.Min.Y, rect.Max.X, rect.Min.Y+top)
+		second := image.Rect(rect.Min.X, rect.Min.Y+top+gap, rect.Max.X, rect.Max.Y)
+		// The divider strip is the gap between the two children; when the gap
+		// is zero it is empty and cannot be grabbed.
+		n.divider = image.Rect(rect.Min.X, first.Max.Y, rect.Max.X, second.Min.Y)
+		layoutNode(n.first, first, gap)
+		layoutNode(n.second, second, gap)
 		return
 	}
 	w := rect.Dx()
-	left := int(float64(w) * n.ratio)
+	left := int(math.Round(float64(w) * n.ratio))
 	if left < 1 {
 		left = 1
 	}
@@ -194,8 +208,88 @@ func layoutNode(n *paneNode, rect image.Rectangle, gap int) {
 	if left < 0 {
 		left = 0
 	}
-	layoutNode(n.first, image.Rect(rect.Min.X, rect.Min.Y, rect.Min.X+left, rect.Max.Y), gap)
-	layoutNode(n.second, image.Rect(rect.Min.X+left+gap, rect.Min.Y, rect.Max.X, rect.Max.Y), gap)
+	first := image.Rect(rect.Min.X, rect.Min.Y, rect.Min.X+left, rect.Max.Y)
+	second := image.Rect(rect.Min.X+left+gap, rect.Min.Y, rect.Max.X, rect.Max.Y)
+	n.divider = image.Rect(first.Max.X, rect.Min.Y, second.Min.X, rect.Max.Y)
+	layoutNode(n.first, first, gap)
+	layoutNode(n.second, second, gap)
+}
+
+// dividerTolerance expands the divider strip for hit-testing. The strip itself
+// is only the gap (one or two device pixels), so a few pixels of slop make it
+// comfortable to grab without stealing presses from the panes.
+func dividerTolerance(gap int) int {
+	if gap < 0 {
+		gap = 0
+	}
+	return gap + 4
+}
+
+// dividerAt returns the internal node whose divider contains pt. Deeper nodes
+// win when strips touch, so a nested split at a crossing point is draggable.
+// The first pass matches the exact gap; the second expands it by tolerance.
+func (t *tabState) dividerAt(pt image.Point, tolerance int) *paneNode {
+	if n := findDivider(t.root, pt, 0); n != nil {
+		return n
+	}
+	if tolerance > 0 {
+		return findDivider(t.root, pt, tolerance)
+	}
+	return nil
+}
+
+func findDivider(n *paneNode, pt image.Point, tolerance int) *paneNode {
+	if n == nil || n.pane != nil {
+		return nil
+	}
+	if d := findDivider(n.first, pt, tolerance); d != nil {
+		return d
+	}
+	if d := findDivider(n.second, pt, tolerance); d != nil {
+		return d
+	}
+	if n.divider.Empty() {
+		return nil
+	}
+	if pt.In(n.divider.Inset(-tolerance)) {
+		return n
+	}
+	return nil
+}
+
+// dividerMinPx is the smallest side a drag may leave, in device pixels. A very
+// small window degrades to an even split rather than a negative side.
+const dividerMinPx = 10
+
+// moveDivider sets n's ratio so the divider is centred under pt. The ratio is
+// clamped so both children keep at least dividerMinPx (or half the available
+// space, whichever is smaller).
+func (n *paneNode) moveDivider(pt image.Point, gap int) {
+	if n == nil || n.pane != nil || n.bounds.Empty() {
+		return
+	}
+	if gap < 0 {
+		gap = 0
+	}
+	if n.axis == splitStacked {
+		n.ratio = clampSplitRatio(pt.Y-n.bounds.Min.Y-gap/2, n.bounds.Dy(), gap)
+		return
+	}
+	n.ratio = clampSplitRatio(pt.X-n.bounds.Min.X-gap/2, n.bounds.Dx(), gap)
+}
+
+func clampSplitRatio(pos, extent, gap int) float64 {
+	if extent <= 0 {
+		return 0.5
+	}
+	minSide := min(dividerMinPx, max(1, (extent-gap)/2))
+	lo := minSide
+	hi := extent - gap - minSide
+	if hi < lo {
+		return 0.5
+	}
+	pos = min(max(pos, lo), hi)
+	return float64(pos) / float64(extent)
 }
 
 // splitPane replaces p's leaf with a split and returns the new node.
@@ -264,6 +358,94 @@ func (t *tabState) paneAt(pt image.Point) *paneState {
 	return nil
 }
 
+// neighbourPane returns the pane the user expects when pressing a directional
+// focus key: among panes fully in that direction, prefer one that overlaps the
+// current pane on the orthogonal axis and is nearest. If no pane overlaps,
+// fall back to the nearest pane centre in that direction.
+func (t *tabState) neighbourPane(from *paneState, dx, dy int) *paneState {
+	if from == nil || from.rect.Empty() {
+		return nil
+	}
+	fc := rectCenter(from.rect)
+	var (
+		best         *paneState
+		bestGap      int
+		bestDist     int
+		fallback     *paneState
+		fallbackDist int
+	)
+	for _, cand := range t.panes() {
+		if cand == from || cand.rect.Empty() {
+			continue
+		}
+		if !paneInDirection(from.rect, cand.rect, dx, dy) {
+			continue
+		}
+		dist := centerDistance(fc, rectCenter(cand.rect))
+		if paneOverlaps(from.rect, cand.rect, dx) {
+			gap := directionalGap(from.rect, cand.rect, dx, dy)
+			if best == nil || gap < bestGap || (gap == bestGap && dist < bestDist) {
+				best, bestGap, bestDist = cand, gap, dist
+			}
+		}
+		if fallback == nil || dist < fallbackDist {
+			fallback, fallbackDist = cand, dist
+		}
+	}
+	if best != nil {
+		return best
+	}
+	return fallback
+}
+
+// paneInDirection reports whether r lies wholly on the dx/dy side of from.
+func paneInDirection(from, r image.Rectangle, dx, dy int) bool {
+	switch {
+	case dx > 0:
+		return r.Min.X >= from.Max.X
+	case dx < 0:
+		return r.Max.X <= from.Min.X
+	case dy > 0:
+		return r.Min.Y >= from.Max.Y
+	case dy < 0:
+		return r.Max.Y <= from.Min.Y
+	}
+	return false
+}
+
+// paneOverlaps reports whether r shares any rows (horizontal movement) or
+// columns (vertical movement) with from.
+func paneOverlaps(from, r image.Rectangle, dx int) bool {
+	if dx != 0 {
+		return r.Min.Y < from.Max.Y && r.Max.Y > from.Min.Y
+	}
+	return r.Min.X < from.Max.X && r.Max.X > from.Min.X
+}
+
+// directionalGap is the distance from from's edge to r's near edge.
+func directionalGap(from, r image.Rectangle, dx, dy int) int {
+	switch {
+	case dx > 0:
+		return max(0, r.Min.X-from.Max.X)
+	case dx < 0:
+		return max(0, from.Min.X-r.Max.X)
+	case dy > 0:
+		return max(0, r.Min.Y-from.Max.Y)
+	case dy < 0:
+		return max(0, from.Min.Y-r.Max.Y)
+	}
+	return 0
+}
+
+func rectCenter(r image.Rectangle) image.Point {
+	return image.Pt((r.Min.X+r.Max.X)/2, (r.Min.Y+r.Max.Y)/2)
+}
+
+func centerDistance(a, b image.Point) int {
+	dx, dy := a.X-b.X, a.Y-b.Y
+	return dx*dx + dy*dy
+}
+
 // allPanes returns every pane in every tab.
 func (a *appState) allPanes() []*paneState {
 	var out []*paneState
@@ -289,6 +471,7 @@ func (a *appState) activatePane(p *paneState) {
 				a.activeTab = i
 				t.active = p
 				a.paneState = p
+				a.endSplitDrag()
 				a.notifyPaneFocus(old, p)
 				return
 			}
@@ -312,6 +495,7 @@ func (a *appState) ensureRenderer(p *paneState, px int) error {
 		FontIndex:     a.opts.FontIndex,
 		FallbackFonts: a.opts.FallbackFonts,
 		ColorGlyph:    a.opts.ColorGlyph,
+		Ligatures:     a.opts.Ligatures,
 		Invalidate: func() {
 			select {
 			case <-a.closed:
@@ -376,6 +560,7 @@ func (a *appState) removePane(p *paneState) {
 	if p == nil {
 		return
 	}
+	a.endSplitDrag()
 	if p.rnd != nil {
 		_ = p.rnd.Close()
 		p.rnd = nil
@@ -415,6 +600,7 @@ func (a *appState) closeActiveTab() {
 	if tab == nil {
 		return
 	}
+	a.endSplitDrag()
 	for _, p := range tab.panes() {
 		closePaneSession(p, true)
 	}
@@ -529,6 +715,23 @@ func (a *appState) cyclePane(step int) {
 			}
 			return
 		}
+	}
+}
+
+// focusPaneDir activates the geometrically nearest pane left/right/up/down.
+// It goes through activatePane so a DECSET 1004 focus change is reported.
+func (a *appState) focusPaneDir(dx, dy int) {
+	tab := a.activeTabState()
+	if tab == nil || tab.active == nil {
+		return
+	}
+	next := tab.neighbourPane(tab.active, dx, dy)
+	if next == nil || next == tab.active {
+		return
+	}
+	a.activatePane(next)
+	if a.win != nil {
+		a.win.Invalidate()
 	}
 }
 

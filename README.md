@@ -79,14 +79,19 @@ Settings cover:
   `[notifications]`, `[bell]`, `[paste] warn/max-bytes` and `[search] case`.
 - **Font fallback** — `font-fallback = true` (default) and
   `fallback-fonts = ["Family", ...]` cover glyphs the primary font lacks.
+- **Ligatures** — `font-ligatures = true` shapes printable ASCII runs so Fira
+  Code/JetBrains Mono ligatures (`->`, `=>`, `!=`, `===`, `www`) render. Off
+  by default.
 - **Keybindings** — `[keybindings]` is written action first, for example
   `paste = "cmd+v"`, `new-tab = "cmd+t"`, `split-right = "cmd+d"` or
   `font-increase = ["cmd+equal", "cmd+shift+plus"]`; `"none"` unbinds an
   action. Unknown keys or actions fail startup.
 - **Tabs and splits** — `cmd+t` opens a tab, `cmd+shift+left/right` cycle tabs,
   `cmd+d` / `cmd+shift+d` split right/down, `cmd+[` / `cmd+]` cycle panes,
-  `cmd+w` closes the focused pane (and the window when it was the last) and
-  `cmd+alt+w` closes the whole window.
+  `cmd+w` closes the focused pane (and the window when it was the last),
+  `cmd+alt+arrows` moves focus in a direction and `cmd+alt+w` closes the whole
+  window. Drag a divider to resize splits; the tab strip scrolls with the wheel
+  when there are more tabs than fit.
 
 `-font-size` and `-config` override file values.
 

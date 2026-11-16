@@ -32,6 +32,7 @@ func TestDumpRoundTripCustom(t *testing.T) {
 	cfg.FontIndex = 0
 	cfg.FontSize = 18
 	cfg.FontFallback = false
+	cfg.FontLigatures = true
 	cfg.FallbackFonts = []string{"Menlo", "Arial Unicode MS"}
 	cfg.EmojiFont = "Noto Color Emoji"
 	cfg.LineHeight = 1.25

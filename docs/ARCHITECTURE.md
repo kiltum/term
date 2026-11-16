@@ -186,11 +186,21 @@ in. Closing a pane promotes its sibling, closing the last pane closes its tab,
 and closing the last tab closes the window. `-e` sets `ExitOnSessionEnd` so its
 run-to-completion command closes the whole window even if other tabs exist.
 
+Split ratios are draggable: each internal node records its pixel bounds and gap
+during layout, pointer presses hit-test the divider before panes, and a drag
+clamps both sides to a minimum size. A pointer press on a divider is consumed,
+so it cannot start a selection or reach mouse reporting. Directional focus
+(`cmd+alt+arrows`) picks the nearest pane wholly in that direction, preferring
+orthogonal overlap, and falls back to the nearest centre. The tab strip scrolls
+horizontally when tabs exceed the window: wheel deltas move it, clicks account
+for the offset, and the active tab is revealed after creation, switching or a
+resize without undoing a deliberate manual scroll.
+
 With one tab and one pane the grid follows the window, and a core-initiated
 window operation (DECCOLM, `CSI 8/4 t`, maximize) resizes the window as before.
 With splits, the split geometry owns the grid: a core resize applies to its pane
-and the next frame restores the pane's laid-out size. Dragging dividers, named
-layout profiles and per-pane font sizes are future work.
+and the next frame restores the pane's laid-out size. Named layout profiles and
+per-pane font sizes are future work.
 
 ### Responses
 
@@ -301,11 +311,18 @@ paint.NewImageOp(r.Image()).Add(gtx.Ops)
 
 ### Text and fonts
 
-- M2 uses Go Mono (`x/image/font/gofont/gomono`) parsed with
-  `x/image/font/opentype`. Cell metrics come from the face; glyph masks are
-  cached by `(text, cells)`.
-- No shaping, fallback or ligatures yet. Missing glyphs render as Go Mono's
-  tofu; M4 adds a fallback chain, shaping and color emoji.
+- The default face is Go Mono (`x/image/font/gofont/gomono`) parsed with
+  `x/image/font/opentype`; `font-family`/`font-file` replace it. Cell metrics
+  come from the face; glyph masks are cached by `(text, cells)`.
+- A missing primary glyph is resolved through the fallback chain, and emoji
+  clusters can be rasterised by the platform. Non-ASCII text, grapheme
+  clusters and emoji use the per-cell path.
+- `font-ligatures = true` opts into shaping for printable ASCII, primary-font,
+  style-uniform runs. `internal/render` shapes the run with
+  `github.com/go-text/typesetting`, rasterises the resulting glyph IDs through
+  `x/image/font/sfnt` and `x/image/vector`, and composites one mask over the
+  run's backgrounds. Only runs whose glyph IDs actually changed replace the
+  per-cell path; see ADR 0010.
 - Attribute effects: bold brightens indexed colors and offsets a second glyph
   pass; reverse, conceal, faint, underline (single, double, curly, dotted and
   dashed), strike and overline are applied.
@@ -491,8 +508,9 @@ affecting surrounding text.
 - Fonts: `font-family` names an installed family (searched in the system and
   user font directories), `font-file` points at a `.ttf`/`.otf`/`.ttc`/`.otc`
   and overrides it, `font-index` selects a face in a collection, `font-size` is
-  in points and `line-height` multiplies the natural line height. Empty
-  family/file keeps the embedded Go Mono.
+  in points, `line-height` multiplies the natural line height and
+  `font-ligatures = true` shapes printable ASCII runs for programming
+  ligatures. Empty family/file keeps the embedded Go Mono.
 - Fallback: with `font-fallback = true` (the default) the renderer resolves a
   missing glyph against an ordered system chain (Menlo, STIX Two Math, Apple
   Symbols and Hiragino on macOS; DejaVu/Noto on Linux). `fallback-fonts` adds
@@ -551,7 +569,8 @@ affecting surrounding text.
   modified key cannot also reach the application as text or an escape sequence.
   Defaults cover copy, paste, search/navigation, new/close/quit window, tabs
   (`cmd+t`, `cmd+shift+w`, `cmd+shift+left/right`), splits and pane focus
-  (`cmd+d`, `cmd+shift+d`, `cmd+w`, `cmd+[`/`cmd+]`, `cmd+alt+w`),
+  (`cmd+d`, `cmd+shift+d`, `cmd+w`, `cmd+[`/`cmd+]`, `cmd+alt+arrows`,
+  `cmd+alt+w`),
   line/page/top/bottom scrolling and font zoom. Profiles are future work.
 - Safety settings default to the cautious choice:
   - `[clipboard] osc52 = "ask" | "allow" | "deny"` (default `"ask"`). OSC 52
@@ -600,6 +619,7 @@ affecting surrounding text.
 - `vt` stays dependency-light and pure Go. Permitted today: the standard
   library and `github.com/rivo/uniseg`. Adding a dependency there requires an
   ADR.
-- App packages use `github.com/aymanbagabas/go-pty`, `gioui.org` and
-  `golang.org/x/image`. cgo is confined as described in `CLAUDE.md`.
+- App packages use `github.com/aymanbagabas/go-pty`, `gioui.org`,
+  `golang.org/x/image` and `github.com/go-text/typesetting` (ligature shaping).
+  cgo is confined as described in `CLAUDE.md`.
 - Pin tool versions in `go.mod` once `go get -tool` is adopted (M0 follow-up).

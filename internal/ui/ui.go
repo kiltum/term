@@ -61,6 +61,8 @@ type Options struct {
 	FontIndex int
 	// LineHeight multiplies the font's natural line height (0 or 1 = natural).
 	LineHeight float64
+	// Ligatures enables OpenType shaping for printable ASCII runs.
+	Ligatures bool
 	// FallbackFonts are parsed fallback faces used for glyphs the primary font
 	// lacks, in order.
 	FallbackFonts []render.FallbackFont
@@ -174,6 +176,23 @@ type appState struct {
 	activeTab int
 	tabBarH   int
 	paneGap   int
+
+	// splitDrag is the divider being dragged in splitDragTab. splitDragging
+	// mirrors splitDrag != nil so callers can test it without a nil check.
+	splitDrag     *paneNode
+	splitDragTab  *tabState
+	splitDragging bool
+
+	// tabOffset is the horizontal scroll of the tab strip in device pixels.
+	// tabWheelAccum holds a partial wheel notch. The reveal fields remember the
+	// state last scrolled into view, so a manual wheel scroll is not undone
+	// every frame while a new active tab or a resize still reveals itself.
+	tabOffset       int
+	tabWheelAccum   float32
+	tabRevealTab    int
+	tabRevealCount  int
+	tabRevealWidth  int
+	tabRevealHeight int
 
 	focused bool
 
@@ -477,6 +496,8 @@ func Run(sess *session.Session, opts Options) error {
 				a.tabBarH = gtx.Dp(unit.Dp(26))
 			}
 			a.paneGap = gtx.Dp(unit.Dp(1))
+			a.clampTabOffset(size.X)
+			a.revealActiveTab(size.X)
 			content := image.Rect(0, a.tabBarH, size.X, size.Y)
 			if content.Dx() < 1 {
 				content.Max.X = content.Min.X + 1
@@ -579,6 +600,8 @@ func Run(sess *session.Session, opts Options) error {
 			// were laid out above, so the new active tab's panes already have
 			// rectangles and renderers; a newly spawned pane gets its renderer
 			// on the next frame.
+			a.clampTabOffset(size.X)
+			a.revealActiveTab(size.X)
 			tab := a.activeTabState()
 			panes = a.allPanes()
 			if a.hasClipboardWrite {
@@ -1057,6 +1080,14 @@ func (a *appState) runAction(gtx layout.Context, action keybind.Action) {
 		a.cyclePane(1)
 	case keybind.ActionPrevPane:
 		a.cyclePane(-1)
+	case keybind.ActionFocusLeft:
+		a.focusPaneDir(-1, 0)
+	case keybind.ActionFocusRight:
+		a.focusPaneDir(1, 0)
+	case keybind.ActionFocusUp:
+		a.focusPaneDir(0, -1)
+	case keybind.ActionFocusDown:
+		a.focusPaneDir(0, 1)
 	case keybind.ActionCloseWindow:
 		go a.win.Perform(system.ActionClose)
 	case keybind.ActionQuit:
@@ -1475,21 +1506,82 @@ func linkClick(mods key.Modifiers, mouseOff bool) bool {
 	return true
 }
 
+// beginSplitDrag starts dragging the divider node. The press is consumed so it
+// cannot start a selection or reach mouse reporting.
+func (a *appState) beginSplitDrag(tab *tabState, n *paneNode) {
+	a.splitDrag = n
+	a.splitDragTab = tab
+	a.splitDragging = true
+}
+
+func (a *appState) endSplitDrag() {
+	a.splitDrag = nil
+	a.splitDragTab = nil
+	a.splitDragging = false
+}
+
+// updateSplitDrag moves the dragged divider to pt. The ratio is clamped inside
+// moveDivider, so the pointer may leave the strip without collapsing a side.
+func (a *appState) updateSplitDrag(pt image.Point) {
+	if a.splitDrag == nil {
+		return
+	}
+	if a.splitDragTab != a.activeTabState() {
+		// A tab or pane command changed the tree under the drag.
+		a.endSplitDrag()
+		return
+	}
+	a.splitDrag.moveDivider(pt, a.paneGap)
+	if a.win != nil {
+		a.win.Invalidate()
+	}
+}
+
 // routePointer maps a window pointer event onto the tab bar or the pane under
 // the pointer. Coordinates are pane-local by the time handlePointer sees them.
 func (a *appState) routePointer(gtx layout.Context, ev pointer.Event) {
 	pt := image.Pt(int(ev.Position.X), int(ev.Position.Y))
-	if a.tabBarH > 0 && pt.Y < a.tabBarH {
-		if ev.Kind == pointer.Press && ev.Buttons.Contain(pointer.ButtonPrimary) {
-			if idx := a.tabAt(pt.X, gtx.Constraints.Max.X); idx >= 0 {
-				if tab := a.tabs[idx]; tab != nil && tab.active != nil {
-					a.activatePane(tab.active)
-				}
-				if a.win != nil {
-					a.win.Invalidate()
-				}
+
+	// A divider drag owns the pointer until release, even when the pointer
+	// leaves the strip or moves over the tab bar.
+	if a.splitDragging {
+		switch ev.Kind {
+		case pointer.Drag, pointer.Move:
+			if ev.Buttons.Contain(pointer.ButtonPrimary) {
+				a.updateSplitDrag(pt)
+			} else {
+				a.endSplitDrag()
 			}
 			return
+		case pointer.Release, pointer.Cancel, pointer.Press:
+			a.endSplitDrag()
+			return
+		case pointer.Enter, pointer.Leave, pointer.Scroll:
+			return
+		}
+	}
+
+	if a.tabBarH > 0 && pt.Y < a.tabBarH {
+		switch ev.Kind {
+		case pointer.Press:
+			if ev.Buttons.Contain(pointer.ButtonPrimary) {
+				if idx := a.tabAt(pt.X, gtx.Constraints.Max.X); idx >= 0 {
+					if tab := a.tabs[idx]; tab != nil && tab.active != nil {
+						a.activatePane(tab.active)
+					}
+					if a.win != nil {
+						a.win.Invalidate()
+					}
+				}
+			}
+			// Tab-bar chrome consumes every press, including secondary and
+			// middle clicks, so it cannot reach the child as a mouse report.
+			return
+		case pointer.Scroll:
+			a.scrollTabBar(gtx, ev)
+			return
+		case pointer.Cancel, pointer.Release, pointer.Move, pointer.Drag, pointer.Enter, pointer.Leave:
+			// Fall through to the selection drag handling below.
 		}
 		// A selection drag that leaves the grid upwards still has to see the
 		// release so it does not stay stuck in selecting mode.
@@ -1503,6 +1595,19 @@ func (a *appState) routePointer(gtx layout.Context, ev pointer.Event) {
 	tab := a.activeTabState()
 	if tab == nil {
 		return
+	}
+	// A primary press on a divider starts a drag before pane hit-testing and
+	// gap handling, so it can never be mistaken for a selection or a click.
+	if ev.Kind == pointer.Press {
+		if n := tab.dividerAt(pt, dividerTolerance(a.paneGap)); n != nil {
+			if ev.Buttons.Contain(pointer.ButtonPrimary) {
+				gtx.Execute(key.FocusCmd{Tag: a.tag})
+				a.beginSplitDrag(tab, n)
+			}
+			// The divider is chrome; consume other buttons too so they do not
+			// reach the child as a mouse report.
+			return
+		}
 	}
 	hit := tab.paneAt(pt)
 	if hit == nil {
