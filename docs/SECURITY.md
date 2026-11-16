@@ -14,7 +14,7 @@ untrusted input.
 | OSC 8 hyperlinks | Phishing via misleading display text | `http`/`https`/`mailto` only; sanitized, underlined, and opened only after a confirmation that shows the full URI |
 | OSC 9 / 777 notifications | Spam, spoofed system notices | Rate-limited, sanitized, labeled with the session name |
 | OSC 1337 / kitty / sixel graphics | Memory exhaustion, decompression bombs, local file reads | Dimension and byte caps; inline transfers only; file/shared-memory transfers refused; rejected images discarded; decode budget checked before decoding; sixel cannot reference files |
-| OSC 50 font change | UI spoofing / font bugs | Off by default; `font-osc50 = true` opts in, accepts installed family names only, and is rate-limited |
+| OSC 50 font change | UI spoofing / font bugs | On by default; `font-osc50 = false` disables it. Accepts installed family names only and is rate-limited |
 | OSC 7 cwd | Misleading shell integration | Accepted for display only; sanitized and capped; never used for privileged actions |
 | DCS DECUDK | Keystroke injection | **Disabled** |
 | PM (`ESC ^`) | Smuggling | Consumed and discarded |
@@ -38,10 +38,10 @@ untrusted input.
   XTGETTCAP responses in particular must not reflect arbitrary input verbatim.
 - **OSC 22 pointer shapes** accept a sanitized name and map through a fixed
   allowlist to a platform cursor; unknown names fall back to the default.
-- **OSC 50 font changes** are ignored unless `font-osc50 = true`. When enabled
-  the name is sanitized, resolved only as an installed family, applied to the
-  issuing pane, and rate-limited so output cannot make the UI scan font
-  directories continuously.
+- **OSC 50 font changes** are enabled by default and can be disabled with
+  `font-osc50 = false`. The name is sanitized, resolved only as an installed
+  family, applied to the issuing pane, and rate-limited so output cannot make
+  the UI scan font directories continuously.
 - **OSC 52 queries** are denied in v1; a terminal has no safe way to distinguish
   a legitimate probe from exfiltration.
 

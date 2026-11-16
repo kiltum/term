@@ -73,6 +73,12 @@ type paneState struct {
 	images      []imagePlacement
 	imagePixels int
 	nextImageID uint32
+	// animations holds decoded kitty animation frames by image ID.
+	animations map[uint32]*imageAnimation
+	// virtual holds kitty U=1 placement sources referenced by placeholder
+	// cells.
+	virtual       map[virtualImageKey]virtualImage
+	virtualPixels int
 
 	// snap is the frame's immutable screen copy. It is filled under the
 	// session lock and drawn after the lock is released.

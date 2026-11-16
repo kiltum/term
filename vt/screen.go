@@ -255,7 +255,8 @@ type Screen struct {
 	links       *linkTable
 	currentLink uint32
 
-	pending pendingCluster
+	pending     pendingCluster
+	placeholder placeholderState
 	// suppressRevWrap is set by NEL: xterm does not reverse-wrap back over a
 	// line reached by NEL until something is written or the cursor moves.
 	suppressRevWrap bool
@@ -272,11 +273,16 @@ type Screen struct {
 	pendingImageBytes int
 
 	// Inline graphics state. Kit transferred images are kept by id for later
-	// kitty a=p placements; the other fields assemble chunked transfers.
-	kittyImages     map[uint32]storedImage
-	imageStoreBytes int
-	kittyChunk      kittyTransfer
-	itermChunk      itermTransfer
+	// kitty a=p placements; image numbers (the kitty I key) resolve to the
+	// newest image created with that number. The other fields assemble chunked
+	// transfers.
+	kittyImages       map[uint32]storedImage
+	kittyImageNumbers map[uint32]uint32
+	nextKittyImageID  uint32
+	kittyVirtual      map[virtualKey]virtualPlacement
+	imageStoreBytes   int
+	kittyChunk        kittyTransfer
+	itermChunk        itermTransfer
 	// sixelPalette holds the DEC sixel color registers. They persist across
 	// sequences (applications may define a map once) and reset on RIS/DECSTR.
 	sixelPalette    [256][3]byte
@@ -427,7 +433,7 @@ func (s *Screen) Hyperlink(id uint32) (Hyperlink, bool) { return s.links.get(id)
 
 // CellText returns the text of a cell, resolving grapheme clusters.
 func (s *Screen) CellText(c Cell) string {
-	if c.Width == 0 {
+	if c.Width == 0 || c.Image != 0 {
 		return ""
 	}
 	if c.Cluster != 0 {
@@ -646,7 +652,7 @@ func (s *Screen) resetState() {
 		AutoWrap:           true,
 		Autorepeat:         true,
 		CursorVisible:      true,
-		GraphemeClustering: false,
+		GraphemeClustering: true,
 		MouseEncoding:      MouseEncodingX10,
 	}
 	s.pen.Reset()
@@ -679,6 +685,7 @@ func (s *Screen) resetState() {
 	s.kittyStack = s.kittyStack[:0]
 	s.lastPrinted = 0
 	s.lastCluster = ""
+	s.placeholder = placeholderState{}
 }
 
 func (s *Screen) reset() {
@@ -731,7 +738,7 @@ func (s *Screen) softReset() {
 		AutoWrap:           true,
 		Autorepeat:         true,
 		CursorVisible:      true,
-		GraphemeClustering: false,
+		GraphemeClustering: true,
 		MouseMode:          mouse,
 		MouseEncoding:      enc,
 	}
@@ -740,6 +747,7 @@ func (s *Screen) softReset() {
 	s.left, s.right = 0, s.cols-1
 	s.cursorStyle = CursorBlock
 	s.pending.valid = false
+	s.placeholder = placeholderState{}
 	s.currentLink = 0
 	s.resetTabs()
 	clear(s.extraModes[:])
@@ -1107,6 +1115,7 @@ func (s *Screen) markLineWrapped(y int) {
 }
 
 func (s *Screen) lineFeed() {
+	s.finalizePlaceholder()
 	s.pending.valid = false
 	s.cursor.pendingWrap = false
 	s.suppressRevWrap = false
@@ -1616,6 +1625,10 @@ func (s *Screen) eraseCellsInLine(y, from, to int) {
 // --- printing -------------------------------------------------------------
 
 func (s *Screen) printASCII(b byte) {
+	// A normal byte ends a Unicode image placeholder's diacritic run.
+	if s.placeholder.active {
+		s.finalizePlaceholder()
+	}
 	r := rune(b)
 	if set := s.charsets[s.charset]; set == '0' && b >= 0x5f && b <= 0x7e {
 		r = decGraphics[b-0x5f]
@@ -1626,6 +1639,18 @@ func (s *Screen) printASCII(b byte) {
 func (s *Screen) printRune(r rune) {
 	if r == 0 {
 		return
+	}
+	if r == kittyPlaceholderRune {
+		s.finalizePlaceholder()
+		s.startPlaceholder()
+		return
+	}
+	if s.placeholder.active {
+		if index, ok := kittyDiacriticIndex(r); ok {
+			s.addPlaceholderDiacritic(index)
+			return
+		}
+		s.finalizePlaceholder()
 	}
 	if r <= 0x7f {
 		s.printASCII(byte(r))

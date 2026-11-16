@@ -171,6 +171,7 @@ type imagePlacement struct {
 	height      int
 	xoff, yoff  int
 	z           int
+	generation  uint32
 	src         image.Image
 }
 

@@ -19,6 +19,15 @@ type Cell struct {
 	UL        Color
 	Cluster   uint32 // 0 = the cell is exactly Rune; otherwise index in cluster table
 	Link      uint32 // 0 = no hyperlink; otherwise index in hyperlink table
+
+	// Kitty Unicode placeholder placement. Image is the kitty image id encoded
+	// by the placeholder's foreground color; Placement is the optional virtual
+	// placement id encoded by the underline color. ImageRow/ImageCol select the
+	// cell's slice of the image. A cell with Image != 0 carries no text.
+	Image     uint32
+	Placement uint32
+	ImageRow  uint16
+	ImageCol  uint16
 }
 
 // IsContinuation reports whether the cell is the second half of a wide glyph.

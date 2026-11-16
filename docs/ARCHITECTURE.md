@@ -94,12 +94,12 @@ Rules:
 - Cell: rune or grapheme-cluster reference, foreground/background/underline
   colors, an attribute bitset, and a width marker (`1`, `2`, or wide
   continuation).
-- Grapheme clustering is mode 2027 and is **off by default**, as in xterm. With
-  it reset, widths follow wcwidth: regional indicators are one column each,
-  zero-width marks do not consume a cell, and flag/ZWJ sequences remain
-  separate cells. This keeps line editors (fish, readline) aligned with the
-  grid. An application can enable 2027 to store flag/ZWJ sequences as one
-  width-two cluster.
+- Grapheme clustering is mode 2027 and is **on by default**: flag/ZWJ sequences
+  and combining marks are stored as one width-two cluster. An application can
+  reset it for xterm-style wcwidth behavior; regional indicators then become
+  one column each, zero-width marks do not consume a cell, and flag/ZWJ
+  sequences remain separate cells, keeping line editors (fish, readline)
+  aligned with the grid.
 - The renderer draws a wide cell's cursor across both columns instead of using
   a single-cell cursor.
 - Colors are a tagged union: default, palette index (0–255), or RGB. The 16
@@ -327,7 +327,8 @@ paint.NewImageOp(r.Image()).Add(gtx.Ops)
   cursors and clipped to the reporting pane, so split panes can differ. OSC 50
   is reported by the core and applied per pane only when
   `font-osc50 = true`; the family is resolved as an installed font and the
-  change is rate-limited, since terminal output is untrusted.
+  change is rate-limited, since terminal output is untrusted. The option is on
+  by default and can be disabled with `font-osc50 = false`.
 - Attribute effects: bold brightens indexed colors and offsets a second glyph
   pass; reverse, conceal, faint, underline (single, double, curly, dotted and
   dashed), strike and overline are applied.
@@ -421,8 +422,18 @@ Three protocols share one pipeline:
   preservation.
 - **kitty APC `G`**: direct-stream PNG, RGB or RGBA data, zlib compression,
   chunking, transmit-only and stored `a=p` placements, queries and deletion.
+  Images may be named by id (`i`) or by client image number (`I`), where a
+  number resolves to the newest image created with it; a number creation reply
+  carries both the assigned id and the original number.
   File, temporary-file and shared-memory transfers are refused: output never
-  causes the terminal to read a local path.
+  causes the terminal to read a local path. Full-canvas animation frames
+  (`a=f`) and playback control (`a=a`) are supported; partial-frame composition
+  (`a=c`) is rejected and `e=c` is not advertised. Successful animation-control
+  and delete commands are silent, as in kitty, so a client that does not read
+  replies cannot leave `OK` text in the shell. `U=1` virtual placements
+  plus U+10EEEE placeholder cells (row/column/high-byte diacritics) are stored
+  on `Cell` and rendered as image slices, so they follow text, scrollback and
+  reflow.
 - **Sixel DCS** `Ps;Ps;Ps;q`: a sixel stream is decoded in the core into raw
   RGBA and emitted with format `rgba`. The decoder handles the 256 color
   registers (`#Pc` and `#Pc;Pu;Px;Py;Pz` with HLS or RGB percentages, VT340
@@ -441,8 +452,10 @@ data, source/display dimensions, cell span, offsets, z-index and a monotonic
 keeps decoded pixels; a query response is the only side effect sent back to the
 PTY.
 
-`internal/ui` decodes PNG/JPEG/GIF or raw RGB/RGBA once and keeps placements in
-monotonic document coordinates. The declared pixel size is checked and room is
+`cmd/term` provides `term icat`, a built-in viewer that sends kitty direct
+placements, full-frame GIF animations and optional `--unicode-placeholder`
+cells. `internal/ui` decodes PNG/JPEG/GIF or raw RGB/RGBA once and keeps
+placements in monotonic document coordinates. The declared pixel size is checked and room is
 made in the budget before decoding, so a rejected image cannot spike memory.
 Each frame converts them to retained document rows by subtracting the current
 eviction count, so images scroll with their text. `internal/render` scales
@@ -528,7 +541,8 @@ affecting surrounding text.
   in points, `line-height` multiplies the natural line height and
   `font-ligatures = true` shapes printable ASCII runs for programming
   ligatures and `font-osc50 = true` lets applications change a pane family
-  with OSC 50 (off by default). Empty family/file keeps the embedded Go Mono.
+  with OSC 50 (on by default; set `false` to disable). Empty family/file keeps
+  the embedded Go Mono.
 - Fallback: with `font-fallback = true` (the default) the renderer resolves a
   missing glyph against an ordered system chain (Menlo, STIX Two Math, Apple
   Symbols and Hiragino on macOS; DejaVu/Noto on Linux). `fallback-fonts` adds

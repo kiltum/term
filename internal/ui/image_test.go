@@ -8,6 +8,10 @@ import (
 	"image/png"
 	"strings"
 	"testing"
+	"time"
+
+	"gioui.org/layout"
+	"gioui.org/op"
 
 	"github.com/kiltum/term/internal/render"
 	"github.com/kiltum/term/vt"
@@ -239,5 +243,188 @@ func TestSixelEventReachesImagePipeline(t *testing.T) {
 	}
 	if got := a.images[0].src.Bounds().Size(); got != (image.Point{X: 2, Y: 6}) {
 		t.Fatalf("decoded size = %v", got)
+	}
+}
+
+func TestKittyAnimationUpdatesPlacement(t *testing.T) {
+	p := newTestApp().paneState
+	red := []byte{255, 0, 0, 255}
+	blue := []byte{0, 0, 255, 255}
+	p.handleImageEvent(&vt.ImageEvent{
+		Action: vt.ImagePut, ID: 9, Key: 1, Format: "rgba",
+		Data: red, Width: 1, Height: 1, DisplayWidth: 1, DisplayHeight: 1,
+		Cols: 1, Rows: 1,
+	})
+	if len(p.images) != 1 || len(p.animations) != 1 {
+		t.Fatalf("root: images=%d animations=%d", len(p.images), len(p.animations))
+	}
+	p.handleImageEvent(&vt.ImageEvent{
+		Action: vt.ImageFrame, ID: 9, Format: "rgba", Data: blue,
+		Width: 1, Height: 1, ImageWidth: 1, ImageHeight: 1,
+		Frame: 2, FrameGap: 40,
+	})
+	p.handleImageEvent(&vt.ImageEvent{
+		Action: vt.ImageAnimate, ID: 9, Play: 3, Loop: 1, CurrentFrame: 2,
+	})
+	src := p.images[0].src
+	if src == nil {
+		t.Fatal("placement has no source")
+	}
+	r, g, b, _ := src.At(0, 0).RGBA()
+	if r>>8 != 0 || g>>8 != 0 || b>>8 != 255 {
+		t.Fatalf("placement did not advance to the blue frame: %d,%d,%d", r>>8, g>>8, b>>8)
+	}
+	if p.images[0].generation == 0 {
+		t.Fatal("animation did not bump the placement generation")
+	}
+	if p.animations[9].play != 3 {
+		t.Fatalf("play state = %d, want 3", p.animations[9].play)
+	}
+}
+
+func TestKittyAnimationDeleteClearsFrames(t *testing.T) {
+	p := newTestApp().paneState
+	p.handleImageEvent(&vt.ImageEvent{
+		Action: vt.ImagePut, ID: 10, Key: 1, Format: "rgba",
+		Data: []byte{255, 255, 255, 255}, Width: 1, Height: 1,
+		DisplayWidth: 1, DisplayHeight: 1, Cols: 1, Rows: 1,
+	})
+	p.handleImageEvent(&vt.ImageEvent{Action: vt.ImageDelete, ID: 10})
+	if len(p.animations) != 0 || len(p.images) != 0 {
+		t.Fatalf("animation survived image delete: anim=%d images=%d", len(p.animations), len(p.images))
+	}
+}
+
+func TestVirtualPlaceholderRenders(t *testing.T) {
+	const ph = "\U0010EEEE"
+	sc := vt.New(8, 3)
+	sc.SetCellSize(1, 1)
+	red := base64.StdEncoding.EncodeToString([]byte{
+		255, 0, 0, 255, 255, 0, 0, 255,
+		255, 0, 0, 255, 255, 0, 0, 255,
+	})
+	sc.Write([]byte("\x1b_Ga=t,f=32,s=2,v=2,i=42,q=2;" + red + "\x1b\\"))
+	sc.Write([]byte("\x1b_Ga=p,U=1,i=42,c=2,r=2,q=2\x1b\\"))
+	sc.Write([]byte("\x1b[38;5;42m" + ph + "̅̅" + ph + "̅̍\r\n" +
+		ph + "̍̅" + ph + "̍̍"))
+
+	a := newTestApp()
+	for _, ev := range sc.DrainEvents() {
+		if ev.Kind == vt.EventImage && ev.Image != nil {
+			a.handleImageEvent(ev.Image)
+		}
+	}
+	virtual := a.renderVirtualImages()
+	if len(virtual) != 1 {
+		t.Fatalf("virtual images = %d, want 1", len(virtual))
+	}
+	r, err := render.New(16)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	cw, ch := r.CellSize()
+	r.Resize(8*cw, 3*ch)
+	r.Draw(sc, vt.Damage{Full: true}, render.View{VirtualImages: virtual})
+	// The placeholder cells must draw red image pixels, not just the theme
+	// background.
+	redPixels := 0
+	for y := 0; y < 2*ch; y++ {
+		for x := 0; x < 2*cw; x++ {
+			c := r.Image().RGBAAt(x, y)
+			if c.R > 200 && c.G < 40 && c.B < 40 {
+				redPixels++
+			}
+		}
+	}
+	if redPixels == 0 {
+		t.Fatal("virtual placeholder drew no image pixels")
+	}
+}
+
+func TestAnimationTickAdvancesFrame(t *testing.T) {
+	p := newTestApp().paneState
+	red := []byte{255, 0, 0, 255}
+	blue := []byte{0, 0, 255, 255}
+	p.handleImageEvent(&vt.ImageEvent{
+		Action: vt.ImagePut, ID: 11, Key: 1, Format: "rgba",
+		Data: red, Width: 1, Height: 1, DisplayWidth: 1, DisplayHeight: 1,
+		Cols: 1, Rows: 1,
+	})
+	p.handleImageEvent(&vt.ImageEvent{
+		Action: vt.ImageFrame, ID: 11, Format: "rgba", Data: blue,
+		Width: 1, Height: 1, ImageWidth: 1, ImageHeight: 1,
+		Frame: 2, FrameGap: 1000,
+	})
+	p.handleImageEvent(&vt.ImageEvent{
+		Action: vt.ImageAnimate, ID: 11, Play: 3, Loop: 1, CurrentFrame: 1,
+	})
+	anim := p.animations[11]
+	if anim == nil || anim.current != 0 {
+		t.Fatalf("animation start = %+v", anim)
+	}
+	anim.next = time.Now().Add(-time.Second)
+	var ops op.Ops
+	p.tickAnimations(layout.Context{Ops: &ops, Now: time.Now()})
+	if anim.current != 1 {
+		t.Fatalf("current frame after tick = %d, want 1", anim.current)
+	}
+	r, g, b, _ := p.images[0].src.At(0, 0).RGBA()
+	if r>>8 != 0 || g>>8 != 0 || b>>8 != 255 {
+		t.Fatalf("placement did not show the blue frame: %d,%d,%d", r>>8, g>>8, b>>8)
+	}
+}
+
+// A kitty animation stream (using an image number, as kitty's icat does) must
+// reach the renderer as distinct frames. The placement id is reused, so the
+// scaled-image cache has to see the generation change.
+func TestAnimationStreamRendersEachFrame(t *testing.T) {
+	red := base64.StdEncoding.EncodeToString([]byte{
+		255, 0, 0, 255, 255, 0, 0, 255,
+		255, 0, 0, 255, 255, 0, 0, 255,
+	})
+	blue := base64.StdEncoding.EncodeToString([]byte{
+		0, 0, 255, 255, 0, 0, 255, 255,
+		0, 0, 255, 255, 0, 0, 255, 255,
+	})
+	sc := vt.New(4, 2)
+	r, err := render.New(16)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	cw, ch := r.CellSize()
+	sc.SetCellSize(cw, ch)
+	r.Resize(4*cw, 2*ch)
+
+	sc.Write([]byte("\x1b_Ga=T,f=32,s=2,v=2,I=13,q=2;" + red + "\x1b\\"))
+	sc.Write([]byte("\x1b_Ga=a,I=13,r=1,z=1000,q=2\x1b\\"))
+	sc.Write([]byte("\x1b_Ga=f,f=32,s=2,v=2,I=13,z=1000,q=2;" + blue + "\x1b\\"))
+	sc.Write([]byte("\x1b_Ga=a,I=13,s=3,v=1,q=2\x1b\\"))
+
+	p := newTestApp().paneState
+	for _, ev := range sc.DrainEvents() {
+		if ev.Kind == vt.EventImage && ev.Image != nil {
+			p.handleImageEvent(ev.Image)
+		}
+	}
+	if len(p.images) != 1 || len(p.animations) != 1 {
+		t.Fatalf("stream state: images=%d animations=%d", len(p.images), len(p.animations))
+	}
+	draw := func() color.RGBA {
+		r.Draw(sc, vt.Damage{Full: true}, render.View{
+			Images: p.renderImages(sc, sc.ScrollbackLen()),
+		})
+		return r.Image().RGBAAt(1, 1)
+	}
+
+	if got := draw(); got.R < 200 || got.G > 80 || got.B > 80 {
+		t.Fatalf("first frame pixel = %#v, want red", got)
+	}
+	p.animations[p.images[0].imageID].next = time.Now().Add(-time.Second)
+	var ops op.Ops
+	p.tickAnimations(layout.Context{Ops: &ops, Now: time.Now()})
+	if got := draw(); got.B < 200 || got.R > 80 || got.G > 80 {
+		t.Fatalf("second frame pixel = %#v, want blue", got)
 	}
 }

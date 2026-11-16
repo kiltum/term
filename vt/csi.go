@@ -6,6 +6,7 @@ import "encoding/hex"
 // '>' or '?'), semicolon-separated parameter groups, up to two intermediate
 // bytes and the final byte.
 func (s *Screen) csiDispatch(prefix byte, params [][]int, inter []byte, final byte) {
+	s.finalizePlaceholder()
 	// Intermediate-modified sequences. The parser keeps at most two
 	// intermediate bytes, so this is a short scan.
 	for _, b := range inter {

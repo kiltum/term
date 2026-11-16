@@ -109,8 +109,10 @@ no known protocol gaps in the matrix.
   the family (system default or e.g. Noto Color Emoji)
 - [x] Programming ligatures through OpenType shaping (`font-ligatures`)
 - [ ] Full fallback shaping and Nerd Font glyph shaping; color emoji on Linux
-- [ ] Kitty animation and unicode-placeholder features
-- [ ] Pointer shapes (OSC 22), OSC 50 fonts
+- [x] Kitty animation (full-canvas frames plus playback control) and Unicode
+  placeholders (U=1, U+10EEEE, diacritic row/column and inheritance);
+  partial-frame composition remains unsupported
+- [x] Pointer shapes (OSC 22) and opt-in OSC 50 font changes
 - [x] Config reload from disk (`cmd+alt+r` and SIGHUP) for theme, fonts,
   ligatures, tab bar, keybindings and policy settings
 - [ ] Theme auto-discovery and per-style font variants

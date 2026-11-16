@@ -126,7 +126,7 @@ func TestProtocol_APCKittyQueries(t *testing.T) {
 	}
 	tm.replies = nil
 	tm.write("\x1b_Ga=q,i=5,e=T,U=1,C=1\x1b\\")
-	if got, want := string(tm.replies), "\x1b_Gi=5,e=T,C=1;OK\x1b\\"; got != want {
+	if got, want := string(tm.replies), "\x1b_Gi=5,e=T,C=1,U=1;OK\x1b\\"; got != want {
 		t.Fatalf("feature reply = %q, want %q", got, want)
 	}
 	tm.replies = nil
@@ -321,7 +321,7 @@ func TestProtocol_OSC1337ImageMultipartUnaligned(t *testing.T) {
 func TestImageEventDoesNotCopyData(t *testing.T) {
 	tm := newTerm(5, 2)
 	data := []byte{1, 2, 3}
-	tm.s.emitPlacedImage(data, "rgb", 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, false)
+	tm.s.emitPlacedImage(data, "rgb", 1, 1, 1, 1, 1, 1, false)
 	events := imageEvents(tm.s)
 	if len(events) != 1 {
 		t.Fatalf("events = %d", len(events))
@@ -335,7 +335,7 @@ func TestImagePlacementCapEmitsDelete(t *testing.T) {
 	tm := newTerm(5, 2)
 	data := []byte{1, 2, 3}
 	for i := 0; i < maxImagePlacements+1; i++ {
-		tm.s.emitPlacedImage(data, "rgb", 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, false)
+		tm.s.emitPlacedImage(data, "rgb", 1, 1, 1, 1, 1, 1, false)
 	}
 	if got := len(tm.s.imagePlacements); got != maxImagePlacements {
 		t.Fatalf("placements = %d, want %d", got, maxImagePlacements)
@@ -353,7 +353,7 @@ func TestImagePlacementCapEmitsDelete(t *testing.T) {
 
 func TestAltScreenClearsImagesAndSkipsReflow(t *testing.T) {
 	tm := newTerm(10, 3)
-	tm.s.emitPlacedImage([]byte{1}, "rgb", 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, false)
+	tm.s.emitPlacedImage([]byte{1}, "rgb", 1, 1, 1, 1, 1, 1, false)
 	imageEvents(tm.s) // discard the put
 
 	tm.write("\x1b[?47h")
@@ -367,7 +367,7 @@ func TestAltScreenClearsImagesAndSkipsReflow(t *testing.T) {
 
 	// A placement made inside the alternate screen belongs to its own buffer;
 	// a primary reflow must leave it alone.
-	tm.s.emitPlacedImage([]byte{1}, "rgb", 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, false)
+	tm.s.emitPlacedImage([]byte{1}, "rgb", 1, 1, 1, 1, 1, 1, false)
 	imageEvents(tm.s)
 	tm.s.Resize(5, 3)
 	if events := imageEvents(tm.s); len(events) != 0 {
@@ -386,7 +386,7 @@ func TestAltScreenClearsImagesAndSkipsReflow(t *testing.T) {
 
 func TestED3DeletesScrollbackImagesOnly(t *testing.T) {
 	tm := newTerm(4, 2)
-	tm.s.emitPlacedImage([]byte{1}, "rgb", 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, false)
+	tm.s.emitPlacedImage([]byte{1}, "rgb", 1, 1, 1, 1, 1, 1, false)
 	first := imageEvents(tm.s)
 	if len(first) != 1 {
 		t.Fatalf("setup placement = %#v", first)
@@ -399,7 +399,7 @@ func TestED3DeletesScrollbackImagesOnly(t *testing.T) {
 		t.Fatalf("setup scrollback = %d", tm.s.ScrollbackLen())
 	}
 	// Place a second image on the visible screen.
-	tm.s.emitPlacedImage([]byte{2}, "rgb", 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, false)
+	tm.s.emitPlacedImage([]byte{2}, "rgb", 1, 1, 1, 1, 1, 1, false)
 	visible := imageEvents(tm.s)
 	if len(visible) != 1 {
 		t.Fatalf("second placement = %#v", visible)
@@ -430,7 +430,7 @@ func TestED3DeletesScrollbackImagesOnly(t *testing.T) {
 
 func TestResetClearsImages(t *testing.T) {
 	tm := newTerm(5, 2)
-	tm.s.emitPlacedImage([]byte{1}, "rgb", 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, false)
+	tm.s.emitPlacedImage([]byte{1}, "rgb", 1, 1, 1, 1, 1, 1, false)
 	imageEvents(tm.s)
 
 	tm.write("\x1bc") // RIS
@@ -447,9 +447,9 @@ func TestHeightShrinkKeepsImageAnchors(t *testing.T) {
 	tm := newTerm(4, 5)
 	data := []byte{1}
 	// One placement on the old top row, one on the old bottom row.
-	tm.s.emitPlacedImage(data, "rgb", 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, false)
+	tm.s.emitPlacedImage(data, "rgb", 1, 1, 1, 1, 1, 1, false)
 	tm.write("\x1b[5;1H")
-	tm.s.emitPlacedImage(data, "rgb", 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, false)
+	tm.s.emitPlacedImage(data, "rgb", 1, 1, 1, 1, 1, 1, false)
 	imageEvents(tm.s)
 
 	tm.s.Resize(4, 3)
@@ -485,5 +485,198 @@ func TestKittyControlFloodBounded(t *testing.T) {
 	controls := parseKittyControls(b.String())
 	if len(controls) > 64 {
 		t.Fatalf("control map has %d entries", len(controls))
+	}
+}
+
+func TestKittyImageNumbers(t *testing.T) {
+	tm := newTerm(20, 10)
+	pixel := base64.StdEncoding.EncodeToString([]byte{255, 0, 0, 255})
+	// Image numbers are client-chosen and not unique; the terminal assigns an
+	// id and reports both in the acknowledgement.
+	tm.write("\x1b_Ga=T,f=32,s=1,v=1,I=13;" + pixel + "\x1b\\")
+	if got, want := string(tm.replies), "\x1b_Gi=1,I=13;OK\x1b\\"; got != want {
+		t.Fatalf("number create reply = %q, want %q", got, want)
+	}
+	events := imageEvents(tm.s)
+	if len(events) != 1 || events[0].Action != ImagePut || events[0].ID != 1 {
+		t.Fatalf("number placement = %+v", events)
+	}
+
+	// Frame and animation commands resolve the number to the newest image id.
+	tm.write("\x1b_Ga=f,f=32,s=1,v=1,I=13,q=2;" + pixel + "\x1b\\")
+	events = imageEvents(tm.s)
+	if len(events) != 1 || events[0].Action != ImageFrame || events[0].ID != 1 || events[0].Frame != 2 {
+		t.Fatalf("number frame = %+v", events)
+	}
+	tm.write("\x1b_Ga=a,I=13,s=3,v=1,q=2\x1b\\")
+	events = imageEvents(tm.s)
+	if len(events) != 1 || events[0].Action != ImageAnimate || events[0].ID != 1 || events[0].Play != 3 {
+		t.Fatalf("number animate = %+v", events)
+	}
+
+	// A second image with the same number becomes the newest one.
+	tm.write("\x1b_Ga=T,f=32,s=1,v=1,I=13,q=2;" + pixel + "\x1b\\")
+	events = imageEvents(tm.s)
+	if len(events) != 1 || events[0].ID == 1 {
+		t.Fatalf("second number image = %+v", events)
+	}
+	newest := events[0].ID
+	tm.write("\x1b_Ga=f,f=32,s=1,v=1,I=13,q=2;" + pixel + "\x1b\\")
+	events = imageEvents(tm.s)
+	if len(events) != 1 || events[0].ID != newest {
+		t.Fatalf("frame did not resolve the newest image: %+v", events)
+	}
+
+	// i and I in one command are invalid.
+	tm.replies = nil
+	tm.write("\x1b_Ga=T,f=32,s=1,v=1,i=3,I=4;AAAA\x1b\\")
+	if got, want := string(tm.replies), "\x1b_Gi=3;EINVAL\x1b\\"; got != want {
+		t.Fatalf("both ids reply = %q, want %q", got, want)
+	}
+
+	// Delete by number removes the newest image; later commands cannot resolve
+	// that number.
+	tm.replies = nil
+	tm.write("\x1b_Ga=d,d=i,I=13,q=2\x1b\\")
+	if events := imageEvents(tm.s); len(events) != 1 || events[0].Action != ImageDelete || events[0].ID != newest {
+		t.Fatalf("number delete = %+v", events)
+	}
+	tm.replies = nil
+	tm.write("\x1b_Ga=f,f=32,s=1,v=1,I=13;AAAA\x1b\\")
+	if got, want := string(tm.replies), "\x1b_GI=13;ENOENT\x1b\\"; got != want {
+		t.Fatalf("frame after number delete = %q, want %q", got, want)
+	}
+}
+
+func TestKittyAnimationFrames(t *testing.T) {
+	tm := newTerm(10, 5)
+	pixel := base64.StdEncoding.EncodeToString([]byte{255, 0, 0, 255})
+	tm.write("\x1b_Ga=T,f=32,s=1,v=1,i=7,q=2;" + pixel + "\x1b\\")
+	events := imageEvents(tm.s)
+	if len(events) != 1 || events[0].Action != ImagePut || events[0].ID != 7 {
+		t.Fatalf("root events = %+v", events)
+	}
+
+	tm.write("\x1b_Ga=f,f=32,s=1,v=1,i=7,q=2;" + pixel + "\x1b\\")
+	events = imageEvents(tm.s)
+	if len(events) != 1 || events[0].Action != ImageFrame || events[0].Frame != 2 ||
+		events[0].FrameGap != 40 || events[0].ImageWidth != 1 || events[0].ImageHeight != 1 {
+		t.Fatalf("frame event = %+v", events)
+	}
+
+	tm.write("\x1b_Ga=a,i=7,s=3,v=1,c=2,z=25\x1b\\")
+	events = imageEvents(tm.s)
+	if len(events) != 1 || events[0].Action != ImageAnimate || events[0].Play != 3 ||
+		events[0].Loop != 1 || events[0].CurrentFrame != 2 || events[0].Frame != 0 {
+		t.Fatalf("animate event = %+v", events)
+	}
+	if len(tm.replies) != 0 {
+		t.Fatalf("animation control replied %q, want silence", tm.replies)
+	}
+
+	// Partial frames need composition; this implementation rejects them.
+	tm.replies = nil
+	tm.write("\x1b_Ga=f,f=32,s=1,v=1,i=7,x=1,q=0;AAAA\x1b\\")
+	if got, want := string(tm.replies), "\x1b_Gi=7;EINVAL\x1b\\"; got != want {
+		t.Fatalf("partial frame reply = %q, want %q", got, want)
+	}
+
+	// e=f and e=a are supported; e=c composition is not advertised.
+	tm.replies = nil
+	tm.write("\x1b_Ga=q,i=7,e=f\x1b\\")
+	if got, want := string(tm.replies), "\x1b_Gi=7,e=f;OK\x1b\\"; got != want {
+		t.Fatalf("e=f reply = %q, want %q", got, want)
+	}
+	tm.replies = nil
+	tm.write("\x1b_Ga=q,i=7,e=c\x1b\\")
+	if got, want := string(tm.replies), "\x1b_Gi=7;OK\x1b\\"; got != want {
+		t.Fatalf("e=c reply = %q, want %q", got, want)
+	}
+}
+
+func TestKittyAnimationPlaceUsesCurrentFrame(t *testing.T) {
+	tm := newTerm(10, 5)
+	red := base64.StdEncoding.EncodeToString([]byte{255, 0, 0, 255})
+	blue := base64.StdEncoding.EncodeToString([]byte{0, 0, 255, 255})
+	tm.write("\x1b_Ga=t,f=32,s=1,v=1,i=8,q=2;" + red + "\x1b\\")
+	tm.write("\x1b_Ga=f,f=32,s=1,v=1,i=8,q=2;" + blue + "\x1b\\")
+	tm.write("\x1b_Ga=a,i=8,c=2,q=2\x1b\\")
+	_ = imageEvents(tm.s)
+	tm.write("\x1b_Ga=p,i=8,q=2\x1b\\")
+	events := imageEvents(tm.s)
+	if len(events) != 1 || events[0].Action != ImagePut || events[0].ID != 8 {
+		t.Fatalf("placement events = %+v", events)
+	}
+	// The placement carries the root frame data so the UI can seed its frame
+	// table; CurrentFrame selects the visible decoded frame.
+	if !bytes.Equal(events[0].Data, []byte{255, 0, 0, 255}) {
+		t.Fatalf("placement root data = %v", events[0].Data)
+	}
+	if events[0].CurrentFrame != 2 || events[0].Play != 0 {
+		t.Fatalf("placement animation metadata = %+v", events[0])
+	}
+}
+
+func TestKittyUnicodePlaceholders(t *testing.T) {
+	tm := newTerm(10, 4)
+	const ph = "\U0010EEEE"
+	tm.write("\x1b[38;5;42m")
+	tm.write(ph + "̅̅" + ph + "̅̍")
+	tm.write("\r\n")
+	tm.write(ph + "̍̅" + ph + "̍̍")
+
+	cells := tm.s.Row(0)
+	if cells[0].Image != 42 || cells[0].ImageRow != 0 || cells[0].ImageCol != 0 {
+		t.Fatalf("cell 0,0 = %+v", cells[0])
+	}
+	if cells[1].Image != 42 || cells[1].ImageRow != 0 || cells[1].ImageCol != 1 {
+		t.Fatalf("cell 0,1 = %+v", cells[1])
+	}
+	cells = tm.s.Row(1)
+	if cells[0].ImageRow != 1 || cells[0].ImageCol != 0 {
+		t.Fatalf("cell 1,0 = %+v", cells[0])
+	}
+	if cells[1].ImageRow != 1 || cells[1].ImageCol != 1 {
+		t.Fatalf("cell 1,1 = %+v", cells[1])
+	}
+	if text := tm.s.CellText(cells[0]); text != "" {
+		t.Fatalf("placeholder text = %q, want empty", text)
+	}
+}
+
+func TestKittyPlaceholderInheritance(t *testing.T) {
+	tm := newTerm(10, 3)
+	const ph = "\U0010EEEE"
+	tm.write("\x1b[38;5;42m")
+	tm.write(ph + "̅" + ph + ph)
+	tm.s.finalizePlaceholder()
+	cells := tm.s.Row(0)
+	if cells[0].ImageRow != 0 || cells[0].ImageCol != 0 {
+		t.Fatalf("first = %+v", cells[0])
+	}
+	if cells[1].ImageRow != 0 || cells[1].ImageCol != 1 {
+		t.Fatalf("inherited column = %+v", cells[1])
+	}
+	if cells[2].ImageRow != 0 || cells[2].ImageCol != 2 {
+		t.Fatalf("second inherited column = %+v", cells[2])
+	}
+}
+
+func TestKittyVirtualPlacementEvent(t *testing.T) {
+	tm := newTerm(10, 5)
+	pixel := base64.StdEncoding.EncodeToString([]byte{1, 2, 3, 4})
+	tm.write("\x1b_Ga=t,f=32,s=1,v=1,i=42,q=2;" + pixel + "\x1b\\")
+	tm.write("\x1b_Ga=p,U=1,i=42,c=2,r=3,q=2\x1b\\")
+	var ev *ImageEvent
+	for _, e := range imageEvents(tm.s) {
+		if e.Action == ImageVirtual {
+			ev = e
+		}
+	}
+	if ev == nil || ev.ID != 42 || ev.Cols != 2 || ev.Rows != 3 || ev.Format != "rgba" {
+		t.Fatalf("virtual event = %+v", ev)
+	}
+	if x, y := tm.s.Cursor().X, tm.s.Cursor().Y; x != 0 || y != 0 {
+		t.Fatalf("virtual placement moved the cursor to %d,%d", x, y)
 	}
 }

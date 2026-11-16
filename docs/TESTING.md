@@ -12,8 +12,9 @@
 | Integration | PTY, signals, resize, child lifecycle | `internal/session/session_test.go` |
 | Renderer | pixel colors, glyph presence, viewport, cursor blink, inline-image compositing, OpenType ligature shaping | `internal/render/render_test.go`, `internal/render/ligature_test.go` |
 | Input | key/escape and mouse encoding | `internal/input/*_test.go` |
+| Image viewer | GIF composition, fitting, placeholder output and core round-trip | `cmd/term/icat_test.go` |
 | Config | defaults, overrides, validation, theme application | `internal/config/config_test.go` |
-| UI routing | Gio focus/filter delivery of EditEvent and keys; tab/split layout, tab-bar pixels and hit testing; live reload apply/failure | `internal/ui/ui_test.go`, `internal/ui/pane_test.go`, `internal/ui/reload_test.go` |
+| UI routing | Gio focus/filter delivery of EditEvent and keys; tab/split layout, tab-bar pixels and hit testing; live reload apply/failure; kitty animation/placeholder composition | `internal/ui/ui_test.go`, `internal/ui/pane_test.go`, `internal/ui/reload_test.go`, `internal/ui/image_test.go` |
 | Benchmarks | throughput, frame time and allocation regressions | `Benchmark*` |
 | Differential | agreement of `vt` with an independently written VT emulator | `tests/tuitest` (separate module) |
 

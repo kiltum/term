@@ -97,7 +97,7 @@ func (s *RenderSnapshot) line(doc int) []Cell {
 // CellText resolves a copied cell's grapheme cluster. It mirrors
 // Screen.CellText for the cells a snapshot holds.
 func (s *RenderSnapshot) CellText(c Cell) string {
-	if c.Width == 0 {
+	if c.Width == 0 || c.Image != 0 {
 		return ""
 	}
 	if c.Cluster != 0 {

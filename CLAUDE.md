@@ -26,6 +26,7 @@ scrollback. Tabs, splits, search and copy mode are v2.
 | `make vtdiff-random` | seeded randomized differential sweep |
 | `term -dump-config` | print the effective config with comments |
 | `term -list-themes` | print the embedded theme catalogue |
+| `term icat <image>...` | display images/GIFs inline through the kitty graphics protocol |
 | `go test ./vt/... -update` | regenerate golden screens — review the diff |
 
 ## Layout
@@ -86,9 +87,10 @@ Run flags: `-e <command>`, `-config <path>`, `-font-size <sp>`;
   render or copy it independently; edits must clear both halves.
 - Grapheme clusters (ZWJ emoji, combining marks, flags) can span several runes;
   a cell stores a cluster, not a rune, when mode 2027 is enabled. Mode 2027 is
-  off by default (xterm-compatible): widths follow wcwidth, regional indicators
-  are one column each, and zero-width marks attach without consuming a cell so
-  line editors stay aligned. Cursors over wide cells span both columns.
+  **on by default**. Applications can reset it for xterm-style wcwidth behavior:
+  regional indicators become one column each and zero-width marks attach
+  without consuming a cell so line editors stay aligned. Cursors over wide
+  cells span both columns.
 - Synchronized output (DECSET 2026) means "do not present until reset": buffer
   damage, do not drop it.
 - macOS: plain and Option-composed characters arrive through `key.EditEvent`;

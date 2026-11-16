@@ -57,8 +57,9 @@ func Dump(c Config) string {
 	b.WriteString("# Shape printable ASCII text with the font's OpenType substitutions,\n")
 	b.WriteString("# enabling programming ligatures such as ->, =>, != and ===.\n")
 	value(&b, c.FontLigatures != defaults.FontLigatures, "font-ligatures = %t", c.FontLigatures)
-	b.WriteString("# Allow OSC 50 font changes. Off by default because terminal output\n")
-	b.WriteString("# could otherwise spoof the UI with a different face.\n")
+	b.WriteString("# Allow OSC 50 font changes. Enabled by default; set false to disable\n")
+	b.WriteString("# application-driven font changes. Families are resolved as installed\n")
+	b.WriteString("# fonts and changes are rate-limited.\n")
 	value(&b, c.FontOSC50 != defaults.FontOSC50, "font-osc50 = %t", c.FontOSC50)
 	b.WriteString("\n")
 

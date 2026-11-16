@@ -5,16 +5,32 @@
 #
 #     sh tests/osc22-osc50.sh
 #
-# OSC 22 is always active. OSC 50 only changes the font when both
-# `font-osc50 = true` is set and the named family is installed, so the font
-# section prints the expected behavior before sending each sequence.
+# OSC 22 is always active. OSC 50 is enabled by default; it only changes the
+# font when the named family is installed and `font-osc50` has not been set to
+# false.
 #
 # Set NO_PAUSE=1 for a non-interactive pass and TERM_CONFIG=path to inspect the
 # same config file the running term was started with.
 
 set -u
 
-term_bin=${TERM_BIN:-term}
+script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+repo_root=$(dirname "$script_dir")
+PATH="$repo_root/bin:$PATH"
+export PATH
+if [ -n "${TERM_BIN:-}" ]; then
+	term_bin=$TERM_BIN
+elif command -v term >/dev/null 2>&1; then
+	term_bin=term
+elif [ -x "$repo_root/bin/term" ]; then
+	term_bin="$repo_root/bin/term"
+elif [ -x "./bin/term" ]; then
+	term_bin=./bin/term
+elif [ -x "../bin/term" ]; then
+	term_bin=../bin/term
+else
+	term_bin=term
+fi
 config_arg=""
 if [ -n "${TERM_CONFIG:-}" ]; then
 	config_arg="-config $TERM_CONFIG"
@@ -22,10 +38,11 @@ fi
 
 osc50_state=unknown
 if command -v "$term_bin" >/dev/null 2>&1 || [ -x "$term_bin" ]; then
-	if $term_bin $config_arg -dump-config 2>/dev/null | grep -q '^font-osc50 = true'; then
-		osc50_state=on
-	else
+	# The option defaults to true, so only an explicit active false turns it off.
+	if $term_bin $config_arg -dump-config 2>/dev/null | grep -q '^font-osc50 = false'; then
 		osc50_state=off
+	else
+		osc50_state=on
 	fi
 fi
 
@@ -83,12 +100,11 @@ if [ "$osc50_state" = "on" ]; then
 	printf 'family is installed, and the pane grid/PTY to resize to the new cell\n'
 	printf 'metrics.\n\n'
 elif [ "$osc50_state" = "off" ]; then
-	printf 'font-osc50 is disabled (the default). Expect no visible change.\n'
-	printf 'Enable it in the config, then reload with Cmd+Alt+R or SIGHUP:\n\n'
-	printf '    font-osc50 = true\n\n'
+	printf 'font-osc50 is disabled in this config. Expect no visible change.\n'
+	printf 'Remove font-osc50 = false and reload with Cmd+Alt+R or SIGHUP.\n\n'
 else
-	printf 'Could not inspect the running config. OSC 50 only applies when\n'
-	printf 'font-osc50 = true and the family is installed.\n\n'
+	printf 'Could not inspect the running config. OSC 50 applies by default unless\n'
+	printf 'font-osc50 = false is set; the family must be installed.\n\n'
 fi
 
 font() {

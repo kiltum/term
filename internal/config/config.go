@@ -226,6 +226,7 @@ func Default() Config {
 	return Config{
 		FontSize:         DefaultFontSize,
 		FontFallback:     true,
+		FontOSC50:        true,
 		FallbackFonts:    []string{},
 		LineHeight:       DefaultLineHeight,
 		Scrollback:       DefaultScrollback,

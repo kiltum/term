@@ -58,6 +58,7 @@ func (s *Screen) oscTitleText(text string) string {
 // oscDispatch handles one OSC payload. The payload excludes the "OSC" prefix
 // and the terminator; the parser has already bounded its size.
 func (s *Screen) oscDispatch(payload []byte) {
+	s.finalizePlaceholder()
 	if len(payload) == 0 {
 		return
 	}

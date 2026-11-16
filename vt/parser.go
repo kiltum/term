@@ -232,6 +232,9 @@ func (s *Screen) feedGround(b byte) {
 }
 
 func (s *Screen) executeC0(b byte) {
+	if s.placeholder.active {
+		s.finalizePlaceholder()
+	}
 	s.pending.valid = false
 	switch b {
 	case 0x07: // BEL

@@ -35,6 +35,16 @@ const (
 	// ImageMove updates an existing placement after reflow. Only Key,
 	// DocumentRow and Column are meaningful.
 	ImageMove
+	// ImageFrame carries animation frame data for a kitty image. Frame is
+	// 1-based; frame 1 is the root image. Data/Format/Width/Height describe the
+	// frame rectangle (full-frame only in this implementation).
+	ImageFrame
+	// ImageAnimate updates playback state, current frame, loop count or a
+	// frame gap. Unspecified numeric fields are -1.
+	ImageAnimate
+	// ImageVirtual supplies the decoded source for a virtual placement created
+	// with U=1. The UI displays it through U+10EEEE placeholder cells.
+	ImageVirtual
 )
 
 // ImageEvent carries one inline-image request. The core parses and validates
@@ -78,6 +88,23 @@ type ImageEvent struct {
 	XOffset, YOffset int
 	// Z is the kitty z-index.
 	Z int
+
+	// Animation fields (ImageFrame, ImageAnimate, and ImagePut for an animated
+	// image). Frame and CurrentFrame are 1-based. FrameGap is milliseconds;
+	// -1 means gapless and -2 means unspecified.
+	Frame        int
+	CurrentFrame int
+	FrameGap     int
+	// ImageWidth and ImageHeight are the full animation canvas dimensions.
+	ImageWidth, ImageHeight int
+	// FrameX/FrameY/FrameW/FrameH describe where frame data belongs in the
+	// canvas. Full-frame animation uses 0,0,ImageWidth,ImageHeight.
+	FrameX, FrameY, FrameW, FrameH int
+	// Play is 0 for unchanged/stopped, 1 stop, 2 loading and 3 running.
+	Play int
+	// Loop is the kitty loop count: 0 unchanged, 1 infinite, n plays n-1
+	// loops.
+	Loop int
 }
 
 // Event is emitted by the core when a sequence requests an application-level

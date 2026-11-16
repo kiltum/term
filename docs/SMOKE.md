@@ -5,6 +5,15 @@ Each item says what the user should see, so a failure is a concrete bug rather
 than a vague "terminal feels wrong". Automated coverage exists for most of these
 in `vt`, `internal/*` and esctest2; this file is the interactive layer.
 
+## Full feature tour
+
+- [ ] `sh tests/feature-tour.sh` walks colors, attributes, Unicode widths,
+      cursor styles, tabs/splits prompts, selection/search, clipboard,
+      notifications, hyperlinks, `term icat` images/GIFs, sixel (when
+      installed), mouse/focus and OSC 22. `NO_PAUSE=1` runs it non-interactively;
+      `TERM_BIN=./bin/term` selects the binary for `term icat`.
+      It restores cursor/colors/modes on exit.
+
 ## Build and launch
 
 - [ ] `make fmt-check lint test` passes.
@@ -47,11 +56,11 @@ in `vt`, `internal/*` and esctest2; this file is the interactive layer.
 - [ ] A wide glyph (CJK or emoji) has a full-width cursor over both columns,
       not a half-width block. Placing the cursor on the continuation column
       still highlights the whole glyph.
-- [ ] In fish, paste `tests/emoji.sh`'s sequence, move into it and insert
-      characters between the regional indicators or family components: the
-      cells stay aligned and no neighbouring runes disappear. Mode 2027 is off
-      by default; enabling it (`printf '\e[?2027h'`) combines flags/ZWJ
-      sequences into one width-two cell and is intended for apps that calculate
+- [ ] In fish, paste `tests/emoji.sh`'s sequence and move through it: mode
+      2027 is on by default and stores flags/ZWJ families as one width-two
+      cluster, with no neighbouring runes disappearing. Repeat with
+      `printf '\e[?2027l'` to check xterm/wcwidth behavior (regional
+      indicators one column each) for line editors that calculate their own
       grapheme widths.
 - [ ] With `max-bytes` raised, paste a large payload into `cat > /tmp/paste-test`;
       the whole payload arrives and the UI stays responsive while it streams.
@@ -98,10 +107,9 @@ in `vt`, `internal/*` and esctest2; this file is the interactive layer.
       a hand; `printf '\e]22;default\a'` restores it. Unknown shapes fall back
       to the default. In a split, only the pane that received the sequence
       changes; the other panes and chrome keep their own cursor.
-- [ ] With `font-osc50 = true`, `printf '\e]50;Menlo\a'` changes only that
-      pane's font and the shell sees the new cell dimensions;
-      `printf '\e]50;\a'` restores the default. With the default `false` the
-      sequence is ignored.
+- [ ] `printf '\e]50;Menlo\a'` changes only that pane's font and the shell
+      sees the new cell dimensions; `printf '\e]50;\a'` restores the default.
+      Set `font-osc50 = false` to make OSC 50 ignored.
 
 ## Search and keybindings
 
@@ -144,11 +152,22 @@ in `vt`, `internal/*` and esctest2; this file is the interactive layer.
 
 ## Inline images
 
+- [ ] `term icat tests/rose_small.jpg`, `term icat tests/rose.jpg` (large,
+      fitted) and `term icat tests/horse.gif` (animated, full frames) display
+      correctly and leave the prompt below; the image scrolls with its text and
+      can be reached from the scrollback.
+- [ ] `term icat --unicode-placeholder tests/rose_small.jpg` draws the image
+      through U+10EEEE cells; selecting or scrolling the placeholder rows moves
+      or copies the cells without exposing the placeholder character.
 - [ ] `tests/imgcat icon/terminal-icon-1024.png` shows the icon and leaves the
       prompt below it; the image scrolls with its text and can be reached from
       the scrollback.
 - [ ] `kitten icat icon/terminal-icon-1024.png` displays the standard icon
       render; the shell remains usable afterwards.
+- [ ] `kitten icat tests/horse.gif` animates: kitty's icat names images by
+      number (the `I` key), which must resolve to the newest image created with
+      that number. No `_Gi=...;OK` reply text is left at the shell prompt
+      (successful animation control is silent, as in kitty).
 - [ ] `kitten icat --transfer-mode=stream icon/terminal-icon-1024.png` works
       without local file/shared-memory access.
 - [ ] Resizing the window keeps the image visible and anchored to its text;

@@ -387,7 +387,14 @@ func TestParseFontOSC50(t *testing.T) {
 	if !cfg.FontOSC50 {
 		t.Fatal("font-osc50 was not enabled")
 	}
-	if Default().FontOSC50 {
-		t.Fatal("font-osc50 should default to false")
+	if !Default().FontOSC50 {
+		t.Fatal("font-osc50 should default to true")
+	}
+	cfg, err = Parse([]byte("font-osc50 = false\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.FontOSC50 {
+		t.Fatal("font-osc50 = false was ignored")
 	}
 }

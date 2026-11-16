@@ -2,18 +2,14 @@
 
 A GPU-accelerated terminal emulator written in Go, targeting macOS first.
 
-> **Status: v1 release candidate.** M2 is complete and M3 is nearly done:
-> TOML configuration and themes, mouse reporting, focus events, clipboard paste,
-> scrollback, synchronized output, cursor blinking, the full DECRQSS/DECDSR
-> report set, rectangular and column editing, X11 color spaces, DECSCL
-> conformance, xterm window operations, selection and Cmd+C copy, reflow on
-> resize (including saved cursors), scrollback search, kitty/modifyOtherKeys
-> encoding, OSC 52 policy, notifications, bell, the unsafe-paste warning, the
-> embedded Dock icon, configurable font fallback, color emoji on macOS and
-> inline images (iTerm2 OSC 1337 and kitty graphics) are implemented. The headless esctest2 baseline is
-> 526 passed, 41 known xterm bugs, 0 failed, and vttest screen features pass.
-> Remaining before release: recorded benchmarks and release packaging. See
-> [docs/ROADMAP.md](docs/ROADMAP.md).
+> **Status: v1 release candidate.** The headless protocol core, TOML config and
+> themes, fonts/fallback/color emoji, ligatures, mouse/focus/keyboard protocols,
+> selection/search/reflow, hyperlinks, OSC 22/50, config reload, inline images,
+> sixel and kitty animation/placeholders are implemented. Tabs and splits ship
+> with draggable ratios, directional focus and overflow scrolling. The headless
+> esctest2 baseline is 526 passed, 41 known xterm bugs, 0 failed, and vttest
+> screen features pass. Remaining before release: recorded benchmarks and
+> release packaging. See [docs/ROADMAP.md](docs/ROADMAP.md).
 
 ## Goals
 
@@ -40,7 +36,8 @@ make run                # login shell
 ./bin/term -e 'vim'     # arbitrary command
 ./bin/term -font-size 16
 ./bin/term -config ./config.example.toml
-TERM_DEBUG=1 make run   # event-loop debug logging
+./bin/term icat picture.png   # inline image viewer
+TERM_DEBUG=1 make run        # event-loop debug logging
 ```
 
 ## Configuration
@@ -80,8 +77,9 @@ Settings cover:
 - **Font fallback** — `font-fallback = true` (default) and
   `fallback-fonts = ["Family", ...]` cover glyphs the primary font lacks.
 - **Ligatures and OSC 50** — `font-ligatures = true` shapes printable ASCII
-  runs so Fira Code/JetBrains Mono ligatures render. `font-osc50 = true` lets
-  applications change a pane's font over OSC 50. Both are off by default.
+  runs so Fira Code/JetBrains Mono ligatures render. `font-osc50` controls
+  application-driven OSC 50 font changes and defaults to `true`; set it to
+  `false` to disable them.
 - **Live reload** — `cmd+alt+r` or `SIGHUP` re-reads the config file and
   reapplies theme, fonts, ligatures, tab-bar settings, keybindings and policy
   without restarting. An invalid file leaves the running settings untouched.
@@ -97,6 +95,24 @@ Settings cover:
   when there are more tabs than fit.
 
 `-font-size` and `-config` override file values.
+
+Run `sh tests/feature-tour.sh` for a guided visual tour of colors, attributes,
+cursor styles, Unicode widths, tabs/splits prompts, images/GIFs, sixel (when
+installed), mouse/focus, OSC 22 and `term icat`; `sh tests/osc22-osc50.sh`
+focuses on pointer shapes and OSC 50 font changes.
+
+Display images inline with the built-in viewer:
+
+```sh
+term icat picture.png
+term icat --cols 40 --rows 20 photo.jpg
+term icat --unicode-placeholder picture.png
+term icat animated.gif
+```
+
+`-cols`/`-rows` fit the image to the terminal grid; static PNG/JPEG/GIF use
+kitty direct placements, `--unicode-placeholder` uses U+10EEEE cells, and
+animated GIFs use kitty full-frame animation.
 
 ## Docs
 

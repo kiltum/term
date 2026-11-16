@@ -7,6 +7,7 @@ import (
 	_ "image/jpeg" // register JPEG decoding for image.Decode
 	_ "image/png"  // register PNG decoding for image.Decode
 	"log/slog"
+	"time"
 
 	"github.com/kiltum/term/internal/render"
 	"github.com/kiltum/term/vt"
@@ -19,6 +20,15 @@ func (p *paneState) handleImageEvent(ev *vt.ImageEvent) {
 	switch ev.Action {
 	case vt.ImageDeleteAll:
 		p.clearImages()
+		return
+	case vt.ImageFrame:
+		p.handleAnimationFrame(ev)
+		return
+	case vt.ImageAnimate:
+		p.handleAnimationEvent(ev)
+		return
+	case vt.ImageVirtual:
+		p.handleVirtualImage(ev)
 		return
 	case vt.ImageMove:
 		kept := p.images[:0]
@@ -39,6 +49,10 @@ func (p *paneState) handleImageEvent(ev *vt.ImageEvent) {
 		}
 		return
 	case vt.ImageDelete:
+		if ev.ID != 0 && ev.PlacementID == 0 {
+			delete(p.animations, ev.ID)
+		}
+		p.deleteVirtual(ev.ID, ev.PlacementID)
 		before := len(p.images)
 		if ev.Key != 0 {
 			kept := p.images[:0]
@@ -129,6 +143,9 @@ func (p *paneState) handleImageEvent(ev *vt.ImageEvent) {
 		slog.Debug("image decode failed", "format", ev.Format, "bytes", len(ev.Data))
 		return
 	}
+	if ev.ID != 0 {
+		p.noteAnimationRoot(ev, src)
+	}
 	key := ev.Key
 	if key == 0 {
 		p.nextImageID++
@@ -161,7 +178,8 @@ func (p *paneState) handleImageEvent(ev *vt.ImageEvent) {
 		xoff:        ev.XOffset,
 		yoff:        ev.YOffset,
 		z:           ev.Z,
-		src:         src,
+		generation:  p.animationGeneration(ev.ID),
+		src:         p.animationSource(ev.ID, src),
 	})
 	p.imagePixels = placementPixels(p.images)
 	p.viewportDirty = true
@@ -242,17 +260,18 @@ func (p *paneState) renderImages(sc *vt.Screen, scrollback int) []render.Image {
 	images := make([]render.Image, 0, len(p.images))
 	for _, pl := range p.images {
 		images = append(images, render.Image{
-			ID:     pl.key,
-			Row:    pl.row - evicted,
-			Col:    pl.col,
-			Cols:   pl.cols,
-			Rows:   pl.rows,
-			Width:  pl.width,
-			Height: pl.height,
-			X:      pl.xoff,
-			Y:      pl.yoff,
-			Src:    pl.src,
-			Z:      pl.z,
+			ID:         pl.key,
+			Generation: pl.generation,
+			Row:        pl.row - evicted,
+			Col:        pl.col,
+			Cols:       pl.cols,
+			Rows:       pl.rows,
+			Width:      pl.width,
+			Height:     pl.height,
+			X:          pl.xoff,
+			Y:          pl.yoff,
+			Src:        pl.src,
+			Z:          pl.z,
 		})
 	}
 	return images
@@ -262,6 +281,9 @@ func (p *paneState) renderImages(sc *vt.Screen, scrollback int) []render.Image {
 // switches and terminal reset, where cell geometry or document identity
 // changes.
 func (p *paneState) clearImages() {
+	clear(p.animations)
+	clear(p.virtual)
+	p.virtualPixels = 0
 	if len(p.images) == 0 {
 		p.imagePixels = 0
 		return
@@ -272,4 +294,341 @@ func (p *paneState) clearImages() {
 	if p.win != nil {
 		p.win.Invalidate()
 	}
+}
+
+const (
+	// maxAnimationFrames bounds the frame table for one image.
+	maxAnimationFrames = 512
+	// maxAnimationBytes bounds compressed frame data retained by the UI.
+	maxAnimationBytes = 64 << 20
+)
+
+// imageAnimation is the frame table and playback state for one kitty image.
+// frames[0].src is the decoded root image; other frames keep their compressed
+// data and are decoded only while current, so a long GIF does not hold every
+// decoded frame in memory.
+type imageAnimation struct {
+	frames     []animationFrame
+	width      int
+	height     int
+	current    int
+	play       int
+	loop       int
+	loopsDone  int
+	next       time.Time
+	generation uint32
+	bytes      int
+}
+
+type animationFrame struct {
+	src    image.Image
+	data   []byte
+	format string
+	width  int
+	height int
+	gap    int
+}
+
+// frame returns a frame image, decoding compressed frame data on demand.
+func (a *imageAnimation) frame(i int) image.Image {
+	if a == nil || i < 0 || i >= len(a.frames) {
+		return nil
+	}
+	f := &a.frames[i]
+	if f.src == nil && len(f.data) > 0 {
+		src, ok := decodeInlineImage(&vt.ImageEvent{
+			Format: f.format, Data: f.data,
+			Width: f.width, Height: f.height,
+		})
+		if !ok {
+			return nil
+		}
+		f.src = src
+	}
+	return f.src
+}
+
+func animationPixels(img image.Image) int {
+	if img == nil {
+		return 0
+	}
+	b := img.Bounds()
+	return b.Dx() * b.Dy()
+}
+
+// ensureAnimationFrame grows the frame table so index idx exists.
+func (a *imageAnimation) ensureFrame(idx int) bool {
+	if idx < 0 || idx >= maxAnimationFrames {
+		return false
+	}
+	if idx < len(a.frames) {
+		return true
+	}
+	grow := idx + 1
+	a.frames = append(a.frames, make([]animationFrame, grow-len(a.frames))...)
+	return true
+}
+
+// noteAnimationRoot records the root frame from an ImagePut event and applies
+// any animation metadata the placement carried.
+func (p *paneState) noteAnimationRoot(ev *vt.ImageEvent, src image.Image) {
+	width, height := ev.Width, ev.Height
+	if width <= 0 || height <= 0 {
+		b := src.Bounds()
+		width, height = b.Dx(), b.Dy()
+	}
+	if p.animations == nil {
+		p.animations = make(map[uint32]*imageAnimation)
+	}
+	a := p.animations[ev.ID]
+	if a == nil {
+		a = &imageAnimation{width: width, height: height}
+		p.animations[ev.ID] = a
+	}
+	if a.width <= 0 || a.height <= 0 {
+		a.width, a.height = width, height
+	}
+	if !a.ensureFrame(0) {
+		return
+	}
+	a.bytes -= len(a.frames[0].data)
+	a.frames[0] = animationFrame{src: src, width: width, height: height, gap: 0}
+	if ev.CurrentFrame > 0 {
+		a.setCurrent(ev.CurrentFrame - 1)
+	}
+	if ev.Play > 0 {
+		a.setPlayback(ev.Play, time.Now())
+	}
+	p.refreshAnimation(ev.ID)
+}
+
+// handleAnimationFrame decodes one full animation frame and stores it in the
+// image's table. Partial frames are rejected by the core, so no composition is
+// needed here.
+func (p *paneState) handleAnimationFrame(ev *vt.ImageEvent) {
+	if ev.ID == 0 || ev.Frame < 1 {
+		return
+	}
+	if p.animations == nil {
+		p.animations = make(map[uint32]*imageAnimation)
+	}
+	a := p.animations[ev.ID]
+	if a == nil {
+		a = &imageAnimation{width: ev.ImageWidth, height: ev.ImageHeight}
+		p.animations[ev.ID] = a
+	}
+	idx := ev.Frame - 1
+	if !a.ensureFrame(idx) {
+		return
+	}
+	oldBytes := len(a.frames[idx].data)
+	if a.bytes-oldBytes+len(ev.Data) > maxAnimationBytes {
+		slog.Debug("animation frame data budget exceeded", "id", ev.ID)
+		return
+	}
+	data := append([]byte(nil), ev.Data...)
+	a.frames[idx] = animationFrame{
+		data: data, format: ev.Format,
+		width: ev.Width, height: ev.Height,
+		gap: ev.FrameGap,
+	}
+	a.bytes += len(data) - oldBytes
+	if ev.ImageWidth > 0 && ev.ImageHeight > 0 {
+		a.width, a.height = ev.ImageWidth, ev.ImageHeight
+	}
+	if idx == 0 && (a.width == 0 || a.height == 0) {
+		a.width, a.height = ev.Width, ev.Height
+	}
+	if a.current >= len(a.frames) {
+		a.current = 0
+	}
+	// A loading animation parked on its last frame resumes when a new frame
+	// arrives.
+	if a.play == 2 && a.next.IsZero() && a.current < len(a.frames)-1 {
+		a.next = time.Now().Add(a.delay())
+	}
+	if idx == a.current {
+		p.refreshAnimation(ev.ID)
+	} else if p.win != nil {
+		p.win.Invalidate()
+	}
+}
+
+// handleAnimationEvent applies a kitty animation-control event.
+func (p *paneState) handleAnimationEvent(ev *vt.ImageEvent) {
+	if ev.ID == 0 {
+		return
+	}
+	a := p.animations[ev.ID]
+	if a == nil {
+		return
+	}
+	if ev.Frame > 0 && ev.Frame <= len(a.frames) && ev.FrameGap != -2 {
+		a.frames[ev.Frame-1].gap = ev.FrameGap
+	}
+	if ev.Loop >= 0 {
+		a.loop = ev.Loop
+	}
+	if ev.CurrentFrame > 0 {
+		a.setCurrent(ev.CurrentFrame - 1)
+	}
+	if ev.Play > 0 {
+		a.setPlayback(ev.Play, time.Now())
+	}
+	p.refreshAnimation(ev.ID)
+}
+
+func (a *imageAnimation) setCurrent(i int) {
+	if i < 0 {
+		i = 0
+	}
+	if len(a.frames) > 0 && i >= len(a.frames) {
+		i = len(a.frames) - 1
+	}
+	a.current = i
+	a.generation++
+}
+
+func (a *imageAnimation) setPlayback(play int, now time.Time) {
+	if play == 2 || play == 3 {
+		if a.play != 2 && a.play != 3 {
+			a.loopsDone = 0
+		}
+		a.play = play
+		if a.next.IsZero() {
+			a.next = now.Add(a.delay())
+		}
+		return
+	}
+	a.play = 1
+	a.next = time.Time{}
+}
+
+func (a *imageAnimation) delay() time.Duration {
+	if a.current < 0 || a.current >= len(a.frames) {
+		return 40 * time.Millisecond
+	}
+	gap := a.frames[a.current].gap
+	if gap < 0 {
+		return 0
+	}
+	if gap == 0 {
+		return 40 * time.Millisecond
+	}
+	return time.Duration(gap) * time.Millisecond
+}
+
+// refreshAnimation updates every placement that uses the image and marks the
+// pane for a repaint.
+func (p *paneState) refreshAnimation(id uint32) {
+	a := p.animations[id]
+	if a == nil {
+		return
+	}
+	a.generation++
+	src := a.frame(a.current)
+	for i := range a.frames {
+		if i != a.current && i != 0 {
+			a.frames[i].src = nil
+		}
+	}
+	for i := range p.images {
+		if p.images[i].imageID != id {
+			continue
+		}
+		p.images[i].src = src
+		p.images[i].generation = a.generation
+	}
+	p.viewportDirty = true
+	if p.win != nil {
+		p.win.Invalidate()
+	}
+}
+
+func (p *paneState) animationSource(id uint32, fallback image.Image) image.Image {
+	a := p.animations[id]
+	if a != nil {
+		if src := a.frame(a.current); src != nil {
+			return src
+		}
+	}
+	return fallback
+}
+
+func (p *paneState) animationGeneration(id uint32) uint32 {
+	if a := p.animations[id]; a != nil {
+		return a.generation
+	}
+	return 0
+}
+
+type virtualImageKey struct {
+	id, placement uint32
+}
+
+type virtualImage struct {
+	id, placement uint32
+	src           image.Image
+	cols, rows    int
+}
+
+func (p *paneState) handleVirtualImage(ev *vt.ImageEvent) {
+	if ev.ID == 0 || ev.Cols < 1 || ev.Rows < 1 {
+		return
+	}
+	src, ok := decodeInlineImage(ev)
+	if !ok {
+		slog.Debug("virtual image decode failed", "format", ev.Format, "bytes", len(ev.Data))
+		return
+	}
+	pixels := animationPixels(src)
+	if len(p.virtual) >= maxImagePlacements && p.virtual[virtualImageKey{ev.ID, ev.PlacementID}].src == nil {
+		return
+	}
+	if p.virtualPixels+pixels > maxImagePlacementPixels {
+		return
+	}
+	if p.virtual == nil {
+		p.virtual = make(map[virtualImageKey]virtualImage)
+	}
+	key := virtualImageKey{id: ev.ID, placement: ev.PlacementID}
+	if old, ok := p.virtual[key]; ok {
+		p.virtualPixels -= animationPixels(old.src)
+	}
+	p.virtual[key] = virtualImage{
+		id: ev.ID, placement: ev.PlacementID, src: src,
+		cols: ev.Cols, rows: ev.Rows,
+	}
+	p.virtualPixels += pixels
+	p.viewportDirty = true
+	if p.win != nil {
+		p.win.Invalidate()
+	}
+}
+
+func (p *paneState) deleteVirtual(id, placement uint32) {
+	if id == 0 {
+		return
+	}
+	for key, v := range p.virtual {
+		if key.id == id && (placement == 0 || key.placement == placement) {
+			p.virtualPixels -= animationPixels(v.src)
+			delete(p.virtual, key)
+		}
+	}
+	p.viewportDirty = true
+}
+
+func (p *paneState) renderVirtualImages() []render.VirtualImage {
+	if len(p.virtual) == 0 {
+		return nil
+	}
+	out := make([]render.VirtualImage, 0, len(p.virtual))
+	for _, v := range p.virtual {
+		out = append(out, render.VirtualImage{
+			ID: v.id, PlacementID: v.placement, Src: v.src,
+			Cols: v.cols, Rows: v.rows,
+		})
+	}
+	return out
 }

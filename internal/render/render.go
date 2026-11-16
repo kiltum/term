@@ -137,6 +137,18 @@ type View struct {
 	// coordinates (row 0 is the oldest retained scrollback line). Images are
 	// drawn over cell contents, below the cursor.
 	Images []Image
+	// VirtualImages are kitty Unicode-placeholder sources. Cells with a
+	// non-zero Cell.Image reference one of these and draw the matching slice.
+	VirtualImages []VirtualImage
+}
+
+// VirtualImage is one kitty U=1 placement source. Cols and Rows are the cell
+// rectangle the image was created for.
+type VirtualImage struct {
+	ID          uint32
+	PlacementID uint32
+	Src         image.Image
+	Cols, Rows  int
 }
 
 // Image is one inline image placement in document coordinates.
@@ -144,6 +156,14 @@ type Image struct {
 	// ID is unique for the lifetime of the placement; it keys the scaled-image
 	// cache. Zero disables caching.
 	ID uint32
+	// Generation distinguishes animation frames that share an ID. Zero is the
+	// static first generation.
+	Generation uint32
+	// PlacementID separates multiple placements of one image in the cache.
+	PlacementID uint32
+	// Virtual marks a Unicode-placeholder source, keeping its cache entry
+	// distinct from a normal placement of the same image.
+	Virtual bool
 	// Row is the absolute document row of the image's top edge.
 	Row int
 	// Col is the starting cell column.
@@ -161,9 +181,12 @@ type Image struct {
 }
 
 type scaledImageKey struct {
-	id     uint32
-	width  int
-	height int
+	id          uint32
+	generation  uint32
+	placementID uint32
+	virtual     bool
+	width       int
+	height      int
 }
 
 // scaledImageEntry is one LRU cache node. img is the scaled RGBA copy and size
@@ -680,6 +703,23 @@ func (r *Renderer) Draw(s ScreenSource, d vt.Damage, view View) {
 	}
 	searchHits, currentHits := r.searchHits, r.currentHits
 
+	var virtualExact map[VirtualKey]*VirtualImage
+	var virtualAny map[uint32]*VirtualImage
+	if len(view.VirtualImages) > 0 {
+		virtualExact = make(map[VirtualKey]*VirtualImage, len(view.VirtualImages))
+		virtualAny = make(map[uint32]*VirtualImage, len(view.VirtualImages))
+		for i := range view.VirtualImages {
+			v := &view.VirtualImages[i]
+			if v.Src == nil || v.Cols < 1 || v.Rows < 1 {
+				continue
+			}
+			virtualExact[VirtualKey{ID: v.ID, PlacementID: v.PlacementID}] = v
+			if _, ok := virtualAny[v.ID]; !ok {
+				virtualAny[v.ID] = v
+			}
+		}
+	}
+
 	for _, y := range rows {
 		if y < 0 || y >= imgRows {
 			continue
@@ -829,6 +869,15 @@ func (r *Renderer) Draw(s ScreenSource, d vt.Damage, view View) {
 				}
 				if c.Attr&vt.AttrOverline != 0 {
 					fillRect(r.img, image.Rect(rect.Min.X, rect.Min.Y, rect.Max.X, rect.Min.Y+1), fg)
+				}
+			}
+			if c.Image != 0 && virtualExact != nil {
+				v := virtualExact[VirtualKey{ID: c.Image, PlacementID: c.Placement}]
+				if v == nil && c.Placement == 0 {
+					v = virtualAny[c.Image]
+				}
+				if v != nil {
+					r.drawVirtualCell(*v, c.ImageRow, c.ImageCol, rect)
 				}
 			}
 
@@ -1373,6 +1422,43 @@ func (r *Renderer) drawImages(images []Image, first int, bounds image.Rectangle)
 	}
 }
 
+// VirtualKey identifies one virtual placement source.
+type VirtualKey struct {
+	ID, PlacementID uint32
+}
+
+// drawVirtualCell draws the cell-sized slice of a virtual image. The full image
+// is scaled once through the normal image cache, then the (row,column) slice is
+// blitted into the cell so overlapping cell changes and scrollback clipping work.
+func (r *Renderer) drawVirtualCell(v VirtualImage, row, col uint16, dst image.Rectangle) {
+	if int(row) >= v.Rows || int(col) >= v.Cols {
+		return
+	}
+	width := v.Cols * r.cellW
+	height := v.Rows * r.cellH
+	if width <= 0 || height <= 0 {
+		return
+	}
+	scaled := r.scaledImage(Image{
+		ID: v.ID, PlacementID: v.PlacementID, Virtual: true, Src: v.Src, Width: width, Height: height,
+	}, width, height)
+	if scaled == nil {
+		return
+	}
+	sx := int(col) * r.cellW
+	sy := int(row) * r.cellH
+	b := scaled.Bounds()
+	src := image.Rect(sx+b.Min.X, sy+b.Min.Y, sx+b.Min.X+r.cellW, sy+b.Min.Y+r.cellH)
+	if src.Min.X >= b.Max.X || src.Min.Y >= b.Max.Y {
+		return
+	}
+	src = src.Intersect(b)
+	if src.Empty() {
+		return
+	}
+	draw.Draw(r.img, dst, scaled, src.Min, draw.Over)
+}
+
 // scaledImage returns the placement at its display size, caching the result
 // across frames and damage repaints. The cache is bounded by bytes and entry
 // count and evicts least-recently-used entries first.
@@ -1384,7 +1470,7 @@ func (r *Renderer) scaledImage(im Image, width, height int) *image.RGBA {
 		}
 	}
 	if im.ID != 0 {
-		key := scaledImageKey{id: im.ID, width: width, height: height}
+		key := scaledImageKey{id: im.ID, generation: im.Generation, placementID: im.PlacementID, virtual: im.Virtual, width: width, height: height}
 		if elem, ok := r.imageCache[key]; ok {
 			r.imageLRU.MoveToFront(elem)
 			return elem.Value.(*scaledImageEntry).img

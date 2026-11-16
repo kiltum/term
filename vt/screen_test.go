@@ -1236,9 +1236,9 @@ func TestScrollClearsPendingCluster(t *testing.T) {
 }
 
 func TestFlagClusterWidth(t *testing.T) {
-	// Line editors use wcwidth: each regional indicator is one column, and a
-	// flag pair occupies two. With mode 2027 the pair is one two-cell cluster;
-	// without it the two indicators stay separate one-cell glyphs.
+	// Mode 2027 (the default) stores a flag pair as one two-cell cluster.
+	// With it reset, line-editor-style wcwidth behavior keeps the two regional
+	// indicators separate one-cell glyphs.
 	tm := newTerm(5, 1)
 	tm.write("\x1b[?2027h")
 	tm.write("🇺🇦")
@@ -1250,6 +1250,7 @@ func TestFlagClusterWidth(t *testing.T) {
 	}
 
 	tm = newTerm(5, 1)
+	tm.write("\x1b[?2027l")
 	tm.write("🇺🇦")
 	if c := tm.s.Cursor(); c.X != 2 {
 		t.Fatalf("unclustered flag cursor = %+v, want x=2", c)

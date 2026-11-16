@@ -43,11 +43,31 @@ type screenImagePlacement struct {
 	alt         bool
 }
 
-type storedImage struct {
+type kittyFrame struct {
 	data   []byte
 	format string
 	width  int
 	height int
+	// gap is milliseconds before the next frame; -1 means gapless.
+	gap int
+}
+
+type storedImage struct {
+	// frames[0] is the root image; frame numbers in the protocol are 1-based.
+	frames  []kittyFrame
+	width   int
+	height  int
+	current int // 0-based frame index
+	play    int // 0 stopped, 2 loading, 3 running
+	loop    int // 0 unspecified (infinite), 1 infinite, n = n-1 loops
+}
+
+type virtualKey struct {
+	image, placement uint32
+}
+
+type virtualPlacement struct {
+	cols, rows int
 }
 
 type kittyTransfer struct {
@@ -67,6 +87,9 @@ type itermTransfer struct {
 // clearImages drops every transmitted image and any partial transfer.
 func (s *Screen) clearImages() {
 	s.kittyImages = nil
+	s.kittyImageNumbers = nil
+	s.nextKittyImageID = 0
+	s.kittyVirtual = nil
 	s.imageStoreBytes = 0
 	s.kittyChunk = kittyTransfer{}
 	s.itermChunk = itermTransfer{}
@@ -157,7 +180,17 @@ func imageDimensions(data []byte, format string, width, height int) (int, int, b
 // Data is not copied: the event references the caller's slice, which must not
 // be mutated after this call. Every producer here passes a freshly decoded or
 // stored buffer that the core itself never rewrites.
-func (s *Screen) emitPlacedImage(data []byte, format string, srcW, srcH, dispW, dispH, cols, rows, xoff, yoff, z int, id, placement uint32, moveCursor bool) {
+func (s *Screen) emitPlacedImage(data []byte, format string, srcW, srcH, dispW, dispH, cols, rows int, moveCursor bool) {
+	s.emitPlacedImageInfo(data, format, srcW, srcH, dispW, dispH, cols, rows, 0, 0, 0, 0, 0, moveCursor, nil)
+}
+
+// imageAnimInfo carries playback metadata attached to an animation image's
+// placement event.
+type imageAnimInfo struct {
+	current, play, loop int
+}
+
+func (s *Screen) emitPlacedImageInfo(data []byte, format string, srcW, srcH, dispW, dispH, cols, rows, xoff, yoff, z int, id, placement uint32, moveCursor bool, anim *imageAnimInfo) {
 	if cols < 1 || rows < 1 || srcW < 1 || srcH < 1 || dispW < 1 || dispH < 1 {
 		return
 	}
@@ -175,7 +208,7 @@ func (s *Screen) emitPlacedImage(data []byte, format string, srcW, srcH, dispW, 
 		s.imagePlacements = append(s.imagePlacements[:0], s.imagePlacements[1:]...)
 		s.emit(Event{Kind: EventImage, Image: &ImageEvent{Action: ImageDelete, Key: old.key}})
 	}
-	queued := s.emit(Event{Kind: EventImage, Image: &ImageEvent{
+	event := &ImageEvent{
 		Action:        ImagePut,
 		Key:           key,
 		ID:            id,
@@ -193,7 +226,13 @@ func (s *Screen) emitPlacedImage(data []byte, format string, srcW, srcH, dispW, 
 		XOffset:       xoff,
 		YOffset:       yoff,
 		Z:             z,
-	}})
+	}
+	if anim != nil {
+		event.CurrentFrame = anim.current + 1
+		event.Play = anim.play
+		event.Loop = anim.loop
+	}
+	queued := s.emit(Event{Kind: EventImage, Image: event})
 	if !queued {
 		// The application never saw this placement, so do not record an anchor
 		// it cannot match and do not move the cursor past an image that was not
@@ -421,7 +460,7 @@ func (s *Screen) placeITerm(params map[string]string, data []byte) {
 	dispW, dispH = clampImagePixels(dispW, dispH)
 	cols := min(max(ceilDiv(dispW, cellW), 1), maxImageCols)
 	rows := min(max(ceilDiv(dispH, cellH), 1), maxImageRows)
-	s.emitPlacedImage(data, "auto", srcW, srcH, dispW, dispH, cols, rows, 0, 0, 0, 0, 0, true)
+	s.emitPlacedImage(data, "auto", srcW, srcH, dispW, dispH, cols, rows, true)
 }
 
 func (s *Screen) itermDisplaySize(srcW, srcH int, params map[string]string, cellW, cellH int) (int, int) {
@@ -473,6 +512,7 @@ func itermDimension(spec string, cellPx, screenPx int) (int, bool) {
 // --- kitty graphics protocol ----------------------------------------------
 
 func (s *Screen) apcDispatch(payload []byte) {
+	s.finalizePlaceholder()
 	if len(payload) < 1 || payload[0] != 'G' {
 		return
 	}
@@ -550,6 +590,12 @@ func (s *Screen) processKitty(controls map[string]string, data []byte) {
 		action = "t"
 	}
 	q := kittyInt(controls, "q", 0)
+	if controls["i"] != "" && controls["I"] != "" {
+		// i and I name the same image in two different ways; the protocol
+		// rejects commands that specify both.
+		s.kittyReply(controls, q, "EINVAL", nil)
+		return
+	}
 	if action == "q" {
 		s.kittyQuery(controls, q)
 		return
@@ -580,6 +626,14 @@ func (s *Screen) processKitty(controls map[string]string, data []byte) {
 		s.kittyPlaceStored(controls, q)
 	case "t", "T":
 		s.kittyTransmit(controls, data, action == "T", q)
+	case "f":
+		s.kittyFrame(controls, data, q)
+	case "a":
+		s.kittyAnimate(controls, q)
+	case "c":
+		// Frame composition is a bandwidth optimisation; clients that query
+		// e=c can fall back to full animation frames, which are supported.
+		s.kittyReply(controls, q, "EINVAL", nil)
 	default:
 		s.kittyReply(controls, q, "EINVAL", nil)
 	}
@@ -619,42 +673,93 @@ func (s *Screen) kittyTransmit(controls map[string]string, data []byte, display 
 		s.kittyReply(controls, q, "EINVAL", nil)
 		return
 	}
-	id := kittyUint32(controls, "i")
+	id, number, ok := s.kittyImageRef(controls)
+	if !ok {
+		s.kittyReply(controls, q, "EINVAL", nil)
+		return
+	}
+	if number != 0 {
+		id = s.kittyNewImageID(number)
+	}
 	if id != 0 {
 		if s.kittyImages == nil {
 			s.kittyImages = map[uint32]storedImage{}
 		}
 		old := s.kittyImages[id]
-		if s.imageStoreBytes-len(old.data)+len(data) > maxStoredImageBytes {
-			s.kittyReply(controls, q, "EINVAL", nil)
+		if s.imageStoreBytes-old.bytes()+len(data) > maxStoredImageBytes {
+			s.kittyReplyID(controls, q, "EINVAL", id, number)
 			return
 		}
-		if len(old.data) != 0 {
-			s.imageStoreBytes -= len(old.data)
+		if old.bytes() != 0 {
+			s.imageStoreBytes -= old.bytes()
 			s.emitImageDelete(id, 0)
 		}
 		copied := append([]byte(nil), data...)
-		s.kittyImages[id] = storedImage{data: copied, format: imageFormat, width: w, height: h}
+		s.kittyImages[id] = storedImage{
+			frames: []kittyFrame{{
+				data: copied, format: imageFormat, width: w, height: h,
+			}},
+			width: w, height: h, current: 0,
+		}
 		s.imageStoreBytes += len(copied)
 	}
 	if display {
-		s.kittyPlace(controls, data, imageFormat, w, h)
+		s.kittyPlace(controls, data, imageFormat, w, h, id)
 	}
-	s.kittyReply(controls, q, "OK", nil)
+	s.kittyReplyID(controls, q, "OK", id, number)
+}
+
+// bytes returns the stored payload bytes for one image, including frames.
+func (im storedImage) bytes() int {
+	n := 0
+	for _, f := range im.frames {
+		n += len(f.data)
+	}
+	return n
 }
 
 func (s *Screen) kittyPlaceStored(controls map[string]string, q int) {
-	id := kittyUint32(controls, "i")
-	image, ok := s.kittyImages[id]
+	id, number, ok := s.kittyImageRef(controls)
 	if !ok {
-		s.kittyReply(controls, q, "ENOENT", nil)
+		s.kittyReply(controls, q, "EINVAL", nil)
 		return
 	}
-	s.kittyPlace(controls, image.data, image.format, image.width, image.height)
-	s.kittyReply(controls, q, "OK", nil)
+	image, found := s.kittyImages[id]
+	if !found {
+		s.kittyReplyID(controls, q, "ENOENT", id, number)
+		return
+	}
+	// Always send the root frame as the placement data so the UI can seed its
+	// frame table; CurrentFrame tells it which decoded frame to show.
+	frame := image.frame(0)
+	s.kittyPlaceFrame(controls, image, frame, id)
+	s.kittyReplyID(controls, q, "OK", id, number)
 }
 
-func (s *Screen) kittyPlace(controls map[string]string, data []byte, format string, srcW, srcH int) {
+// frame returns one frame, clamping to the root frame if the index is stale.
+func (im storedImage) frame(i int) kittyFrame {
+	if len(im.frames) == 0 {
+		return kittyFrame{}
+	}
+	if i < 0 || i >= len(im.frames) {
+		i = 0
+	}
+	return im.frames[i]
+}
+
+func (s *Screen) kittyPlaceFrame(controls map[string]string, image storedImage, frame kittyFrame, id uint32) {
+	s.kittyPlaceWithAnimation(controls, id, frame.data, frame.format, image.width, image.height, image.current, image.play, image.loop)
+}
+
+func (s *Screen) kittyPlace(controls map[string]string, data []byte, format string, srcW, srcH int, id uint32) {
+	s.kittyPlaceWithAnimation(controls, id, data, format, srcW, srcH, 0, 0, 0)
+}
+
+func (s *Screen) kittyPlaceWithAnimation(controls map[string]string, id uint32, data []byte, format string, srcW, srcH, current, play, loop int) {
+	if controls["U"] == "1" {
+		s.kittyVirtualPlace(controls, id, data, format, srcW, srcH)
+		return
+	}
 	cellW, cellH := s.imageCellSize()
 	cols := kittyInt(controls, "c", 0)
 	rows := kittyInt(controls, "r", 0)
@@ -664,9 +769,232 @@ func (s *Screen) kittyPlace(controls map[string]string, data []byte, format stri
 	yoff := kittyInt(controls, "Y", 0)
 	z := kittyInt(controls, "z", 0)
 	placement := kittyUint32(controls, "p")
-	id := kittyUint32(controls, "i")
 	move := controls["C"] != "1"
-	s.emitPlacedImage(data, format, srcW, srcH, dispW, dispH, cols, rows, xoff, yoff, z, id, placement, move)
+	s.emitPlacedImageInfo(data, format, srcW, srcH, dispW, dispH, cols, rows, xoff, yoff, z, id, placement, move, &imageAnimInfo{
+		current: current, play: play, loop: loop,
+	})
+}
+
+// kittyFrame handles animation frame transmission. Only full-canvas frames are
+// accepted; partial-frame composition is rejected with EINVAL, which clients
+// discover through the e=f/e=c feature queries.
+func (s *Screen) kittyFrame(controls map[string]string, data []byte, q int) {
+	id, number, ok := s.kittyImageRef(controls)
+	if !ok {
+		s.kittyReply(controls, q, "EINVAL", nil)
+		return
+	}
+	if id == 0 {
+		s.kittyReplyID(controls, q, "ENOENT", id, number)
+		return
+	}
+	image, found := s.kittyImages[id]
+	if !found {
+		s.kittyReplyID(controls, q, "ENOENT", id, number)
+		return
+	}
+	_, imageFormat, ok := kittyImageFormat(controls)
+	if !ok {
+		s.kittyReplyID(controls, q, "EINVAL", id, number)
+		return
+	}
+	srcW := kittyInt(controls, "s", 0)
+	srcH := kittyInt(controls, "v", 0)
+	w, h, ok := imageDimensions(data, imageFormat, srcW, srcH)
+	if !ok || w != image.width || h != image.height {
+		// Partial frames need pixel composition, which is not implemented.
+		s.kittyReplyID(controls, q, "EINVAL", id, number)
+		return
+	}
+	if kittyInt(controls, "x", 0) != 0 || kittyInt(controls, "y", 0) != 0 {
+		s.kittyReplyID(controls, q, "EINVAL", id, number)
+		return
+	}
+	frameNo := kittyInt(controls, "r", 0)
+	if frameNo < 0 || frameNo > len(image.frames)+1 {
+		s.kittyReplyID(controls, q, "EINVAL", id, number)
+		return
+	}
+	if frameNo == 0 {
+		frameNo = len(image.frames) + 1
+	}
+	idx := frameNo - 1
+	oldBytes := 0
+	if idx < len(image.frames) {
+		oldBytes = len(image.frames[idx].data)
+	}
+	if s.imageStoreBytes-oldBytes+len(data) > maxStoredImageBytes {
+		s.kittyReplyID(controls, q, "ENOSPC", id, number)
+		return
+	}
+	gap := 40
+	if idx < len(image.frames) {
+		gap = image.frames[idx].gap
+	}
+	if _, present := controls["z"]; present {
+		gap = kittyInt(controls, "z", 0)
+		if gap == 0 {
+			gap = 40
+		}
+	}
+	if frameNo == 1 && controls["z"] == "" {
+		gap = 0
+	}
+	copied := append([]byte(nil), data...)
+	frame := kittyFrame{
+		data: copied, format: imageFormat, width: w, height: h,
+		gap: gap,
+	}
+	if idx < len(image.frames) {
+		image.frames[idx] = frame
+	} else {
+		image.frames = append(image.frames, frame)
+	}
+	s.kittyImages[id] = image
+	s.imageStoreBytes += len(copied) - oldBytes
+	s.emit(Event{Kind: EventImage, Image: &ImageEvent{
+		Action:      ImageFrame,
+		ID:          id,
+		PlacementID: kittyUint32(controls, "p"),
+		Data:        data,
+		Format:      imageFormat,
+		Width:       w,
+		Height:      h,
+		ImageWidth:  image.width,
+		ImageHeight: image.height,
+		Frame:       frameNo,
+		FrameGap:    gap,
+		FrameW:      w,
+		FrameH:      h,
+	}})
+	s.kittyReplyID(controls, q, "OK", id, number)
+}
+
+// kittyAnimate handles animation control: playback state, current frame,
+// loop count and frame gaps.
+func (s *Screen) kittyAnimate(controls map[string]string, q int) {
+	id, number, ok := s.kittyImageRef(controls)
+	if !ok {
+		s.kittyReply(controls, q, "EINVAL", nil)
+		return
+	}
+	image, found := s.kittyImages[id]
+	if !found {
+		s.kittyReplyID(controls, q, "ENOENT", id, number)
+		return
+	}
+	play := -1
+	loop := -1
+	frameGap := -2
+	frameNo := 0
+	if _, present := controls["s"]; present {
+		play = kittyInt(controls, "s", 0)
+		if play != 1 && play != 2 && play != 3 {
+			s.kittyReplyID(controls, q, "EINVAL", id, number)
+			return
+		}
+		image.play = play
+	}
+	if _, present := controls["v"]; present {
+		loop = kittyInt(controls, "v", 0)
+		if loop < 0 {
+			loop = 0
+		}
+		image.loop = loop
+	}
+	if _, present := controls["r"]; present {
+		frameNo = kittyInt(controls, "r", 0)
+		if frameNo < 1 || frameNo > len(image.frames) {
+			s.kittyReplyID(controls, q, "EINVAL", id, number)
+			return
+		}
+		if _, presentGap := controls["z"]; presentGap {
+			gap := kittyInt(controls, "z", 0)
+			if gap == 0 {
+				gap = 40
+			}
+			image.frames[frameNo-1].gap = gap
+			frameGap = gap
+		}
+	}
+	if _, present := controls["c"]; present {
+		current := kittyInt(controls, "c", 0)
+		if current < 1 || current > len(image.frames) {
+			s.kittyReplyID(controls, q, "EINVAL", id, number)
+			return
+		}
+		image.current = current - 1
+	}
+	s.kittyImages[id] = image
+	current := image.current + 1
+	if len(image.frames) == 0 {
+		current = 0
+	}
+	s.emit(Event{Kind: EventImage, Image: &ImageEvent{
+		Action:       ImageAnimate,
+		ID:           id,
+		Play:         play,
+		Loop:         loop,
+		CurrentFrame: current,
+		Frame:        frameNo,
+		FrameGap:     frameGap,
+	}})
+	// Kitty sends no acknowledgement for a successful animation-control
+	// command, and clients such as kitten icat do not read one. Replying OK
+	// would leave the bytes echoing in the shell after the client exits.
+}
+
+func kittyImageFormat(controls map[string]string) (format int, imageFormat string, ok bool) {
+	switch kittyInt(controls, "f", 32) {
+	case 24:
+		return 24, "rgb", true
+	case 32:
+		return 32, "rgba", true
+	case 100:
+		return 100, "png", true
+	default:
+		return 0, "", false
+	}
+}
+
+// kittyVirtualPlace records a U=1 placement and sends its source to the
+// application. Nothing is painted until a U+10EEEE placeholder cell references
+// the id.
+func (s *Screen) kittyVirtualPlace(controls map[string]string, id uint32, data []byte, format string, srcW, srcH int) {
+	if id == 0 {
+		return
+	}
+	cellW, cellH := s.imageCellSize()
+	cols := kittyInt(controls, "c", 0)
+	rows := kittyInt(controls, "r", 0)
+	if cols <= 0 {
+		cols = max(ceilDiv(srcW, cellW), 1)
+	}
+	if rows <= 0 {
+		rows = max(ceilDiv(srcH, cellH), 1)
+	}
+	cols = min(cols, maxImageCols)
+	rows = min(rows, maxImageRows)
+	placement := kittyUint32(controls, "p")
+	if s.kittyVirtual == nil {
+		s.kittyVirtual = make(map[virtualKey]virtualPlacement)
+	}
+	key := virtualKey{image: id, placement: placement}
+	if _, ok := s.kittyVirtual[key]; !ok && len(s.kittyVirtual) >= maxImagePlacements {
+		return
+	}
+	s.kittyVirtual[key] = virtualPlacement{cols: cols, rows: rows}
+	s.emit(Event{Kind: EventImage, Image: &ImageEvent{
+		Action:      ImageVirtual,
+		ID:          id,
+		PlacementID: placement,
+		Data:        data,
+		Format:      format,
+		Width:       srcW,
+		Height:      srcH,
+		Cols:        cols,
+		Rows:        rows,
+	}})
 }
 
 func (s *Screen) kittyDisplaySize(srcW, srcH, c, r, cellW, cellH int) (dispW, dispH, cols, rows int) {
@@ -700,16 +1028,45 @@ func (s *Screen) kittyDelete(controls map[string]string, q int) {
 		s.clearImages()
 		s.emitImageDeleteAll()
 	case "i", "I":
-		id := kittyUint32(controls, "i")
-		if image, ok := s.kittyImages[id]; ok {
-			s.imageStoreBytes -= len(image.data)
-			delete(s.kittyImages, id)
+		id, _, ok := s.kittyImageRef(controls)
+		if !ok {
+			s.kittyReply(controls, q, "EINVAL", nil)
+			return
 		}
-		s.emitImageDelete(id, 0)
+		placement := kittyUint32(controls, "p")
+		if id != 0 {
+			if image, found := s.kittyImages[id]; found {
+				s.imageStoreBytes -= image.bytes()
+				delete(s.kittyImages, id)
+			}
+			for n, mapped := range s.kittyImageNumbers {
+				if mapped == id {
+					delete(s.kittyImageNumbers, n)
+				}
+			}
+			for key := range s.kittyVirtual {
+				if key.image == id && (placement == 0 || key.placement == placement) {
+					delete(s.kittyVirtual, key)
+				}
+			}
+			s.emitImageDelete(id, placement)
+		}
+		// Deletion, like animation control, is acknowledged only on failure.
+		return
 	case "p", "P":
-		s.emitImageDelete(kittyUint32(controls, "i"), kittyUint32(controls, "p"))
+		id, _, ok := s.kittyImageRef(controls)
+		if !ok {
+			s.kittyReply(controls, q, "EINVAL", nil)
+			return
+		}
+		if id != 0 {
+			s.emitImageDelete(id, kittyUint32(controls, "p"))
+		}
+		return
+	default:
+		s.kittyReply(controls, q, "EINVAL", nil)
+		return
 	}
-	s.kittyReply(controls, q, "OK", nil)
 }
 
 func (s *Screen) kittyQuery(controls map[string]string, q int) {
@@ -719,6 +1076,9 @@ func (s *Screen) kittyQuery(controls map[string]string, q int) {
 			extra = append(extra, "e="+e)
 			if controls["C"] == "1" {
 				extra = append(extra, "C=1")
+			}
+			if controls["U"] == "1" {
+				extra = append(extra, "U=1")
 			}
 		}
 		s.kittyReply(controls, q, "OK", extra)
@@ -733,7 +1093,7 @@ func (s *Screen) kittyQuery(controls map[string]string, q int) {
 
 func kittySupportsAction(action string) bool {
 	switch action {
-	case "t", "T", "p", "d":
+	case "t", "T", "p", "d", "f", "a":
 		return true
 	default:
 		return false
@@ -753,6 +1113,59 @@ func (s *Screen) kittyReply(controls map[string]string, q int, message string, e
 	}
 	fields = append(fields, extra...)
 	s.replyf("\x1b_G%s;%s\x1b\\", strings.Join(fields, ","), message)
+}
+
+// kittyReplyID echoes the effective image id and, when the request used an
+// image number, that number. A number creation reply therefore carries both the
+// assigned id and the client's number, as the protocol requires.
+func (s *Screen) kittyReplyID(controls map[string]string, q int, message string, id, number uint32) {
+	if q == 2 || (q == 1 && message == "OK") {
+		return
+	}
+	fields := make([]string, 0, 4)
+	if id != 0 {
+		fields = append(fields, "i="+strconv.FormatUint(uint64(id), 10))
+	}
+	if number != 0 {
+		fields = append(fields, "I="+strconv.FormatUint(uint64(number), 10))
+	}
+	if placement := kittyInt(controls, "p", 0); placement != 0 {
+		fields = append(fields, "p="+strconv.Itoa(placement))
+	}
+	s.replyf("\x1b_G%s;%s\x1b\\", strings.Join(fields, ","), message)
+}
+
+// kittyImageRef resolves the kitty image reference. A command normally uses
+// either the image id key i or the image number key I; both at once is invalid.
+// For a number the newest image created with it is returned, or 0 if none.
+func (s *Screen) kittyImageRef(controls map[string]string) (id, number uint32, ok bool) {
+	id = kittyUint32(controls, "i")
+	number = kittyUint32(controls, "I")
+	if id != 0 && number != 0 {
+		return 0, 0, false
+	}
+	if number != 0 {
+		id = s.kittyImageNumbers[number]
+	}
+	return id, number, true
+}
+
+// kittyNewImageID allocates an image id for a client-supplied image number and
+// records it as the newest image for that number.
+func (s *Screen) kittyNewImageID(number uint32) uint32 {
+	if s.kittyImageNumbers == nil {
+		s.kittyImageNumbers = make(map[uint32]uint32)
+	}
+	for {
+		s.nextKittyImageID++
+		if s.nextKittyImageID == 0 {
+			s.nextKittyImageID = 1
+		}
+		if _, used := s.kittyImages[s.nextKittyImageID]; !used {
+			s.kittyImageNumbers[number] = s.nextKittyImageID
+			return s.nextKittyImageID
+		}
+	}
 }
 
 func kittyUint32(controls map[string]string, key string) uint32 {

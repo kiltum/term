@@ -231,7 +231,7 @@ func (s *Screen) dcsSixel(params, data []byte) {
 	cellW, cellH := s.imageCellSize()
 	cols := min(max(ceilDiv(w, cellW), 1), maxImageCols)
 	rows := min(max(ceilDiv(h, cellH), 1), maxImageRows)
-	s.emitPlacedImage(rgba, "rgba", w, h, w, h, cols, rows, 0, 0, 0, 0, 0, true)
+	s.emitPlacedImage(rgba, "rgba", w, h, w, h, cols, rows, true)
 }
 
 // splitSixelDCS recognizes a sixel DCS body and separates its introducer

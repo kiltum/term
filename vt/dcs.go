@@ -26,6 +26,7 @@ var dcsTermcaps = map[string]string{
 // graphics (a parameter list followed by the final byte 'q'). Every other DCS
 // family (DECUDK, xterm capabilities, ...) is ignored.
 func (s *Screen) dcsDispatch(payload []byte) {
+	s.finalizePlaceholder()
 	if len(payload) == 0 {
 		return
 	}

@@ -1,6 +1,8 @@
 package ui
 
 import (
+	"time"
+
 	"gioui.org/layout"
 	"gioui.org/op"
 
@@ -20,6 +22,7 @@ func (a *appState) drawPane(gtx layout.Context, p *paneState, active bool) []vt.
 	old := a.paneState
 	a.paneState = p
 	defer func() { a.paneState = old }()
+	p.tickAnimations(gtx)
 
 	var (
 		events   []vt.Event
@@ -92,6 +95,7 @@ func (a *appState) drawPane(gtx layout.Context, p *paneState, active bool) []vt.
 			gtx.Execute(op.InvalidateCmd{At: nextBlink(gtx.Now)})
 		}
 		images := p.renderImages(sc, sb)
+		virtual := p.renderVirtualImages()
 		// Copy the visible window under the lock, then draw outside it.
 		snap = sc.FillRenderSnapshot(&p.snap, p.scrollOffset, viewRows)
 		drawView = render.View{
@@ -102,10 +106,62 @@ func (a *appState) drawPane(gtx layout.Context, p *paneState, active bool) []vt.
 			Search:         p.searchMatches,
 			SearchCurrent:  searchCurrent,
 			Images:         images,
+			VirtualImages:  virtual,
 		}
 	})
 	if snap != nil {
 		p.rnd.Draw(snap, damage, drawView)
 	}
 	return events
+}
+
+// tickAnimations advances terminal-driven kitty animations for a visible pane
+// and schedules the next repaint. Hidden tabs are not ticked; when they become
+// visible the loop catches up (bounded to avoid a long stall after a pause).
+func (p *paneState) tickAnimations(gtx layout.Context) {
+	now := gtx.Now
+	for id, anim := range p.animations {
+		if anim.play != 2 && anim.play != 3 || len(anim.frames) < 2 {
+			continue
+		}
+		if anim.next.IsZero() {
+			anim.next = now.Add(anim.delay())
+		}
+		changed := false
+		for steps := 0; steps < 64 && !anim.next.IsZero() && !now.Before(anim.next); steps++ {
+			switch {
+			case anim.current+1 < len(anim.frames):
+				anim.current++
+			case anim.play == 2:
+				// Loading mode: wait at the last frame for more data.
+				anim.next = time.Time{}
+			default:
+				if anim.loop > 1 {
+					anim.loopsDone++
+					if anim.loopsDone >= anim.loop-1 {
+						anim.play = 1
+						anim.next = time.Time{}
+						break
+					}
+				}
+				anim.current = 0
+			}
+			if anim.next.IsZero() {
+				break
+			}
+			changed = true
+			delay := anim.delay()
+			if delay <= 0 {
+				anim.next = now
+			} else {
+				anim.next = now.Add(delay)
+			}
+		}
+		if changed {
+			p.refreshAnimation(id)
+		}
+		if !anim.next.IsZero() {
+			gtx.Execute(op.InvalidateCmd{At: anim.next})
+		}
+	}
 }
