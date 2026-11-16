@@ -70,7 +70,9 @@ Settings cover:
   a kitty `.conf`, Ghostty `.toml`, YAML, iTerm2 `.itermcolors` or Apple
   Terminal `.terminal` theme instead. Inline color keys override the selected
   theme; `selection` sets the highlight accent.
-- **Window and shell** — `[window] title/width/height/quit-on-last-close`,
+- **Window, tabs and shell** — `[window] title/width/height/quit-on-last-close`,
+  `[tabbar] font-family/font-file/font-index/font-size`,
+  `[tabbar.colors] foreground/background/active-background/accent`,
   `[shell] program/args/working-directory`, `[env]`, `[cursor] style/blink`.
 - **Behavior** — `scrollback`, `scroll-multiplier`, `[selection]
   copy-on-select/clear-on-copy/word-chars`, `[clipboard] osc52`,

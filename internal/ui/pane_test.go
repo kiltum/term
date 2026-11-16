@@ -4,6 +4,11 @@ import (
 	"image"
 	"image/color"
 	"testing"
+
+	"gioui.org/layout"
+	"golang.org/x/image/font/gofont/gomono"
+
+	"github.com/kiltum/term/vt"
 )
 
 func TestTabLayoutSplitsAndGaps(t *testing.T) {
@@ -100,7 +105,9 @@ func TestRenderTabBarAndHitTesting(t *testing.T) {
 	bg := color.NRGBA{R: 20, G: 20, B: 20, A: 255}
 	fg := color.NRGBA{R: 230, G: 230, B: 230, A: 255}
 	accent := color.NRGBA{R: 59, G: 130, B: 246, A: 255}
-	img := renderTabBar(300, 26, []string{"zsh", "vim — main.go"}, 1, bg, fg, accent)
+	img := renderTabBar(300, 26, []string{"zsh", "vim — main.go"}, 1, tabBarStyle{
+		bg: bg, fg: fg, activeBG: color.NRGBA{R: 45, G: 45, B: 45, A: 255}, accent: accent,
+	})
 	if got := img.Bounds().Size(); got != (image.Point{X: 300, Y: 26}) {
 		t.Fatalf("tab bar size = %v", got)
 	}
@@ -180,5 +187,51 @@ func TestCloseLastTabClearsActivePane(t *testing.T) {
 	}
 	if app.paneState != nil {
 		t.Fatalf("active pane = %p, want nil", app.paneState)
+	}
+}
+
+func TestTabBarStyleOverrides(t *testing.T) {
+	a := newTestApp()
+	a.opts.BackgroundColor = vt.RGBColor(1, 2, 3)
+	a.opts.ForegroundColor = vt.RGBColor(4, 5, 6)
+	a.opts.TabBar = TabBarOptions{
+		FontSize:         13,
+		Foreground:       vt.RGBColor(10, 11, 12),
+		Background:       vt.RGBColor(20, 21, 22),
+		ActiveBackground: vt.RGBColor(30, 31, 32),
+		Accent:           vt.RGBColor(40, 41, 42),
+	}
+	a.tabBarH = 26
+	style := a.tabBarStyle(layout.Context{})
+	if style.bg != (color.NRGBA{R: 20, G: 21, B: 22, A: 255}) ||
+		style.fg != (color.NRGBA{R: 10, G: 11, B: 12, A: 255}) ||
+		style.activeBG != (color.NRGBA{R: 30, G: 31, B: 32, A: 255}) ||
+		style.accent != (color.NRGBA{R: 40, G: 41, B: 42, A: 255}) {
+		t.Fatalf("style = %+v", style)
+	}
+	if style.fontPx != 13 {
+		t.Fatalf("fontPx = %d, want 13", style.fontPx)
+	}
+
+	a.opts.TabBar.FontSize = 0
+	if got := a.tabBarFontPx(layout.Context{}); got != 14 {
+		t.Fatalf("auto fontPx = %d, want 14", got)
+	}
+}
+
+func TestTabBarCustomFontFace(t *testing.T) {
+	a := newTestApp()
+	a.opts.TabBar.FontData = gomono.TTF
+	face := a.tabFace(12)
+	if face == nil {
+		t.Fatal("custom tab bar font did not produce a face")
+	}
+	_ = face.Close()
+
+	a = newTestApp()
+	a.opts.TabBar.FontData = []byte("not a font")
+	if face := a.tabFace(12); face != nil {
+		_ = face.Close()
+		t.Fatal("invalid tab bar font produced a face")
 	}
 }

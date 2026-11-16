@@ -188,6 +188,13 @@ in `vt`, `internal/*` and esctest2; this file is the interactive layer.
       it stays readable on light and dark themes.
 - [ ] `[window] title/width/height`, `[shell] program/args/working-directory`
       and `[env]` entries take effect; `-e` overrides the shell section.
+- [ ] `[tabbar] font-family = "Menlo"` (or another installed family) changes
+      only the tab labels, not terminal text; `font-size` changes their size
+      and `font-file`/`font-index` load a file/collection. Empty family/file
+      follows the terminal font.
+- [ ] `[tabbar.colors] foreground/background/active-background/accent` change
+      only the tab strip; empty values follow the theme and selection accent.
+      An invalid tab bar color, font size or font index fails startup.
 - [ ] `[cursor] style/blink`, `scroll-multiplier`, `[selection]
       copy-on-select` and `clear-on-copy` behave.
 - [ ] Unknown TOML keys, invalid colors, an unknown theme name and a missing

@@ -91,6 +91,16 @@ func main() {
 		fmt.Fprintf(os.Stderr, "term: %v\n", err)
 		os.Exit(1)
 	}
+	// Tab labels inherit the terminal font unless the [tabbar] section names
+	// its own family or file.
+	tabFont := font
+	if cfg.TabBar.FontFamily != "" || cfg.TabBar.FontFile != "" {
+		tabFont, err = resolveFontParts(cfg.TabBar.FontFamily, cfg.TabBar.FontFile, cfg.TabBar.FontIndex, *configPath)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "term: tabbar font: %v\n", err)
+			os.Exit(1)
+		}
+	}
 	fallbackFaces, err := fonts.Fallbacks(cfg.FallbackFonts, cfg.FontFallback)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "term: %v\n", err)
@@ -133,6 +143,15 @@ func main() {
 		SearchCase:           cfg.Search.Case,
 		BackgroundColor:      mustColor(cfg.Theme.Background),
 		ForegroundColor:      mustColor(cfg.Theme.Foreground),
+		TabBar: ui.TabBarOptions{
+			FontData:         tabFont.Data,
+			FontIndex:        tabFont.Index,
+			FontSize:         unit.Sp(cfg.TabBar.FontSize),
+			Foreground:       mustColor(cfg.TabBar.Colors.Foreground),
+			Background:       mustColor(cfg.TabBar.Colors.Background),
+			ActiveBackground: mustColor(cfg.TabBar.Colors.ActiveBackground),
+			Accent:           mustColor(cfg.TabBar.Colors.Accent),
+		},
 	}
 
 	opts.PasteMaxBytes = cfg.Paste.MaxBytes
@@ -367,19 +386,23 @@ func mustColor(spec string) vt.Color {
 // resolveFont loads the configured font, or returns the zero Face for the
 // embedded default. Relative font files are resolved against the config file.
 func resolveFont(cfg config.Config, configPath string) (fonts.Face, error) {
-	if cfg.FontFamily == "" && cfg.FontFile == "" {
-		// Both empty selects the embedded Go Mono in the renderer.
-		return fonts.Face{}, nil
-	}
-	file := cfg.FontFile
-	if file != "" && !filepath.IsAbs(file) {
-		file = filepath.Join(configDir(configPath), file)
-	}
-	face, err := fonts.Resolve(cfg.FontFamily, file, cfg.FontIndex)
+	face, err := resolveFontParts(cfg.FontFamily, cfg.FontFile, cfg.FontIndex, configPath)
 	if err != nil {
 		return fonts.Face{}, fmt.Errorf("font: %w", err)
 	}
 	return face, nil
+}
+
+// resolveFontParts loads one family/file/index selection. Empty family and
+// file select the embedded Go Mono.
+func resolveFontParts(family, file string, index int, configPath string) (fonts.Face, error) {
+	if family == "" && file == "" {
+		return fonts.Face{}, nil
+	}
+	if file != "" && !filepath.IsAbs(file) {
+		file = filepath.Join(configDir(configPath), file)
+	}
+	return fonts.Resolve(family, file, index)
 }
 
 // mergedEnv overlays config values on the current environment.

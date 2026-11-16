@@ -26,6 +26,7 @@ import (
 	"gioui.org/op"
 	"gioui.org/op/paint"
 	"gioui.org/unit"
+	"golang.org/x/image/font/opentype"
 
 	"github.com/kiltum/term/internal/input"
 	"github.com/kiltum/term/internal/keybind"
@@ -121,6 +122,24 @@ type Options struct {
 	// zero value uses a neutral dark chrome.
 	BackgroundColor vt.Color
 	ForegroundColor vt.Color
+	// TabBar overrides tab strip typography and colors. Zero values inherit
+	// the terminal font/theme.
+	TabBar TabBarOptions
+}
+
+// TabBarOptions configures the tab strip. It is independent of the terminal
+// font settings so tab labels can use a different face.
+type TabBarOptions struct {
+	// FontData is the parsed font file for tab labels; nil uses Go Mono.
+	FontData  []byte
+	FontIndex int
+	// FontSize is the label size in sp; zero derives it from the bar height.
+	FontSize unit.Sp
+	// Colors override the tab strip; the zero value follows the theme.
+	Foreground       vt.Color
+	Background       vt.Color
+	ActiveBackground vt.Color
+	Accent           vt.Color
 }
 
 // imagePlacement is one decoded inline image. row is monotonic (scrollback
@@ -193,8 +212,12 @@ type appState struct {
 	// bindings is the parsed shortcut table consulted before key routing.
 	bindings []keybind.Binding
 
-	// tabBar caches the rendered tab strip.
-	tabBar tabBarCache
+	// tabBar caches the rendered tab strip; tabFont is parsed once from
+	// Options.TabBar.FontData.
+	tabBar       tabBarCache
+	tabFont      *opentype.Font
+	tabFontErr   error
+	tabFontReady bool
 
 	// Scrollback search dialogs and results are window-level; the matches
 	// themselves live on the pane that produced them.

@@ -1,9 +1,11 @@
 package ui
 
 import (
+	"fmt"
 	"image"
 	"image/color"
 	"image/draw"
+	"log/slog"
 	"slices"
 	"sync"
 
@@ -19,17 +21,30 @@ import (
 )
 
 // tabBarCache keeps the last rendered tab strip. The strip changes only when a
-// tab, title, size or theme changes, so steady-state frames reuse the image.
+// tab, title, size or style changes, so steady-state frames reuse the image.
 type tabBarCache struct {
-	img    *image.RGBA
-	width  int
-	height int
-	active int
-	bg     color.NRGBA
-	fg     color.NRGBA
-	accent color.NRGBA
-	labels []string
-	valid  bool
+	img      *image.RGBA
+	width    int
+	height   int
+	active   int
+	fontPx   int
+	bg       color.NRGBA
+	fg       color.NRGBA
+	activeBG color.NRGBA
+	accent   color.NRGBA
+	labels   []string
+	valid    bool
+}
+
+// tabBarStyle is the resolved appearance of one tab strip frame. face is set
+// only when the strip is redrawn.
+type tabBarStyle struct {
+	bg       color.NRGBA
+	fg       color.NRGBA
+	activeBG color.NRGBA
+	accent   color.NRGBA
+	fontPx   int
+	face     font.Face
 }
 
 var (
@@ -38,11 +53,69 @@ var (
 	tabFontErr  error
 )
 
+// loadTabFont parses the embedded Go Mono font used when no tab bar font is
+// configured.
 func loadTabFont() (*opentype.Font, error) {
 	tabFontOnce.Do(func() {
 		tabFont, tabFontErr = opentype.Parse(gomono.TTF)
 	})
 	return tabFont, tabFontErr
+}
+
+// loadedTabFont parses the configured tab bar font once. Empty FontData
+// inherits the embedded Go Mono.
+func (a *appState) loadedTabFont() (*opentype.Font, error) {
+	if a.tabFontReady {
+		return a.tabFont, a.tabFontErr
+	}
+	a.tabFontReady = true
+	data := a.opts.TabBar.FontData
+	if len(data) == 0 {
+		a.tabFont, a.tabFontErr = loadTabFont()
+		return a.tabFont, a.tabFontErr
+	}
+	coll, err := opentype.ParseCollection(data)
+	if err != nil {
+		a.tabFontErr = fmt.Errorf("tab bar font: %w", err)
+		return nil, a.tabFontErr
+	}
+	index := a.opts.TabBar.FontIndex
+	if index < 0 || index >= coll.NumFonts() {
+		a.tabFontErr = fmt.Errorf("tab bar font index %d out of range (%d face(s))", index, coll.NumFonts())
+		return nil, a.tabFontErr
+	}
+	a.tabFont, a.tabFontErr = coll.Font(index)
+	return a.tabFont, a.tabFontErr
+}
+
+// tabFace creates a face at px device pixels. The caller closes it after
+// drawing; nil is returned when the font is unusable, in which case labels are
+// skipped but the strip chrome still renders.
+func (a *appState) tabFace(px int) font.Face {
+	f, err := a.loadedTabFont()
+	if err != nil {
+		slog.Warn("tab bar font", "err", err)
+		return nil
+	}
+	face, err := opentype.NewFace(f, &opentype.FaceOptions{
+		Size:    float64(px),
+		DPI:     72,
+		Hinting: font.HintingFull,
+	})
+	if err != nil {
+		slog.Warn("tab bar font face", "err", err)
+		return nil
+	}
+	return face
+}
+
+// tabBarFontPx resolves the label size in device pixels. Zero in the config
+// derives it from the bar height.
+func (a *appState) tabBarFontPx(gtx layout.Context) int {
+	if size := a.opts.TabBar.FontSize; size > 0 {
+		return max(6, gtx.Sp(size))
+	}
+	return max(9, int(float64(a.tabBarH)*0.55))
 }
 
 func chromeBackground(c vt.Color) color.NRGBA {
@@ -78,26 +151,61 @@ func tabLabels(tabs []*tabState) []string {
 	return labels
 }
 
+// tabBarStyle resolves theme and config overrides. The face is left nil so a
+// cached strip does not allocate a font face every frame.
+func (a *appState) tabBarStyle(gtx layout.Context) tabBarStyle {
+	bg := chromeBackground(a.opts.BackgroundColor)
+	if c := a.opts.TabBar.Background; c.Mode == vt.ColorRGB {
+		bg = color.NRGBA{R: c.R, G: c.G, B: c.B, A: 255}
+	}
+	fg := chromeForeground(a.opts.ForegroundColor)
+	if c := a.opts.TabBar.Foreground; c.Mode == vt.ColorRGB {
+		fg = color.NRGBA{R: c.R, G: c.G, B: c.B, A: 255}
+	}
+	activeBG := blend(bg, color.NRGBA{R: 0xff, G: 0xff, B: 0xff, A: 255}, 0.10)
+	if c := a.opts.TabBar.ActiveBackground; c.Mode == vt.ColorRGB {
+		activeBG = color.NRGBA{R: c.R, G: c.G, B: c.B, A: 255}
+	}
+	accent := color.NRGBA{R: 0x3b, G: 0x82, B: 0xf6, A: 255}
+	if c := a.opts.SelectionColor; c.Mode == vt.ColorRGB {
+		accent = color.NRGBA{R: c.R, G: c.G, B: c.B, A: 255}
+	}
+	if c := a.opts.TabBar.Accent; c.Mode == vt.ColorRGB {
+		accent = color.NRGBA{R: c.R, G: c.G, B: c.B, A: 255}
+	}
+	return tabBarStyle{
+		bg:       bg,
+		fg:       fg,
+		activeBG: activeBG,
+		accent:   accent,
+		fontPx:   a.tabBarFontPx(gtx),
+	}
+}
+
 // paintTabBar composites the tab strip at the top of the window.
 func (a *appState) paintTabBar(gtx layout.Context, width int) {
 	if a.tabBarH <= 0 || width <= 0 || len(a.tabs) == 0 {
 		return
 	}
-	bg := chromeBackground(a.opts.BackgroundColor)
-	fg := chromeForeground(a.opts.ForegroundColor)
-	accent := color.NRGBA{R: 0x3b, G: 0x82, B: 0xf6, A: 255}
-	if c := a.opts.SelectionColor; c.Mode == vt.ColorRGB {
-		accent = color.NRGBA{R: c.R, G: c.G, B: c.B, A: 255}
-	}
 	labels := tabLabels(a.tabs)
+	style := a.tabBarStyle(gtx)
 	cache := &a.tabBar
-	if !cache.valid || cache.width != width || cache.height != a.tabBarH ||
-		cache.active != a.activeTab || cache.bg != bg || cache.fg != fg ||
-		cache.accent != accent || !slices.Equal(cache.labels, labels) {
-		cache.img = renderTabBar(width, a.tabBarH, labels, a.activeTab, bg, fg, accent)
+	needs := !cache.valid || cache.width != width || cache.height != a.tabBarH ||
+		cache.active != a.activeTab || cache.fontPx != style.fontPx ||
+		cache.bg != style.bg || cache.fg != style.fg ||
+		cache.activeBG != style.activeBG || cache.accent != style.accent ||
+		!slices.Equal(cache.labels, labels)
+	if needs {
+		style.face = a.tabFace(style.fontPx)
+		cache.img = renderTabBar(width, a.tabBarH, labels, a.activeTab, style)
+		if style.face != nil {
+			_ = style.face.Close()
+		}
 		cache.width, cache.height = width, a.tabBarH
 		cache.active = a.activeTab
-		cache.bg, cache.fg, cache.accent = bg, fg, accent
+		cache.fontPx = style.fontPx
+		cache.bg, cache.fg = style.bg, style.fg
+		cache.activeBG, cache.accent = style.activeBG, style.accent
 		cache.labels = slices.Clone(labels)
 		cache.valid = true
 	}
@@ -105,7 +213,7 @@ func (a *appState) paintTabBar(gtx layout.Context, width int) {
 	paint.PaintOp{}.Add(gtx.Ops)
 }
 
-func renderTabBar(width, height int, labels []string, active int, bg, fg, accent color.NRGBA) *image.RGBA {
+func renderTabBar(width, height int, labels []string, active int, style tabBarStyle) *image.RGBA {
 	if width < 1 {
 		width = 1
 	}
@@ -113,8 +221,9 @@ func renderTabBar(width, height int, labels []string, active int, bg, fg, accent
 		height = 1
 	}
 	img := image.NewRGBA(image.Rect(0, 0, width, height))
+	bg, fg := style.bg, style.fg
+	activeBG, accent := style.activeBG, style.accent
 	inactive := blend(bg, color.NRGBA{R: 0xff, G: 0xff, B: 0xff, A: 255}, 0.035)
-	activeBG := blend(bg, color.NRGBA{R: 0xff, G: 0xff, B: 0xff, A: 255}, 0.10)
 	draw.Draw(img, img.Bounds(), image.NewUniform(inactive), image.Point{}, draw.Src)
 	if len(labels) == 0 {
 		return img
@@ -127,23 +236,7 @@ func renderTabBar(width, height int, labels []string, active int, bg, fg, accent
 		tabW = 24
 	}
 	pad := max(6, height/4)
-
-	faceSize := float64(height) * 0.55
-	if faceSize < 9 {
-		faceSize = 9
-	}
-	f, err := loadTabFont()
-	var face font.Face
-	if err == nil {
-		face, err = opentype.NewFace(f, &opentype.FaceOptions{
-			Size:    faceSize,
-			DPI:     72,
-			Hinting: font.HintingFull,
-		})
-	}
-	if err == nil && face != nil {
-		defer func() { _ = face.Close() }()
-	}
+	face := style.face
 	for i, label := range labels {
 		x := i * tabW
 		if x >= width {

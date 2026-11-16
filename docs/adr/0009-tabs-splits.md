@@ -53,8 +53,11 @@ Two constraints shape the design:
 - Each pane has a renderer image and a snapshot, so memory grows with visible
   and hidden panes. The caps already bound images per pane; the number of panes
   is user-controlled and a future layout limit can cap it.
-- The tab bar is drawn as a small RGBA strip with Go Mono labels, keeping the
-  UI independent of Gio's text API and testable with pixel assertions.
+- The tab bar is drawn as a small RGBA strip with a configurable face (Go Mono
+  by default, or the terminal font when inherited), keeping the UI independent
+  of Gio's text API and testable with pixel assertions. `[tabbar]` and
+  `[tabbar.colors]` own its font and colors so they never intersect the
+  terminal's font keys.
 - Draggable divider ratios, layout profiles and per-pane font sizes remain
   future work. The tree stores ratios, so adding divider drags does not change
   the model.

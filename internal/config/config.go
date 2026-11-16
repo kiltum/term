@@ -70,6 +70,32 @@ type Window struct {
 	QuitOnLastClose bool `toml:"quit-on-last-close"`
 }
 
+// TabBar controls the tab strip's typography. Font family/file/index and size
+// are independent of the terminal's main font settings.
+type TabBar struct {
+	// FontFamily is an installed family for tab labels. When both FontFamily
+	// and FontFile are empty, the terminal font is inherited.
+	FontFamily string `toml:"font-family"`
+	// FontFile is a font file path for tab labels and overrides FontFamily.
+	FontFile string `toml:"font-file"`
+	// FontIndex selects a face in a .ttc/.otc collection.
+	FontIndex int `toml:"font-index"`
+	// FontSize is the label size in sp. Zero derives it from the tab bar
+	// height.
+	FontSize int `toml:"font-size"`
+	// Colors overrides the tab strip colors.
+	Colors TabBarColors `toml:"colors"`
+}
+
+// TabBarColors overrides the tab strip's default colors. Empty values follow
+// the terminal theme and selection accent.
+type TabBarColors struct {
+	Foreground       string `toml:"foreground"`
+	Background       string `toml:"background"`
+	ActiveBackground string `toml:"active-background"`
+	Accent           string `toml:"accent"`
+}
+
 // Shell selects the program started in the terminal.
 type Shell struct {
 	// Program is the shell executable. Empty uses $SHELL (or /bin/sh); -e
@@ -162,6 +188,7 @@ type Config struct {
 	ScrollMultiplier float64 `toml:"scroll-multiplier"`
 
 	Window Window            `toml:"window"`
+	TabBar TabBar            `toml:"tabbar"`
 	Shell  Shell             `toml:"shell"`
 	Env    map[string]string `toml:"env"`
 	// Keybindings is the resolved key-spec -> action table. In TOML the
@@ -598,6 +625,15 @@ func (c Config) Validate() error {
 	if c.FontFile == "" && c.FontIndex != 0 {
 		return fmt.Errorf("config: font-index only applies with font-file")
 	}
+	if c.TabBar.FontSize != 0 && (c.TabBar.FontSize < 6 || c.TabBar.FontSize > 200) {
+		return fmt.Errorf("config: tabbar.font-size must be 0 or between 6 and 200, got %d", c.TabBar.FontSize)
+	}
+	if c.TabBar.FontIndex < 0 || c.TabBar.FontIndex > 1000 {
+		return fmt.Errorf("config: tabbar.font-index must be between 0 and 1000, got %d", c.TabBar.FontIndex)
+	}
+	if c.TabBar.FontFile == "" && c.TabBar.FontIndex != 0 {
+		return fmt.Errorf("config: tabbar.font-index only applies with tabbar.font-file")
+	}
 	if len(c.FallbackFonts) > 16 {
 		return fmt.Errorf("config: fallback-fonts supports at most 16 families, got %d", len(c.FallbackFonts))
 	}
@@ -694,7 +730,14 @@ func (c Config) Validate() error {
 		{"theme.background", c.Theme.Background},
 		{"theme.cursor", c.Theme.Cursor},
 		{"theme.selection", c.Theme.Selection},
+		{"tabbar.colors.foreground", c.TabBar.Colors.Foreground},
+		{"tabbar.colors.background", c.TabBar.Colors.Background},
+		{"tabbar.colors.active-background", c.TabBar.Colors.ActiveBackground},
+		{"tabbar.colors.accent", c.TabBar.Colors.Accent},
 	} {
+		if strings.HasPrefix(spec.name, "tabbar.") && spec.value == "" {
+			continue
+		}
 		if _, ok := vt.ParseColor(spec.value); !ok {
 			return fmt.Errorf("config: %s: invalid color %q", spec.name, spec.value)
 		}

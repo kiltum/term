@@ -296,3 +296,68 @@ func TestThemeSelectionColor(t *testing.T) {
 		t.Fatal("invalid selection color was accepted")
 	}
 }
+
+func TestParseTabBar(t *testing.T) {
+	cfg, err := Parse([]byte(`
+[tabbar]
+font-family = "Menlo"
+font-size = 12
+font-index = 0
+
+[tabbar.colors]
+foreground = "#fafafa"
+background = "#202020"
+active-background = "#303030"
+accent = "#ff8800"
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.TabBar.FontFamily != "Menlo" || cfg.TabBar.FontSize != 12 {
+		t.Fatalf("tabbar = %+v", cfg.TabBar)
+	}
+	if cfg.TabBar.Colors.Foreground != "#fafafa" ||
+		cfg.TabBar.Colors.Background != "#202020" ||
+		cfg.TabBar.Colors.ActiveBackground != "#303030" ||
+		cfg.TabBar.Colors.Accent != "#ff8800" {
+		t.Fatalf("tabbar colors = %+v", cfg.TabBar.Colors)
+	}
+}
+
+func TestTabBarValidation(t *testing.T) {
+	cfg := Default()
+	cfg.TabBar.FontSize = 12
+	cfg.TabBar.FontFamily = "Menlo"
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("valid tab bar: %v", err)
+	}
+
+	for _, bad := range []int{-1, 5, 201} {
+		cfg := Default()
+		cfg.TabBar.FontSize = bad
+		if err := cfg.Validate(); err == nil {
+			t.Fatalf("tabbar.font-size = %d was accepted", bad)
+		}
+	}
+	cfg = Default()
+	cfg.TabBar.FontIndex = 1
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("tabbar.font-index without font-file was accepted")
+	}
+	cfg = Default()
+	cfg.TabBar.Colors.Accent = "not-a-color"
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("invalid tabbar.colors.accent was accepted")
+	}
+	// Empty tab bar colors mean "follow the theme"; they must not be parsed.
+	cfg = Default()
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("empty tab bar colors: %v", err)
+	}
+	// Theme colors remain mandatory.
+	cfg = Default()
+	cfg.Theme.Background = ""
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("an empty theme background was accepted")
+	}
+}

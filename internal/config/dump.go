@@ -85,6 +85,29 @@ func Dump(c Config) string {
 		"quit-on-last-close = %t", c.Window.QuitOnLastClose)
 	b.WriteString("\n")
 
+	b.WriteString("[tabbar]\n")
+	b.WriteString("# Tab strip font family. Empty inherits the terminal font family.\n")
+	value(&b, c.TabBar.FontFamily != defaults.TabBar.FontFamily, "font-family = %s", quote(c.TabBar.FontFamily))
+	b.WriteString("# Tab strip font file, overriding font-family.\n")
+	value(&b, c.TabBar.FontFile != defaults.TabBar.FontFile, "font-file = %s", quote(c.TabBar.FontFile))
+	b.WriteString("# Face index inside a tab strip font collection (.ttc/.otc).\n")
+	value(&b, c.TabBar.FontIndex != defaults.TabBar.FontIndex, "font-index = %d", c.TabBar.FontIndex)
+	b.WriteString("# Label size in points. 0 derives it from the tab bar height.\n")
+	value(&b, c.TabBar.FontSize != defaults.TabBar.FontSize, "font-size = %d", c.TabBar.FontSize)
+	b.WriteString("\n")
+
+	b.WriteString("[tabbar.colors]\n")
+	b.WriteString("# Empty values follow the terminal theme and selection accent.\n")
+	value(&b, c.TabBar.Colors.Foreground != defaults.TabBar.Colors.Foreground,
+		"foreground = %s", quote(c.TabBar.Colors.Foreground))
+	value(&b, c.TabBar.Colors.Background != defaults.TabBar.Colors.Background,
+		"background = %s", quote(c.TabBar.Colors.Background))
+	value(&b, c.TabBar.Colors.ActiveBackground != defaults.TabBar.Colors.ActiveBackground,
+		"active-background = %s", quote(c.TabBar.Colors.ActiveBackground))
+	value(&b, c.TabBar.Colors.Accent != defaults.TabBar.Colors.Accent,
+		"accent = %s", quote(c.TabBar.Colors.Accent))
+	b.WriteString("\n")
+
 	b.WriteString("[shell]\n")
 	b.WriteString("# Shell executable. Empty uses $SHELL (or /bin/sh). The -e flag\n")
 	b.WriteString("# overrides this section.\n")

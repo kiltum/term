@@ -12,7 +12,8 @@ import (
 
 func TestDumpRoundTripDefault(t *testing.T) {
 	dump := Dump(Default())
-	if !strings.Contains(dump, "font-family") || !strings.Contains(dump, "[selection]") {
+	if !strings.Contains(dump, "font-family") || !strings.Contains(dump, "[selection]") ||
+		!strings.Contains(dump, "[tabbar]") || !strings.Contains(dump, "[tabbar.colors]") {
 		t.Fatalf("dump is missing sections:\n%s", dump)
 	}
 	cfg, err := Parse([]byte(dump))
@@ -37,6 +38,16 @@ func TestDumpRoundTripCustom(t *testing.T) {
 	cfg.Scrollback = 5000
 	cfg.ScrollMultiplier = 2.5
 	cfg.Window = Window{Title: "dev", Width: 1200, Height: 800}
+	cfg.TabBar = TabBar{
+		FontFamily: "Menlo",
+		FontSize:   12,
+		Colors: TabBarColors{
+			Foreground:       "#fafafa",
+			Background:       "#202020",
+			ActiveBackground: "#303030",
+			Accent:           "#ff8800",
+		},
+	}
 	cfg.Shell = Shell{Program: "/bin/zsh", Args: []string{"-l"}, WorkingDirectory: "/tmp"}
 	cfg.Env = map[string]string{"TERM": "xterm-256color", "EDITOR": "vi"}
 	cfg.Theme.Name = DefaultThemeName

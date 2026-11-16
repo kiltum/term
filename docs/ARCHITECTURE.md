@@ -511,6 +511,13 @@ affecting surrounding text.
   is fast; Noto Color Emoji's first paint can take about a second on macOS,
   after which its glyphs are cached. VS15 and text-presentation symbols stay
   monochrome. Linux has no color rasterizer yet (the interface is in place).
+- Tab bar: `[tabbar]` sets `font-family`, `font-file`, `font-index` and
+  `font-size` for tab labels without touching the terminal font; an empty
+  family/file inherits the terminal font and `font-size = 0` derives the size
+  from the bar height. Relative `font-file` paths resolve against the config
+  file's directory. `[tabbar.colors]` overrides `foreground`, `background`,
+  `active-background` and `accent`; empty values follow the theme and
+  selection accent. `term -dump-config` emits both sections.
 - Window: `[window] title`, `width` and `height` (device-independent pixels).
   `quit-on-last-close = true` exits the process when the last window closes;
   with `false` the app stays running, a Dock click reopens a window, and the
