@@ -71,8 +71,9 @@ missing. `CODESIGN_IDENTITY=-` performs an ad-hoc signature for local testing.
 The fastest starting point is the built-in dumper:
 
 ```sh
-./bin/term -dump-config > ~/Library/Application\ Support/term/config.toml
-# or ~/.config/term/config.toml on Linux
+mkdir -p ~/.config/term
+./bin/term -dump-config > ~/.config/term/config.toml
+# or $XDG_CONFIG_HOME/term/config.toml when XDG_CONFIG_HOME is set
 ```
 
 It prints every option with a comment. Values still at their default are
@@ -81,6 +82,13 @@ can pass an existing config back through `-dump-config` to expand it with the
 defaults you have not changed. Edit only what you need; unknown keys and
 invalid values fail startup with a clear message.
 [config.example.toml](config.example.toml) is a checked-in copy.
+
+The default path is `$XDG_CONFIG_HOME/term/config.toml` (when that variable is
+absolute) or `~/.config/term/config.toml`. A configuration left by an earlier
+release at `~/Library/Application Support/term/config.toml` is still read when
+the new path does not exist; move it to the new directory to make it the
+active file. Relative theme and font paths resolve against the config file's
+directory.
 
 Settings cover:
 

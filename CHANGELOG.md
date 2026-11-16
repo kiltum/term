@@ -4,6 +4,15 @@ All notable changes are recorded here. The project follows
 [Semantic Versioning](https://semver.org/): `MAJOR.MINOR.PATCH`, with release
 candidates tagged `-rc.N`.
 
+## [1.0.0-rc.3] - 2026-11-16
+
+### Changed
+
+- The default configuration moved to `$XDG_CONFIG_HOME/term/config.toml`
+  (or `~/.config/term/config.toml`), matching Ghostty, kitty and other CLI
+  tools. The pre-XDG `Application Support` file is read only when the new
+  default does not exist, so existing settings keep working.
+
 ## [1.0.0-rc.2] - 2026-11-16
 
 ### Added

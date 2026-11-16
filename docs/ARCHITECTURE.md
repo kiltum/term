@@ -530,8 +530,11 @@ affecting surrounding text.
 
 ## Config
 
-- TOML loaded from the user config directory or `-config`, decoded over
-  defaults with strict unknown-field checking and validated.
+- TOML loaded from `$XDG_CONFIG_HOME/term/config.toml` (or
+  `~/.config/term/config.toml`) or an explicit `-config` path, decoded over
+  defaults with strict unknown-field checking and validated. The pre-XDG
+  `Application Support/term/config.toml` is read only when the new default is
+  missing.
 - `term -dump-config` writes the effective configuration to stdout with a
   comment for every option. Values that still match their default are
   commented out and the active lines reproduce the current settings, so

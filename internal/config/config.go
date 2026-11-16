@@ -260,18 +260,53 @@ func Default() Config {
 	}
 }
 
-// DefaultPath returns the per-user config path.
-func DefaultPath() string {
-	dir, err := os.UserConfigDir()
-	if err != nil {
-		return ""
+// configDir returns the per-user directory for config.toml and local themes.
+// It follows the XDG convention: $XDG_CONFIG_HOME/term when that variable is an
+// absolute path, otherwise ~/.config/term. On macOS this deliberately differs
+// from os.UserConfigDir (Application Support) so term behaves like Ghostty,
+// kitty and other CLI tools.
+func configDir() string {
+	if xdg := os.Getenv("XDG_CONFIG_HOME"); xdg != "" && filepath.IsAbs(xdg) {
+		return filepath.Join(xdg, "term")
 	}
-	return filepath.Join(dir, "term", "config.toml")
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		return filepath.Join(home, ".config", "term")
+	}
+	// A platform without HOME still gets a writable user config directory.
+	if dir, err := os.UserConfigDir(); err == nil {
+		return filepath.Join(dir, "term")
+	}
+	return ""
 }
 
-// Load reads path. An empty path means the default user path, and a missing
-// default file yields the built-in defaults. An explicit missing path is an
-// error.
+// DefaultPath returns the per-user config path.
+func DefaultPath() string {
+	dir := configDir()
+	if dir == "" {
+		return ""
+	}
+	return filepath.Join(dir, "config.toml")
+}
+
+// legacyDefaultPath is the pre-XDG location used by earlier releases. It is
+// read only when the new default config does not exist, so upgrading does not
+// silently lose an existing configuration.
+func legacyDefaultPath() string {
+	dir, err := os.UserConfigDir()
+	if err != nil || dir == "" {
+		return ""
+	}
+	path := filepath.Join(dir, "term", "config.toml")
+	if path == DefaultPath() {
+		return ""
+	}
+	return path
+}
+
+// Load reads path. An empty path means the default user path (or the legacy
+// Application Support location when the new config does not exist yet), and a
+// missing default file yields the built-in defaults. An explicit missing path
+// is an error.
 func Load(path string) (Config, error) {
 	if path == "" {
 		path = DefaultPath()
@@ -280,6 +315,11 @@ func Load(path string) (Config, error) {
 		}
 		data, err := os.ReadFile(path)
 		if errors.Is(err, os.ErrNotExist) {
+			if legacy := legacyDefaultPath(); legacy != "" {
+				if legacyData, legacyErr := os.ReadFile(legacy); legacyErr == nil {
+					return parse(legacyData, filepath.Dir(legacy))
+				}
+			}
 			return Default(), nil
 		}
 		if err != nil {

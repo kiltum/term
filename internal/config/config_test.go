@@ -398,3 +398,71 @@ func TestParseFontOSC50(t *testing.T) {
 		t.Fatal("font-osc50 = false was ignored")
 	}
 }
+
+func TestConfigDirFollowsXDG(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", "")
+	if got, want := configDir(), filepath.Join(home, ".config", "term"); got != want {
+		t.Fatalf("configDir = %q, want %q", got, want)
+	}
+	if got, want := DefaultPath(), filepath.Join(home, ".config", "term", "config.toml"); got != want {
+		t.Fatalf("DefaultPath = %q, want %q", got, want)
+	}
+
+	xdg := filepath.Join(home, "xdg")
+	t.Setenv("XDG_CONFIG_HOME", xdg)
+	if got, want := configDir(), filepath.Join(xdg, "term"); got != want {
+		t.Fatalf("XDG configDir = %q, want %q", got, want)
+	}
+
+	// XDG_CONFIG_HOME must be absolute; a relative value is ignored.
+	t.Setenv("XDG_CONFIG_HOME", "relative/path")
+	if got, want := configDir(), filepath.Join(home, ".config", "term"); got != want {
+		t.Fatalf("relative-XDG configDir = %q, want %q", got, want)
+	}
+}
+
+func TestLoadUsesLegacyDefaultWhenNewMissing(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", "")
+
+	userDir, err := os.UserConfigDir()
+	if err != nil {
+		t.Skip("no user config directory")
+	}
+	legacy := filepath.Join(userDir, "term", "config.toml")
+	if legacy == DefaultPath() {
+		t.Skip("legacy and XDG paths are the same on this platform")
+	}
+	if err := os.MkdirAll(filepath.Dir(legacy), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(legacy, []byte("font-size = 15\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.FontSize != 15 {
+		t.Fatalf("legacy config font-size = %d, want 15", cfg.FontSize)
+	}
+
+	// The XDG path wins once it exists.
+	newPath := DefaultPath()
+	if err := os.MkdirAll(filepath.Dir(newPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(newPath, []byte("font-size = 17\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err = Load("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.FontSize != 17 {
+		t.Fatalf("XDG config font-size = %d, want 17", cfg.FontSize)
+	}
+}

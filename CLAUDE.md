@@ -124,7 +124,9 @@ Run flags: `-e <command>`, `-config <path>`, `-font-size <sp>`;
 - X11 color specs (`rgbi:`, CIEXYZ, CIEuvY, CIExyY, CIELab, CIELuv, TekHVC)
   follow Xlib's Xcms math exactly, including gamut compression; do not
   "simplify" the tables or floating-point order.
-- Config is strict TOML: every new option needs a default, validation, a
+- Config is strict TOML and lives at `$XDG_CONFIG_HOME/term/config.toml` or
+  `~/.config/term/config.toml` (the legacy Application Support path is a
+  read-only fallback). Every new option needs a default, validation, a
   commented line in `config.Dump`, and a dump→parse round-trip test. Relative
   theme/font paths resolve against the config file's directory.
 - Custom fonts are cell-grid rendered: document that monospaced fonts are
