@@ -46,6 +46,7 @@ internal/render/   software frame renderer, glyph mask cache, damage repaint
 internal/input/    keyboard and mouse encoding
 internal/ui/       Gio window, event loop, key mapping, image presentation
 internal/config/   TOML config, themes, validation
+internal/state/    persisted window frame and last working directory
 docs/              architecture, protocol matrix, testing, security, ADRs
 vt/testdata/       conformance fixtures and golden screens
 tests/esctest2/    third-party esctest2 checkout (not part of the module)
@@ -124,6 +125,10 @@ Run flags: `-e <command>`, `-config <path>`, `-font-size <sp>`;
 - X11 color specs (`rgbi:`, CIEXYZ, CIEuvY, CIExyY, CIELab, CIELuv, TekHVC)
   follow Xlib's Xcms math exactly, including gamut compression; do not
   "simplify" the tables or floating-point order.
+- Runtime state is not config: window geometry and the last working directory
+  live in `$XDG_STATE_HOME/term/state.json` (or `~/.local/state/term/state.json`).
+  New tabs/splits inherit the focused pane's process cwd; writes are atomic and
+  private. Never put machine state in the config file or dotfile-synced paths.
 - Config is strict TOML and lives at `$XDG_CONFIG_HOME/term/config.toml` or
   `~/.config/term/config.toml` (the legacy Application Support path is a
   read-only fallback). Every new option needs a default, validation, a

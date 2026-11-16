@@ -42,6 +42,9 @@ type paneState struct {
 
 	// title is the window title reported by the pane's screen (OSC 0/2).
 	title string
+	// cwd is the last known shell directory, used when process introspection
+	// and OSC 7 are unavailable.
+	cwd string
 	// pointerShape is the last OSC 22 shape name; empty means default.
 	pointerShape string
 	// fontData/fontIndex override the window font after an OSC 50 change.
@@ -541,14 +544,21 @@ func (a *appState) newPane() (*paneState, error) {
 	if a.opts.NewSession == nil {
 		return nil, errNoSessionFactory
 	}
-	sess, err := a.opts.NewSession()
+	dir := a.currentDirectory()
+	sess, err := a.opts.NewSession(dir)
 	if err != nil {
 		return nil, err
 	}
 	if sess == nil {
 		return nil, errors.New("session factory returned no session")
 	}
-	p := &paneState{sess: sess, win: a.win, rows: 24}
+	if actual := sess.Dir(); actual != "" {
+		dir = actual
+	}
+	if dir != "" && a.opts.OnWorkingDirectory != nil {
+		a.opts.OnWorkingDirectory(dir)
+	}
+	p := &paneState{sess: sess, win: a.win, rows: 24, cwd: dir}
 	go watchDamageLoop(a.closed, sess.Damage(),
 		func() bool { return sess.Modes().SynchronizedOutput },
 		sess.Done(), syncTimeout, a.frameInvalidate)

@@ -67,6 +67,7 @@ type Config struct {
 type Session struct {
 	proc   *pty.Process
 	screen *vt.Screen
+	dir    string
 
 	// mu guards screen and the pixel size reported to the child.
 	mu sync.Mutex
@@ -117,6 +118,7 @@ func Start(cfg Config) (*Session, error) {
 	s := &Session{
 		proc:       proc,
 		screen:     vt.New(cfg.Cols, cfg.Rows),
+		dir:        cfg.Dir,
 		writeCh:    make(chan []byte, writeQueueSize),
 		writerStop: make(chan struct{}),
 		writerDone: make(chan struct{}),
@@ -209,6 +211,17 @@ func (s *Session) WithScreen(fn func(*vt.Screen)) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	fn(s.screen)
+}
+
+// Dir returns the directory the session was started in.
+func (s *Session) Dir() string { return s.dir }
+
+// PID returns the child process id, or 0 before the child exists.
+func (s *Session) PID() int {
+	if s.proc == nil || s.proc.Cmd == nil || s.proc.Cmd.Process == nil {
+		return 0
+	}
+	return s.proc.Cmd.Process.Pid
 }
 
 // Size returns the current screen dimensions.

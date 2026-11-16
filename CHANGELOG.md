@@ -4,6 +4,19 @@ All notable changes are recorded here. The project follows
 [Semantic Versioning](https://semver.org/): `MAJOR.MINOR.PATCH`, with release
 candidates tagged `-rc.N`.
 
+## [1.0.0-rc.4] - 2026-11-16
+
+### Added
+
+- Session state in `$XDG_STATE_HOME/term/state.json` (or
+  `~/.local/state/term/state.json`): the last macOS window frame is restored
+  on launch, clamped to a visible screen, and the last working directory seeds
+  the first window.
+- New tabs, splits and windows inherit the focused pane's shell working
+  directory, read from `proc_pidinfo` on macOS and `/proc/<pid>/cwd` on Linux,
+  with OSC 7 as a fallback. `[shell] working-directory` remains the explicit
+  override.
+
 ## [1.0.0-rc.3] - 2026-11-16
 
 ### Changed

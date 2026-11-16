@@ -135,6 +135,16 @@ reference survives reflow and copy.
   into the user's shell without consent.
 - The terminal does not execute anything based on OSC 133 metadata.
 
+## Runtime state
+
+`$XDG_STATE_HOME/term/state.json` (or `~/.local/state/term/state.json`) holds
+only the last window frame and last working directory. It never contains
+environment variables, command lines, clipboard contents or shell history. The
+directory is created `0700`, the file is written atomically with mode `0600`,
+and malformed state is ignored. A directory reported through OSC 7 is accepted
+only as a fallback, only when it is an absolute existing directory, and never
+used for privileged actions.
+
 ## Debug logging
 
 - Escape-sequence logging is opt-in, truncates payloads, and must never record

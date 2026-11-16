@@ -2,7 +2,9 @@ package main
 
 import (
 	"errors"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -359,6 +361,27 @@ func TestMergedEnvDropsEmptyLocale(t *testing.T) {
 	for _, key := range []string{"LC_CTYPE", "LC_COLLATE", "LC_ALL", "LC_NUMERIC"} {
 		if v, ok := got[key]; ok && v == "" {
 			t.Fatalf("%s survived as an empty value", key)
+		}
+	}
+}
+
+func TestStartupWorkingDirInheritance(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	inherited := t.TempDir()
+	if got := startupWorkingDir("", inherited); got != inherited {
+		t.Fatalf("inherited dir = %q, want %q", got, inherited)
+	}
+	if got := startupWorkingDir("/configured", inherited); got != "/configured" {
+		t.Fatalf("configured dir = %q, want /configured", got)
+	}
+	if got := startupWorkingDir("", filepath.Join(inherited, "missing")); got != home && got != "/" {
+		// In a bundle-style process with no HOME the home fallback is used;
+		// otherwise the launch cwd is used. Either way a missing inherited
+		// directory must not be returned.
+		cwd, _ := os.Getwd()
+		if got != cwd {
+			t.Fatalf("missing inherited dir = %q, want %q or %q", got, home, cwd)
 		}
 	}
 }

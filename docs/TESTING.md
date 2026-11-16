@@ -14,7 +14,8 @@
 | Input | key/escape and mouse encoding | `internal/input/*_test.go` |
 | Image viewer | GIF composition, fitting, placeholder output and core round-trip | `cmd/term/icat_test.go` |
 | Config | defaults, overrides, validation, theme application | `internal/config/config_test.go` |
-| UI routing | Gio focus/filter delivery of EditEvent and keys; tab/split layout, tab-bar pixels and hit testing; live reload apply/failure; kitty animation/placeholder composition | `internal/ui/ui_test.go`, `internal/ui/pane_test.go`, `internal/ui/reload_test.go`, `internal/ui/image_test.go` |
+| UI routing | Gio focus/filter delivery of EditEvent and keys; tab/split layout, tab-bar pixels and hit testing; live reload apply/failure; kitty animation/placeholder composition; cwd inheritance and OSC 7 parsing | `internal/ui/ui_test.go`, `internal/ui/pane_test.go`, `internal/ui/reload_test.go`, `internal/ui/image_test.go`, `internal/ui/persistence_test.go` |
+| Runtime state | atomic save/load, private permissions, malformed state, XDG path, cwd inheritance | `internal/state`, `internal/platform/cwd_test.go`, `cmd/term/state_test.go` |
 | Benchmarks | throughput, frame time and allocation regressions | `Benchmark*` |
 | Differential | agreement of `vt` with an independently written VT emulator | `tests/tuitest` (separate module) |
 
@@ -292,7 +293,7 @@ manager behavior only show up interactively.
 - **tidy** — `go mod tidy -diff`, so `go.mod`/`go.sum` drift fails the build.
 - **test** — macOS runs `go vet ./...`, `go test -race ./...` and
   `go build ./...`. Linux vets and race-tests every portable package:
-  `vt`, `internal/{config,fonts,input,keybind,platform,policy,pty,render,search,selection,session,themes}`
+  `vt`, `internal/{config,fonts,input,keybind,platform,policy,pty,render,search,selection,session,state,themes}`
   and `themes`. `internal/ui` and `cmd/term` stay macOS-only until the Linux GUI
   dependencies are wired in.
 - **conformance** — `make conformance` on every push.

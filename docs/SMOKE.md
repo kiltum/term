@@ -63,6 +63,20 @@ in `vt`, `internal/*` and esctest2; this file is the interactive layer.
 - [ ] While scrolled back, run a command that prints; the viewport stays
       anchored instead of jumping.
 
+## Session state
+
+- [ ] After moving and resizing a window, quit and relaunch; the window returns
+      to the saved frame. A saved frame from a disconnected monitor is clamped
+      onto a visible screen.
+- [ ] `cd` in one pane, then `Cmd+D` / `Cmd+Shift+D` or open a tab: the new
+      pane starts in that directory. `Cmd+N` does the same for a new window.
+- [ ] Quit and relaunch: the first window starts in the last saved directory.
+      `[shell] working-directory` overrides both the saved and inherited
+      directory.
+- [ ] `$XDG_STATE_HOME/term/state.json` (or
+      `~/.local/state/term/state.json`) contains only `window` and
+      `last_directory`, is mode `0600`, and deleting it resets the behavior.
+
 ## Mouse, focus and paste
 
 - [ ] Mouse reporting in `htop`/`vim` works (click, drag, wheel) after the

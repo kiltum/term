@@ -78,6 +78,7 @@ func main() {
 		return
 	}
 
+	runtime := loadRuntimeState()
 	opts, err := buildUIOptions(cfg, *configPath)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "term: %v\n", err)
@@ -100,11 +101,15 @@ func main() {
 	var currentCfg config.Config
 	var currentOpts ui.Options
 	var refreshWindowTemplate func(config.Config)
-	startWindow := func(execCmd string, execArgs []string) {
+	startWindow := func(execCmd string, execArgs []string, dir string, frame *platform.Frame) {
 		defer group.done()
 		settingsMu.Lock()
 		windowCfg, windowOpts := currentCfg, currentOpts
 		settingsMu.Unlock()
+		windowOpts.InitialWorkingDirectory = dir
+		windowOpts.InitialWindowFrame = frame
+		windowOpts.OnWorkingDirectory = runtime.setDirectory
+		windowOpts.OnWindowFrame = runtime.setWindowFrame
 		err := runWindow(windowCfg, windowOpts, *configPath, *fontSize, refreshWindowTemplate, execCmd, execArgs)
 		if !windowFailure(err, execCmd != "") {
 			if err != nil {
@@ -121,9 +126,12 @@ func main() {
 		}
 		errMu.Unlock()
 	}
-	opts.NewWindow = func() {
+	opts.NewWindow = func(dir string) {
+		if dir == "" {
+			dir = runtime.lastDirectory()
+		}
 		if group.add() {
-			go startWindow("", nil)
+			go startWindow("", nil, dir, nil)
 		}
 	}
 	opts.Quit = func() {
@@ -134,7 +142,7 @@ func main() {
 	// no-op on platforms without a reopen notification.
 	platform.SetReopenHandler(func() {
 		if group.addIfIdle() {
-			go startWindow("", nil)
+			go startWindow("", nil, runtime.lastDirectory(), nil)
 		}
 	})
 	refreshWindowTemplate = func(fresh config.Config) {
@@ -154,7 +162,7 @@ func main() {
 	settingsMu.Unlock()
 
 	group.add()
-	go startWindow(*execCmd, flag.Args())
+	go startWindow(*execCmd, flag.Args(), runtime.lastDirectory(), runtime.initialFrame())
 	go func() {
 		for {
 			group.waitZero()
@@ -162,6 +170,7 @@ func main() {
 				errMu.Lock()
 				failed := firstErr != nil
 				errMu.Unlock()
+				runtime.flush()
 				if failed {
 					os.Exit(1)
 				}
@@ -499,9 +508,10 @@ func runWindow(cfg config.Config, opts ui.Options, configPath string, cliFontSiz
 		}
 		return reloaded, nil
 	}
-	startSession := func(cmd string, args []string) (*session.Session, error) {
+	opts.InitialWorkingDirectory = startupWorkingDir(windowCfg.Shell.WorkingDirectory, opts.InitialWorkingDirectory)
+	startSession := func(cmd string, args []string, dir string) (*session.Session, error) {
 		name, argv := shellCommand(cmd, args, windowCfg.Shell)
-		cwd := startupWorkingDir(windowCfg.Shell.WorkingDirectory)
+		cwd := startupWorkingDir(windowCfg.Shell.WorkingDirectory, dir)
 		return session.Start(session.Config{
 			Name: name,
 			Args: argv,
@@ -516,13 +526,13 @@ func runWindow(cfg config.Config, opts ui.Options, configPath string, cliFontSiz
 			},
 		})
 	}
-	sess, err := startSession(execCmd, execArgs)
+	sess, err := startSession(execCmd, execArgs, opts.InitialWorkingDirectory)
 	if err != nil {
 		return fmt.Errorf("session: %w", err)
 	}
 	// New tabs and splits use the configured shell, not -e, which is a
 	// run-to-completion command for this window.
-	opts.NewSession = func() (*session.Session, error) { return startSession("", nil) }
+	opts.NewSession = func(dir string) (*session.Session, error) { return startSession("", nil, dir) }
 	opts.ExitOnSessionEnd = execCmd != ""
 	return ui.Run(sess, opts)
 }

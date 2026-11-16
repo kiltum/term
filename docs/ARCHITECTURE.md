@@ -62,8 +62,9 @@ Data flow:
 | `internal/keybind` | key-spec parsing, action vocabulary, defaults, lookup | vt, UI, Gio |
 | `internal/ui` | Gio window, event loop, key mapping, tabs/splits, image presentation, IME commit | `vt` internals |
 | `internal/config` | TOML schema, defaults, validation, themes | UI, `vt` |
+| `internal/state` | persisted window frame and last working directory | UI, `vt` |
 | `internal/version` | linker-stamped release, commit and build date | UI, `vt` |
-| `internal/platform` | cgo, macOS APIs, clipboard, notifications (as needed) | `vt` |
+| `internal/platform` | cgo, macOS APIs, clipboard, notifications, process cwd, window frames | `vt` |
 
 `internal/*` may import `vt`; `vt` never imports `internal/*`.
 
@@ -478,14 +479,15 @@ affecting surrounding text.
 
 ## Input
 
-- `internal/platform` owns three small macOS AppKit shims that Gio does not
-  expose: an `NSWindow` no-op `-doCommandBySelector:` so AppKit's text-editing
-  selectors (Ctrl+O/I/D and similar) do not play the system alert next to the
-  byte the terminal sends, an `applicationShouldHandleReopen:` hook that opens
-  a window when the app is running with none visible, and
-  `setApplicationIconImage:` so the running binary shows the embedded icon
-  without an app bundle. All three are cgo glue confined to `internal/platform`;
-  the terminal's own bell remains an `osascript` child. The icon package at the
+- `internal/platform` owns the small macOS shims that Gio does not expose: an
+  `NSWindow` no-op `-doCommandBySelector:` so AppKit's text-editing selectors
+  (Ctrl+O/I/D and similar) do not play the system alert next to the byte the
+  terminal sends, an `applicationShouldHandleReopen:` hook that opens a window
+  when the app is running with none visible, `setApplicationIconImage:` so the
+  running binary shows the embedded icon without an app bundle, the active
+  window frame used for state restore, and `proc_pidinfo` for a child shell's
+  working directory. All are cgo glue confined to `internal/platform`; the
+  terminal's own bell remains an `osascript` child. The icon package at the
   repository root embeds `icon/png/terminal-512.png`; packaged builds use the
   prepared `.icns`, `.ico` and hicolor assets under `icon/platform/`.
 
@@ -580,6 +582,16 @@ affecting surrounding text.
   with `false` the app stays running, a Dock click reopens a window, and the
   quit action (Cmd+Q) still exits. `-e` always exits when its command ends so a
   run-to-completion invocation cannot hang.
+- Session state: `$XDG_STATE_HOME/term/state.json` (or
+  `~/.local/state/term/state.json`) holds the last window frame and last
+  working directory. It is runtime state, not config: writes are atomic and
+  private, malformed state is ignored, and the file is safe to delete. New
+  tabs/splits inherit the focused pane's shell directory; the first window
+  uses the saved directory unless `[shell] working-directory` is set. The
+  platform layer reads the shell process cwd (macOS `proc_pidinfo`, Linux
+  `/proc/<pid>/cwd`) with OSC 7 as a fallback. On macOS the last window frame
+  is saved from the focused window and clamped to `NSScreen.visibleFrame` on
+  restore.
 - Shell: `[shell] program`, `args` and `working-directory`; an empty program
   uses `$SHELL`, then the account shell from the directory service (a Finder
   launch inherits no `SHELL`), and `-e` overrides the section. Arguments are

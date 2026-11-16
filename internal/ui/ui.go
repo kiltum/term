@@ -118,18 +118,36 @@ type Options struct {
 	Scrollback int
 	// SearchCase is "smart" (default), "sensitive" or "insensitive".
 	SearchCase string
-	// NewWindow opens another terminal window with the same settings. Nil
-	// makes the action a no-op.
-	NewWindow func()
+	// NewWindow opens another terminal window with the same settings. dir is
+	// the inherited working directory, or empty to use the usual startup rule.
+	// Nil makes the action a no-op.
+	NewWindow func(dir string)
 	// Quit exits the application. Nil makes the quit action close every
 	// window instead.
 	Quit func()
 	// AppIcon is PNG data for the application (Dock) icon. Nil leaves the
 	// platform default.
 	AppIcon []byte
-	// NewSession starts a shell for a new tab or split. Nil disables tabs and
-	// splits.
-	NewSession func() (*session.Session, error)
+	// NewSession starts a shell for a new tab or split in dir. Nil disables
+	// tabs and splits.
+	NewSession func(dir string) (*session.Session, error)
+
+	// InitialWorkingDirectory seeds the first pane's directory when the
+	// process cwd and OSC 7 are unavailable.
+	InitialWorkingDirectory string
+
+	// InitialWindowFrame restores the first window's position and size. It is
+	// applied on the first frame, after AppKit has created the window.
+	InitialWindowFrame *platform.Frame
+
+	// OnWorkingDirectory observes the focused pane's shell directory. It is
+	// called from the window event loop, at most about once per second and on
+	// pane creation.
+	OnWorkingDirectory func(string)
+
+	// OnWindowFrame observes the focused window's frame, at most about once
+	// per second.
+	OnWindowFrame func(platform.Frame)
 	// ExitOnSessionEnd closes the window when the initial session's child exits,
 	// even if other tabs are open. It is used by -e so a run-to-completion
 	// invocation cannot hang on a later tab.
@@ -210,6 +228,12 @@ type appState struct {
 	tabRevealHeight int
 
 	focused bool
+
+	// framePending restores InitialWindowFrame on the first frame. The poll
+	// timestamps throttle AppKit calls and process cwd lookups.
+	framePending   bool
+	lastFrameCheck time.Time
+	lastDirCheck   time.Time
 
 	opts         Options
 	sys          platform.System
@@ -380,7 +404,7 @@ func Run(sess *session.Session, opts Options) error {
 		}
 	}
 	a := &appState{
-		paneState:      &paneState{sess: sess, rows: 24},
+		paneState:      &paneState{sess: sess, rows: 24, cwd: opts.InitialWorkingDirectory},
 		win:            w,
 		tag:            new(int),
 		focused:        true,
@@ -388,6 +412,7 @@ func Run(sess *session.Session, opts Options) error {
 		maxPaste:       opts.PasteMaxBytes,
 		bindings:       bindings,
 		sys:            platform.Default(),
+		framePending:   opts.InitialWindowFrame != nil,
 		bellLimiter:    policy.NewBellLimiter(nil),
 		notifLimiter:   policy.NewNotificationLimiter(nil),
 		fontLimiter:    policy.NewRateLimiter(4, time.Second, nil),
@@ -480,6 +505,8 @@ func Run(sess *session.Session, opts Options) error {
 				})
 			}
 			gtx := app.NewContext(&ops, e)
+			a.trackWindow(gtx)
+			a.trackDirectory(gtx.Now)
 
 			// A reload requested by another window, ReloadAll or SIGHUP is
 			// applied before the frame sizes renderers so new font metrics take
@@ -1104,7 +1131,8 @@ func (a *appState) runAction(gtx layout.Context, action keybind.Action) {
 		}
 	case keybind.ActionNewWindow:
 		if a.opts.NewWindow != nil {
-			go a.opts.NewWindow()
+			dir := a.currentDirectory()
+			go a.opts.NewWindow(dir)
 		}
 	case keybind.ActionNewTab:
 		a.newTab()

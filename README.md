@@ -66,6 +66,23 @@ requires an Apple Developer key. `make sign` and `make notarize` are separate
 opt-in steps and explain what to set when the identity or keychain profile is
 missing. `CODESIGN_IDENTITY=-` performs an ad-hoc signature for local testing.
 
+## Session state
+
+Window geometry and the last working directory are stored as machine-local
+state, separate from the config:
+
+```
+$XDG_STATE_HOME/term/state.json      # when XDG_STATE_HOME is absolute
+~/.local/state/term/state.json       # otherwise
+```
+
+The file is written atomically with private permissions and is safe to delete
+to reset the saved position, size and directory. A new tab, split or window
+starts in the focused pane's shell directory; the first window after launch
+uses the last saved directory unless `[shell] working-directory` overrides it.
+On macOS the last window frame is restored on the next launch and clamped to a
+visible screen if the monitor layout changed.
+
 ## Configuration
 
 The fastest starting point is the built-in dumper:

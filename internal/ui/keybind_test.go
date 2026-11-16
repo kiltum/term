@@ -142,7 +142,7 @@ func TestSearchCase(t *testing.T) {
 func TestNewWindowAction(t *testing.T) {
 	called := make(chan struct{}, 1)
 	a := newTestApp()
-	a.opts = Options{NewWindow: func() { called <- struct{}{} }}
+	a.opts = Options{NewWindow: func(string) { called <- struct{}{} }}
 	a.runAction(layout.Context{}, keybind.ActionNewWindow)
 	select {
 	case <-called:

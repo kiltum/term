@@ -8,14 +8,29 @@ import (
 	"sync"
 )
 
-// startupWorkingDir returns the directory a new session starts in. A GUI
-// launch has no meaningful inherited working directory (LaunchServices gives
-// the app "/"), so it starts in the user's home directory. A command-line
+// startupWorkingDir returns the directory a new session starts in. An explicit
+// config working directory wins, then an inherited pane or saved directory. A
+// GUI launch with neither has no meaningful inherited directory (LaunchServices
+// gives the app "/"), so it starts in the user's home directory; a command-line
 // launch keeps the invoking shell's directory.
-func startupWorkingDir(configured string) string {
+func startupWorkingDir(configured, inherited string) string {
+	if configured != "" {
+		return configured
+	}
+	if isDirectory(inherited) {
+		return inherited
+	}
 	cwd, _ := os.Getwd()
 	home, _ := os.UserHomeDir()
-	return chooseWorkingDir(configured, cwd, home, launchedFromBundle())
+	return chooseWorkingDir("", cwd, home, launchedFromBundle())
+}
+
+func isDirectory(path string) bool {
+	if path == "" {
+		return false
+	}
+	info, err := os.Stat(path)
+	return err == nil && info.IsDir()
 }
 
 func chooseWorkingDir(configured, cwd, home string, bundled bool) string {
