@@ -90,9 +90,14 @@ in `vt`, `internal/*` and esctest2; this file is the interactive layer.
 
 ## Pointer shape and OSC 50 font
 
-- [ ] `printf '\e]22;pointer\a'` changes the pointer over the terminal to a
-      hand; `printf '\e]22;default\a'` restores it. Unknown shapes fall back to
-      the default.
+- [ ] `sh tests/osc22-osc50.sh` walks the common pointer shapes and font
+      families with a pause after each sequence; `NO_PAUSE=1` runs it without
+      prompts and `TERM_CONFIG=path` checks the same config the window uses.
+      It restores the default pointer and font on exit.
+- [ ] `printf '\e]22;pointer\a'` changes the pointer over the terminal pane to
+      a hand; `printf '\e]22;default\a'` restores it. Unknown shapes fall back
+      to the default. In a split, only the pane that received the sequence
+      changes; the other panes and chrome keep their own cursor.
 - [ ] With `font-osc50 = true`, `printf '\e]50;Menlo\a'` changes only that
       pane's font and the shell sees the new cell dimensions;
       `printf '\e]50;\a'` restores the default. With the default `false` the

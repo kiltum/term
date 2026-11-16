@@ -324,7 +324,8 @@ paint.NewImageOp(r.Image()).Add(gtx.Ops)
   run's backgrounds. Only runs whose glyph IDs actually changed replace the
   per-cell path; see ADR 0010.
 - OSC 22 pointer shapes are mapped through a fixed allowlist to platform
-  cursors. OSC 50 is reported by the core and applied per pane only when
+  cursors and clipped to the reporting pane, so split panes can differ. OSC 50
+  is reported by the core and applied per pane only when
   `font-osc50 = true`; the family is resolved as an installed font and the
   change is rate-limited, since terminal output is untrusted.
 - Attribute effects: bold brightens indexed colors and offsets a second glyph

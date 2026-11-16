@@ -11,7 +11,7 @@ font-ligatures = true
 #emoji-font = "Noto Color Emoji"
 # Path to a .ttf, .otf, .ttc or .otc font file. Overrides font-family.
 font-file = ""
-
+font-osc50 = true
 # Face index inside a font collection (.ttc/.otc).
 font-index = 0
 

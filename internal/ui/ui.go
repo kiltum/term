@@ -663,9 +663,18 @@ func Run(sess *session.Session, opts Options) error {
 			// Theme the chrome before the pane images are composited; pane gaps
 			// and the tab bar show this color.
 			a.fillContent(gtx, content)
-			if tab != nil && tab.active != nil && tab.active.pointerShape != "" {
-				if shape := pointerCursor(tab.active.pointerShape); shape != pointer.CursorDefault {
-					stack := clip.Rect(content).Push(gtx.Ops)
+			// OSC 22 is a property of each pane's terminal. Clip its cursor
+			// shape to that pane so a split cannot inherit a neighbour's shape.
+			if tab != nil {
+				for _, p := range tab.panes() {
+					if p.pointerShape == "" || p.rect.Empty() {
+						continue
+					}
+					shape := pointerCursor(p.pointerShape)
+					if shape == pointer.CursorDefault {
+						continue
+					}
+					stack := clip.Rect(p.rect).Push(gtx.Ops)
 					shape.Add(gtx.Ops)
 					stack.Pop()
 				}
