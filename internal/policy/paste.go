@@ -9,13 +9,11 @@ package policy
 // C0 controls, plus DEL (0x7f). Printable text, UTF-8, spaces and tabs alone do
 // not warn.
 //
-// bracketed says whether the application has enabled bracketed paste (mode
-// 2004). It does not suppress the warning: bracketed paste still delivers the
-// unsafe bytes to the application in one chunk and some line editors execute
-// or interpret pasted newlines. The parameter is retained so callers can pass
-// the current mode and future policy can distinguish the cases.
-func PasteNeedsWarning(text string, bracketed bool) bool {
-	_ = bracketed
+// Whether the application has enabled bracketed paste (mode 2004) does not
+// affect the decision: bracketed paste still delivers the unsafe bytes to the
+// application in one chunk and some line editors execute or interpret pasted
+// newlines.
+func PasteNeedsWarning(text string) bool {
 	for _, r := range text {
 		if r == '\t' {
 			continue
@@ -31,8 +29,7 @@ func PasteNeedsWarning(text string, bracketed bool) bool {
 // exists so a large paste does not need a string copy just to test its bytes;
 // C0 controls and DEL are unambiguous single bytes in UTF-8, and bytes above
 // 0x7f are printable text.
-func PasteNeedsWarningBytes(data []byte, bracketed bool) bool {
-	_ = bracketed
+func PasteNeedsWarningBytes(data []byte) bool {
 	for _, b := range data {
 		if b == '\t' {
 			continue

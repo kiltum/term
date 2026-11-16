@@ -276,6 +276,24 @@ func TestBuildReloadOptionsApplyScreen(t *testing.T) {
 	}
 }
 
+// TestBuildReloadOptionsRejectsInvalidTheme proves a theme that cannot be
+// applied is rejected while building the reload, before any live pane is
+// touched. This is what lets a failed reload leave the old settings in place.
+func TestBuildReloadOptionsRejectsInvalidTheme(t *testing.T) {
+	cfg := config.Default()
+	cfg.Theme.Foreground = "not-a-color"
+	if _, err := buildReloadOptions(cfg, ""); err == nil {
+		t.Fatal("buildReloadOptions accepted a theme that cannot apply")
+	}
+
+	// A malformed palette entry is rejected by the same scratch-screen check.
+	cfg = config.Default()
+	cfg.Theme.Palette[0] = "not-a-color"
+	if _, err := buildReloadOptions(cfg, ""); err == nil {
+		t.Fatal("buildReloadOptions accepted an invalid palette entry")
+	}
+}
+
 func TestBuildOptionsRejectsBadKeybinding(t *testing.T) {
 	cfg := config.Default()
 	cfg.Keybindings = map[string]any{"cmd+x": "explode"}

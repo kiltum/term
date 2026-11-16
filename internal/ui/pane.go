@@ -496,14 +496,12 @@ func (a *appState) activatePane(p *paneState) {
 }
 
 // ensureRenderer creates or recreates p's renderer for the current device font
-// size. All panes share the window font settings.
+// size. All panes share the window font settings. A reload that makes the new
+// renderer unusable keeps the existing one instead of failing the event loop,
+// so the window and its shells survive a bad font or ligature setting.
 func (a *appState) ensureRenderer(p *paneState, px int) error {
 	if p.rnd != nil && p.renderPx == px {
 		return nil
-	}
-	if p.rnd != nil {
-		_ = p.rnd.Close()
-		p.rnd = nil
 	}
 	fontData := a.opts.FontData
 	fontIndex := a.opts.FontIndex
@@ -511,6 +509,8 @@ func (a *appState) ensureRenderer(p *paneState, px int) error {
 		fontData = p.fontData
 		fontIndex = p.fontIndex
 	}
+	// Build the replacement before closing the current renderer: a failed
+	// rebuild must leave the pane drawable.
 	rnd, err := render.NewWithOptions(render.Options{
 		FontPx:        px,
 		FontData:      fontData,
@@ -530,11 +530,24 @@ func (a *appState) ensureRenderer(p *paneState, px int) error {
 		LineHeight: a.opts.LineHeight,
 	})
 	if err != nil {
-		return err
+		if p.rnd == nil {
+			// Startup has no renderer to fall back to.
+			return err
+		}
+		// Remember the attempted size so the next frame does not retry the
+		// same failing rebuild, and repaint with the renderer we kept.
+		slog.Warn("renderer rebuild failed; keeping the previous renderer", "err", err, "font_px", px)
+		p.renderPx = px
+		p.viewportDirty = true
+		return nil
 	}
+	old := p.rnd
 	p.rnd = rnd
 	p.renderPx = px
 	p.viewportDirty = true
+	if old != nil {
+		_ = old.Close()
+	}
 	return nil
 }
 
@@ -590,6 +603,9 @@ func (a *appState) removePane(p *paneState) {
 		return
 	}
 	a.endSplitDrag()
+	if a.pointerPane == p {
+		a.pointerPane = nil
+	}
 	if p.rnd != nil {
 		_ = p.rnd.Close()
 		p.rnd = nil
@@ -602,6 +618,12 @@ func (a *appState) removePane(p *paneState) {
 			}
 			if !t.removePane(p) {
 				a.tabs = append(a.tabs[:i], a.tabs[i+1:]...)
+				// Removing a tab before the active one shifts every later tab
+				// down by one; without this the window would silently switch
+				// to the neighbouring tab.
+				if i < a.activeTab {
+					a.activeTab--
+				}
 				if a.activeTab >= len(a.tabs) {
 					a.activeTab = len(a.tabs) - 1
 				}
@@ -631,6 +653,9 @@ func (a *appState) closeActiveTab() {
 	}
 	a.endSplitDrag()
 	for _, p := range tab.panes() {
+		if a.pointerPane == p {
+			a.pointerPane = nil
+		}
 		closePaneSession(p, true)
 	}
 	a.tabs = append(a.tabs[:a.activeTab], a.tabs[a.activeTab+1:]...)

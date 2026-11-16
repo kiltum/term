@@ -1,19 +1,27 @@
 package ui
 
 import (
+	"bytes"
 	"encoding/base64"
+	"errors"
 	"image/color"
+	"io"
+	"log/slog"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"gioui.org/app"
 	"gioui.org/io/event"
 	"gioui.org/io/input"
 	"gioui.org/io/key"
+	"gioui.org/io/transfer"
 	"gioui.org/layout"
 	"gioui.org/op"
 
 	terminput "github.com/kiltum/term/internal/input"
+	"github.com/kiltum/term/internal/keybind"
 	termpolicy "github.com/kiltum/term/internal/policy"
 	"github.com/kiltum/term/internal/selection"
 	"github.com/kiltum/term/vt"
@@ -495,5 +503,182 @@ func TestSelectionColorConversion(t *testing.T) {
 	want := color.NRGBA{R: 1, G: 2, B: 3, A: 255}
 	if got != want {
 		t.Fatalf("color = %+v, want %+v", got, want)
+	}
+}
+
+// Closing the last pane from a key event must stop the rest of the batch: any
+// later event would dereference the now-nil active pane.
+func TestProcessEventsStopsAfterPaneClosed(t *testing.T) {
+	bindings, err := keybind.ParseTable(keybind.Defaults())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var router input.Router
+	src := router.Source()
+	tag := new(int)
+	a := newTestApp()
+	a.tag = tag
+	a.bindings = bindings
+	a.paneState = &paneState{}
+	a.tabs = []*tabState{newTabState(a.paneState)}
+
+	var ops op.Ops
+	gtx := layout.Context{Ops: &ops, Source: src}
+	event.Op(&ops, tag)
+	key.InputHintOp{Tag: tag, Hint: key.HintAny}.Add(&ops)
+	gtx.Execute(key.FocusCmd{Tag: tag})
+	filters := inputFilters(tag)
+	for {
+		if _, ok := gtx.Event(filters...); !ok {
+			break
+		}
+	}
+	router.Frame(&ops)
+
+	// Cmd+W closes the only pane; the following text edit arrives in the same
+	// batch and must be dropped instead of panicking.
+	router.Queue(
+		key.Event{Name: "W", State: key.Press, Modifiers: key.ModCommand},
+		key.EditEvent{Text: "x"},
+	)
+	a.processEvents(gtx, filters)
+
+	if a.paneState != nil {
+		t.Fatalf("active pane = %p after close, want nil", a.paneState)
+	}
+	if len(a.tabs) != 0 {
+		t.Fatalf("tabs = %d after closing the last pane", len(a.tabs))
+	}
+}
+
+func TestPasteRemembersTargetPane(t *testing.T) {
+	a := testApp()
+	p := &paneState{}
+	a.paneState = p
+	a.tabs = []*tabState{newTabState(p)}
+	var ops op.Ops
+	a.runAction(layout.Context{Ops: &ops}, keybind.ActionPaste)
+	if a.pendingPastePane != p {
+		t.Fatalf("pending paste pane = %p, want %p", a.pendingPastePane, p)
+	}
+}
+
+func TestPasteDroppedWhenTargetPaneGone(t *testing.T) {
+	a := testApp()
+	p := &paneState{}
+	a.pendingPastePane = p // not in any tab, no session
+	a.handleTransfer(transfer.DataEvent{
+		Type: "application/text",
+		Open: func() io.ReadCloser { return io.NopCloser(strings.NewReader("hi")) },
+	})
+	if a.pendingPastePane != nil {
+		t.Fatalf("dropped paste kept target pane %p", a.pendingPastePane)
+	}
+	if a.hasPendingPaste || a.pendingPaste != nil {
+		t.Fatal("dropped paste queued a confirmation")
+	}
+}
+
+func TestConfirmPasteDroppedWhenTargetPaneGone(t *testing.T) {
+	a := testApp()
+	a.hasPendingPaste = true
+	a.pendingPaste = []byte("hi")
+	a.pendingPastePane = nil
+	a.confirmCh <- confirmResult{kind: confirmPaste, ok: true}
+	a.pollConfirmations()
+	if a.hasPendingPaste || a.pendingPaste != nil || a.pendingPastePane != nil {
+		t.Fatalf("confirmation for a gone pane was retained: pending=%v pane=%p",
+			a.hasPendingPaste, a.pendingPastePane)
+	}
+}
+
+func TestEndedSessionErrorDropsUserClose(t *testing.T) {
+	killed := errors.New("signal: killed")
+	if got := endedSessionError(true, killed); got != nil {
+		t.Fatalf("user-closed pane reported %v, want nil", got)
+	}
+	if got := endedSessionError(false, killed); !errors.Is(got, killed) {
+		t.Fatalf("child failure = %v, want %v", got, killed)
+	}
+}
+
+// A window whose creation races a quit must be refused rather than opened after
+// every other window was asked to close.
+func TestRegisterWindowRefusedOnceClosingAll(t *testing.T) {
+	windowSet.Lock()
+	savedWindows, savedClosing := windowSet.windows, windowSet.closingAll
+	windowSet.windows = map[*app.Window]struct{}{}
+	windowSet.closingAll = false
+	windowSet.Unlock()
+	t.Cleanup(func() {
+		windowSet.Lock()
+		windowSet.windows = savedWindows
+		windowSet.closingAll = savedClosing
+		windowSet.Unlock()
+	})
+
+	w := new(app.Window)
+	if !registerWindow(w) {
+		t.Fatal("registerWindow refused before a quit")
+	}
+	setClosingAll(true)
+	if registerWindow(new(app.Window)) {
+		t.Fatal("registerWindow accepted a window after closeAll started")
+	}
+	windowSet.Lock()
+	n := len(windowSet.windows)
+	windowSet.Unlock()
+	if n != 1 {
+		t.Fatalf("window set has %d entries, want the one registered window", n)
+	}
+}
+
+// A second paste must not overwrite the target pane of a paste whose clipboard
+// read is still in flight.
+func TestSecondPasteIgnoredWhileFirstPending(t *testing.T) {
+	a := testApp()
+	first := &paneState{}
+	second := &paneState{}
+	a.paneState = second
+	a.tabs = []*tabState{newTabState(second)}
+	a.pendingPastePane = first
+	var ops op.Ops
+	a.runAction(layout.Context{Ops: &ops}, keybind.ActionPaste)
+	if a.pendingPastePane != first {
+		t.Fatalf("second paste overwrote target pane: got %p, want %p", a.pendingPastePane, first)
+	}
+}
+
+// A paste started while a confirmation dialog is open is ignored too.
+func TestPasteIgnoredWhileConfirmationPending(t *testing.T) {
+	a := testApp()
+	p := &paneState{}
+	a.paneState = p
+	a.hasPendingPaste = true
+	var ops op.Ops
+	a.runAction(layout.Context{Ops: &ops}, keybind.ActionPaste)
+	if a.pendingPastePane != nil {
+		t.Fatalf("paste started while a confirmation was open: target %p", a.pendingPastePane)
+	}
+}
+
+// The first dropped-write failure is a warning (input vanished); later ones
+// fall back to Debug so a dead child cannot flood the log.
+func TestWriteFailureWarnsOnce(t *testing.T) {
+	var buf bytes.Buffer
+	old := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	t.Cleanup(func() { slog.SetDefault(old) })
+
+	a := testApp()
+	a.reportWriteError(errors.New("write queue full"))
+	a.reportWriteError(errors.New("write queue full"))
+	// Count only this test's messages: a lingering background effect from
+	// another test may also have logged through the global logger.
+	if got := strings.Count(buf.String(), `msg="write to session failed; input may be lost"`); got != 1 {
+		t.Fatalf("warnings = %d, want 1; log:\n%s", got, buf.String())
+	}
+	if got := strings.Count(buf.String(), "level=DEBUG msg=write"); got != 1 {
+		t.Fatalf("debug lines = %d, want 1; log:\n%s", got, buf.String())
 	}
 }

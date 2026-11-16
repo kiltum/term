@@ -10,6 +10,7 @@ import (
 	"gioui.org/layout"
 	"golang.org/x/image/font/gofont/gomono"
 
+	"github.com/kiltum/term/internal/render"
 	"github.com/kiltum/term/vt"
 )
 
@@ -132,6 +133,73 @@ func TestRenderTabBarAndHitTesting(t *testing.T) {
 	}
 	if got := app.tabAt(1000, 300); got != -1 {
 		t.Fatalf("tabAt(1000) = %d", got)
+	}
+}
+
+// Removing a tab that precedes the active one must not move focus to the
+// neighbouring tab.
+func TestRemoveBackgroundTabKeepsFocus(t *testing.T) {
+	a, b, c := &paneState{}, &paneState{}, &paneState{}
+	app := newTestApp()
+	app.tabs = []*tabState{newTabState(a), newTabState(b), newTabState(c)}
+	app.activeTab = 1
+	app.tabs[1].active = b
+	app.paneState = b
+
+	app.removePane(a)
+
+	if len(app.tabs) != 2 {
+		t.Fatalf("tabs = %d, want 2", len(app.tabs))
+	}
+	if app.activeTab != 0 {
+		t.Fatalf("activeTab = %d, want 0 after removing the first tab", app.activeTab)
+	}
+	if app.paneState != b || app.tabs[app.activeTab].active != b {
+		t.Fatalf("focus moved: activeTab=%d pane=%p", app.activeTab, app.paneState)
+	}
+}
+
+// A pointer gesture belongs to the pane it started in. Dragging across a pane
+// boundary must not steal focus, and the release must still reach the captured
+// pane instead of being dropped on the neighbour.
+func TestPointerGestureStaysWithPressedPane(t *testing.T) {
+	a, b := &paneState{}, &paneState{}
+	tab := newTabState(a)
+	tab.splitPane(a, b, splitSideBySide)
+	tab.layout(image.Rect(0, 0, 100, 60), 2)
+	app := newTestApp()
+	app.tabs = []*tabState{tab}
+	app.activeTab = 0
+	tab.active = a
+	app.paneState = a
+
+	app.routePointer(layout.Context{}, pointer.Event{
+		Kind: pointer.Press, Buttons: pointer.ButtonPrimary, Position: f32.Pt(10, 10),
+	})
+	if app.pointerPane != a {
+		t.Fatalf("press captured %p, want %p", app.pointerPane, a)
+	}
+
+	// Dragging into the neighbouring pane keeps the gesture with A.
+	app.routePointer(layout.Context{}, pointer.Event{
+		Kind: pointer.Drag, Buttons: pointer.ButtonPrimary, Position: f32.Pt(80, 10),
+	})
+	if app.paneState != a {
+		t.Fatalf("drag moved focus to %p, want %p", app.paneState, a)
+	}
+	if app.pointerPane != a {
+		t.Fatalf("drag cleared the captured pane")
+	}
+
+	// The release happens over B but ends A's gesture.
+	app.routePointer(layout.Context{}, pointer.Event{
+		Kind: pointer.Release, Buttons: pointer.ButtonPrimary, Position: f32.Pt(80, 10),
+	})
+	if app.pointerPane != nil {
+		t.Fatalf("release left pointerPane = %p", app.pointerPane)
+	}
+	if app.paneState != a {
+		t.Fatalf("release moved focus to %p, want %p", app.paneState, a)
 	}
 }
 
@@ -510,5 +578,52 @@ func TestRenderTabBarWithOffset(t *testing.T) {
 	img = renderTabBar(100, 26, labels, 9, style, 9999)
 	if got := img.RGBAAt(90, 25); got != wantAccent {
 		t.Fatalf("clamped offset underline = %v, want %v", got, wantAccent)
+	}
+}
+
+// A reload that makes the renderer unusable must not take down the window: the
+// existing renderer stays live and the failed size is remembered so the frame
+// does not rebuild every time.
+func TestEnsureRendererKeepsPreviousOnRebuildFailure(t *testing.T) {
+	a := testApp()
+	a.opts.FontData = []byte("not a font")
+	p := &paneState{}
+	old, err := render.NewWithOptions(render.Options{FontPx: 16})
+	if err != nil {
+		t.Fatalf("seed renderer: %v", err)
+	}
+	t.Cleanup(func() { _ = old.Close() })
+	p.rnd = old
+	p.renderPx = 16
+
+	if err := a.ensureRenderer(p, 20); err != nil {
+		t.Fatalf("ensureRenderer returned %v, want nil", err)
+	}
+	if p.rnd != old {
+		t.Fatal("failed rebuild replaced the working renderer")
+	}
+	if p.renderPx != 20 {
+		t.Fatalf("renderPx = %d, want the attempted 20", p.renderPx)
+	}
+	if !p.viewportDirty {
+		t.Fatal("failed rebuild did not request a repaint")
+	}
+	// A later frame at the same size must not retry the failing rebuild.
+	if err := a.ensureRenderer(p, 20); err != nil || p.rnd != old {
+		t.Fatalf("repeated ensureRenderer = %v, rnd = %p, want nil, %p", err, p.rnd, old)
+	}
+}
+
+// Startup still reports a renderer failure, since there is nothing to fall
+// back to.
+func TestEnsureRendererFailsWithoutRenderer(t *testing.T) {
+	a := testApp()
+	a.opts.FontData = []byte("not a font")
+	p := &paneState{}
+	if err := a.ensureRenderer(p, 16); err == nil {
+		t.Fatal("ensureRenderer accepted an invalid font at startup")
+	}
+	if p.rnd != nil {
+		t.Fatal("failed startup rebuild left a renderer")
 	}
 }

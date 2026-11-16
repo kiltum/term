@@ -127,6 +127,9 @@ func (p *paneState) tickAnimations(gtx layout.Context) {
 		if anim.play != 2 && anim.play != 3 || len(anim.frames) < 2 {
 			continue
 		}
+		if !p.hasPlacementFor(id) {
+			continue
+		}
 		if anim.next.IsZero() {
 			anim.next = now.Add(anim.delay())
 		}

@@ -62,6 +62,7 @@ func (p *paneState) handleImageEvent(ev *vt.ImageEvent) {
 				}
 			}
 			p.images = kept
+			p.pruneAnimations()
 			p.imagePixels = placementPixels(p.images)
 			if len(p.images) != before {
 				p.viewportDirty = true
@@ -93,6 +94,7 @@ func (p *paneState) handleImageEvent(ev *vt.ImageEvent) {
 		default:
 			p.images = nil
 		}
+		p.pruneAnimations()
 		p.imagePixels = placementPixels(p.images)
 		if len(p.images) != before {
 			p.viewportDirty = true
@@ -137,14 +139,12 @@ func (p *paneState) handleImageEvent(ev *vt.ImageEvent) {
 		p.imagePixels -= placementPixelsOf(p.images[0])
 		p.images = append(p.images[:0], p.images[1:]...)
 	}
+	p.pruneAnimations()
 
 	src, ok := decodeInlineImage(ev)
 	if !ok {
 		slog.Debug("image decode failed", "format", ev.Format, "bytes", len(ev.Data))
 		return
-	}
-	if ev.ID != 0 {
-		p.noteAnimationRoot(ev, src)
 	}
 	key := ev.Key
 	if key == 0 {
@@ -164,6 +164,12 @@ func (p *paneState) handleImageEvent(ev *vt.ImageEvent) {
 	for len(p.images) > 0 && (len(p.images) >= maxImagePlacements || p.imagePixels+pixels > maxImagePlacementPixels) {
 		p.imagePixels -= placementPixelsOf(p.images[0])
 		p.images = append(p.images[:0], p.images[1:]...)
+	}
+	p.pruneAnimations()
+	// Only retain the decoded root once the placement is actually accepted;
+	// noteAnimationRoot also makes it the animation source for this id.
+	if ev.ID != 0 {
+		p.noteAnimationRoot(ev, src)
 	}
 	p.images = append(p.images, imagePlacement{
 		key:         key,
@@ -207,6 +213,34 @@ func placementPixels(placements []imagePlacement) int {
 		total += placementPixelsOf(p)
 	}
 	return total
+}
+
+// hasPlacementFor reports whether at least one current placement uses the kitty
+// image id. Animation frames for an unplaced image are only remote data; the
+// UI must not decode or tick them until something displays the image.
+func (p *paneState) hasPlacementFor(id uint32) bool {
+	if id == 0 {
+		return false
+	}
+	for i := range p.images {
+		if p.images[i].imageID == id {
+			return true
+		}
+	}
+	return false
+}
+
+// pruneAnimations drops decoded animation roots that no remaining placement
+// references. noteAnimationRoot keeps the root for every ImagePut with an id,
+// so without this an image evicted by the placement or pixel budget would keep
+// its decoded pixels alive in p.animations and bypass the budget. The core
+// re-sends the root when the image is placed again, so dropping it is safe.
+func (p *paneState) pruneAnimations() {
+	for id := range p.animations {
+		if !p.hasPlacementFor(id) {
+			delete(p.animations, id)
+		}
+	}
 }
 
 func decodeInlineImage(ev *vt.ImageEvent) (image.Image, bool) {
@@ -281,15 +315,17 @@ func (p *paneState) renderImages(sc *vt.Screen, scrollback int) []render.Image {
 // switches and terminal reset, where cell geometry or document identity
 // changes.
 func (p *paneState) clearImages() {
+	// Virtual-only or animation-only state (no regular placement) still draws
+	// pixels, so it must invalidate the viewport too.
+	hadImages := len(p.images) > 0 || len(p.animations) > 0 || len(p.virtual) > 0
 	clear(p.animations)
 	clear(p.virtual)
 	p.virtualPixels = 0
-	if len(p.images) == 0 {
-		p.imagePixels = 0
-		return
-	}
 	p.images = nil
 	p.imagePixels = 0
+	if !hadImages {
+		return
+	}
 	p.viewportDirty = true
 	if p.win != nil {
 		p.win.Invalidate()
@@ -523,6 +559,11 @@ func (a *imageAnimation) delay() time.Duration {
 func (p *paneState) refreshAnimation(id uint32) {
 	a := p.animations[id]
 	if a == nil {
+		return
+	}
+	// Frames for an image that is not on screen are kept compressed; decoding
+	// them here would let a client allocate large sources that are never drawn.
+	if !p.hasPlacementFor(id) {
 		return
 	}
 	a.generation++

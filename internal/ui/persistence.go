@@ -16,9 +16,9 @@ const persistencePoll = time.Second
 // currentDirectory returns the focused pane's shell directory. Process
 // introspection is authoritative; OSC 7 is the fallback for platforms or
 // sandboxes where it is unavailable, and the last known directory is the final
-// fallback.
+// fallback. It is safe to call after the last pane has closed.
 func (a *appState) currentDirectory() string {
-	if a.sess != nil {
+	if a.paneState != nil && a.sess != nil {
 		if pid := a.sess.PID(); pid > 0 {
 			if dir, err := platform.ProcessCWD(pid); err == nil && validDirectory(dir) {
 				return dir
@@ -38,6 +38,9 @@ func (a *appState) currentDirectory() string {
 
 // trackDirectory reports a changed focused-pane directory to the app layer.
 func (a *appState) trackDirectory(now time.Time) {
+	if a.paneState == nil {
+		return
+	}
 	if !a.lastDirCheck.IsZero() && now.Sub(a.lastDirCheck) < persistencePoll {
 		return
 	}

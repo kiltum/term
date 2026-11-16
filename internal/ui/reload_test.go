@@ -291,3 +291,43 @@ func TestReloadOnAppliedRunsAfterSuccess(t *testing.T) {
 		t.Fatal("OnApplied ran for a failed reload")
 	}
 }
+
+// The frame must read the reloadable options, not the startup copy captured by
+// Run, so a reload changes the rendered font size and the title fallback.
+func TestReloadFrameUsesReloadedFontAndTitle(t *testing.T) {
+	a := reloadTestApp()
+	a.opts.Reload = func() (ReloadOptions, error) {
+		return ReloadOptions{Title: "reloaded", FontSize: 21}, nil
+	}
+	a.reload()
+
+	// A zero unit.Metric is 1 sp per pixel; the helper clamps to 6..400.
+	if got := a.frameFontPx(layout.Context{}); got != 21 {
+		t.Fatalf("frame font px = %d, want 21", got)
+	}
+	if got := a.frameTitle(nil); got != "reloaded" {
+		t.Fatalf("frame title = %q, want reloaded", got)
+	}
+	// A title reported by the focused pane still wins over the fallback.
+	a.title = "shell"
+	if got := a.frameTitle(a.activeTabState()); got != "shell" {
+		t.Fatalf("pane title = %q, want shell", got)
+	}
+}
+
+func TestFrameFontPxClampsAndZooms(t *testing.T) {
+	a := reloadTestApp()
+	a.opts.FontSize = 0
+	if got := a.frameFontPx(layout.Context{}); got != 6 {
+		t.Fatalf("minimum font px = %d, want 6", got)
+	}
+	a.opts.FontSize = 500
+	if got := a.frameFontPx(layout.Context{}); got != 400 {
+		t.Fatalf("maximum font px = %d, want 400", got)
+	}
+	a.opts.FontSize = 14
+	a.fontZoom = 3
+	if got := a.frameFontPx(layout.Context{}); got != 17 {
+		t.Fatalf("zoomed font px = %d, want 17", got)
+	}
+}

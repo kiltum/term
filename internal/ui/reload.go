@@ -172,9 +172,12 @@ func (a *appState) reload() {
 }
 
 // applyReload installs ro on the window and every pane. All validation and
-// derivation happens before the first mutation, so a bad configuration cannot
-// leave a half-applied window. Screen-level settings are applied before the UI
-// commits its own state; if that fails nothing else changes.
+// derivation happens before the first mutation. Screen-level settings are
+// applied to every pane before the UI commits its own state; the command layer
+// pre-validates a reload's theme against a scratch screen, so a theme failure
+// is caught before this runs. If a caller-supplied ApplyScreen still fails, the
+// first failing pane returns the error before any window-level option is
+// committed; earlier panes may already have been mutated in that case.
 func (a *appState) applyReload(ro ReloadOptions) error {
 	bindings := ro.Keybindings
 	if len(bindings) == 0 {

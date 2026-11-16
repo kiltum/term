@@ -103,6 +103,11 @@ func main() {
 	var refreshWindowTemplate func(config.Config)
 	startWindow := func(execCmd string, execArgs []string, dir string) {
 		defer group.done()
+		if group.isQuitting() {
+			// A quit raced this window's creation. Do not open a window after
+			// the process has started closing them.
+			return
+		}
 		settingsMu.Lock()
 		windowCfg, windowOpts := currentCfg, currentOpts
 		settingsMu.Unlock()
@@ -313,8 +318,10 @@ func buildUIOptions(cfg config.Config, configPath string) (ui.Options, error) {
 }
 
 // buildReloadOptions resolves the configuration into the settings a live window
-// can adopt. The returned ApplyScreen closure installs screen-level settings
-// under the session lock.
+// can adopt. The theme is validated against a scratch screen first, and the
+// returned ApplyScreen closure applies the fallible theme before the
+// non-failing scrollback and cursor setters. A rejected configuration returns
+// before any live pane is touched.
 func buildReloadOptions(cfg config.Config, configPath string) (ui.ReloadOptions, error) {
 	res, err := resolveUISettings(cfg, configPath)
 	if err != nil {
@@ -324,6 +331,12 @@ func buildReloadOptions(cfg config.Config, configPath string) (ui.ReloadOptions,
 	scrollback := cfg.Scrollback
 	cursor := cursorStyle(cfg.Cursor.Style)
 	blink := cfg.Cursor.Blink
+	// Validate the theme against a scratch screen before returning the closure.
+	// The live apply then cannot fail for theme reasons, so a bad color is
+	// rejected here rather than halfway through mutating the window's panes.
+	if err := theme.Apply(vt.New(80, 24)); err != nil {
+		return ui.ReloadOptions{}, err
+	}
 	return ui.ReloadOptions{
 		Title:                cfg.Window.Title,
 		FontSize:             unit.Sp(cfg.FontSize),
@@ -361,9 +374,13 @@ func buildReloadOptions(cfg config.Config, configPath string) (ui.ReloadOptions,
 			Accent:           mustColor(cfg.TabBar.Colors.Accent),
 		},
 		ApplyScreen: func(sc *vt.Screen) error {
+			// Apply the fallible part first; the setters below cannot fail.
+			if err := theme.Apply(sc); err != nil {
+				return err
+			}
 			sc.SetScrollback(scrollback)
 			sc.SetCursorStyle(cursor, blink)
-			return theme.Apply(sc)
+			return nil
 		},
 	}, nil
 }

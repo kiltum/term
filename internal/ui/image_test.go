@@ -428,3 +428,87 @@ func TestAnimationStreamRendersEachFrame(t *testing.T) {
 		t.Fatalf("second frame pixel = %#v, want blue", got)
 	}
 }
+
+// Every ImagePut with an id records a decoded root. When the placement budget
+// evicts old images, their roots must be pruned or the decoded-pixel budget is
+// bypassed indefinitely.
+func TestAnimationsPrunedWithPlacementBudget(t *testing.T) {
+	p := newTestApp().paneState
+	total := maxImagePlacements + 8
+	for id := uint32(1); id <= uint32(total); id++ {
+		p.handleImageEvent(&vt.ImageEvent{
+			Action: vt.ImagePut, ID: id, PlacementID: 1, Format: "rgba",
+			Data: []byte{1, 2, 3, 255}, Width: 1, Height: 1,
+			DisplayWidth: 1, DisplayHeight: 1, Cols: 1, Rows: 1,
+		})
+	}
+	if len(p.images) != maxImagePlacements {
+		t.Fatalf("placements = %d, want %d", len(p.images), maxImagePlacements)
+	}
+	if len(p.animations) != len(p.images) {
+		t.Fatalf("animations = %d, want %d (referenced set)", len(p.animations), len(p.images))
+	}
+	referenced := make(map[uint32]bool, len(p.images))
+	for _, pl := range p.images {
+		referenced[pl.imageID] = true
+		if p.animations[pl.imageID] == nil {
+			t.Fatalf("placement image %d has no animation root", pl.imageID)
+		}
+	}
+	for id := range p.animations {
+		if !referenced[id] {
+			t.Fatalf("animation root %d has no placement", id)
+		}
+	}
+	if _, ok := p.animations[1]; ok {
+		t.Fatal("evicted image 1 kept its decoded root")
+	}
+}
+
+func TestDeleteByPlacementPrunesAnimation(t *testing.T) {
+	p := newTestApp().paneState
+	p.handleImageEvent(&vt.ImageEvent{
+		Action: vt.ImagePut, ID: 7, PlacementID: 2, Format: "rgba",
+		Data: []byte{9, 9, 9, 255}, Width: 1, Height: 1,
+		DisplayWidth: 1, DisplayHeight: 1, Cols: 1, Rows: 1,
+	})
+	if len(p.images) != 1 || p.animations[7] == nil {
+		t.Fatalf("setup: images=%d animations=%d", len(p.images), len(p.animations))
+	}
+	p.handleImageEvent(&vt.ImageEvent{Action: vt.ImageDelete, ID: 7, PlacementID: 2})
+	if len(p.images) != 0 {
+		t.Fatalf("images = %d after delete by placement", len(p.images))
+	}
+	if _, ok := p.animations[7]; ok {
+		t.Fatal("delete by placement kept the animation root")
+	}
+}
+
+// Virtual-only image state still draws pixels, so clearing it must invalidate
+// the viewport even though there is no regular placement.
+func TestClearImagesInvalidatesVirtualOnly(t *testing.T) {
+	p := newTestApp().paneState
+	p.virtual = map[virtualImageKey]virtualImage{
+		{id: 1}: {id: 1, src: image.NewNRGBA(image.Rect(0, 0, 1, 1)), cols: 1, rows: 1},
+	}
+	p.virtualPixels = 1
+	p.viewportDirty = false
+
+	p.clearImages()
+
+	if !p.viewportDirty {
+		t.Fatal("clearing virtual-only images did not invalidate the viewport")
+	}
+	if len(p.virtual) != 0 || p.virtualPixels != 0 {
+		t.Fatalf("virtual state survived: %d/%d", len(p.virtual), p.virtualPixels)
+	}
+}
+
+func TestClearImagesNoopWhenEmpty(t *testing.T) {
+	p := newTestApp().paneState
+	p.viewportDirty = false
+	p.clearImages()
+	if p.viewportDirty {
+		t.Fatal("clearing empty image state invalidated the viewport")
+	}
+}
