@@ -31,9 +31,12 @@ Checklist items land with their `docs/PROTOCOL.md` row and tests.
 - [x] Headless conformance fixtures; parser benchmark ≥ 20 MB/s
 
 Measured on an M4 (arm64) with the current benchmarks, which drain events and
-damage each iteration: ASCII 109 MB/s, SGR 193 MB/s, OSC 119 MB/s, UTF-8
-27 MB/s. The drain adds 320 B and 1 alloc per iteration on the ASCII/SGR/control
-inputs; the parser benchmark without the drain reported zero allocations.
+damage each iteration (medians in `benchmarks/darwin-arm64.txt`): ASCII
+56.6 MB/s, SGR 100 MB/s, OSC 58.9 MB/s and UTF-8 29.6 MB/s. ASCII and SGR
+report zero allocations per iteration; OSC and UTF-8 report 1.44 MB/12288
+allocs and 41 KB/5120 allocs respectively. These numbers are host-specific;
+the recorded baseline, per-target medians and the exact command live in
+`benchmarks/README.md`.
 
 **Exit:** met. `make test`, `make conformance`, `make fuzz-short` and
 `make bench` are live, and every protocol behavior has a named test.

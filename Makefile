@@ -139,6 +139,8 @@ fuzz-all:
 	$(GO) test ./vt/... -run '^$$' -fuzz FuzzAPC -fuzztime $(FUZZTIME)
 	$(GO) test ./vt/... -run '^$$' -fuzz FuzzSixel -fuzztime $(FUZZTIME)
 	$(GO) test ./internal/themes -run '^$$' -fuzz FuzzSniffContent -fuzztime $(FUZZTIME)
+	$(GO) test ./internal/themes -run '^$$' -fuzz FuzzParseContent -fuzztime $(FUZZTIME)
+	$(GO) test ./internal/themes -run '^$$' -fuzz FuzzParseBplist -fuzztime $(FUZZTIME)
 	$(GO) test ./internal/search -run '^$$' -fuzz FuzzFind -fuzztime $(FUZZTIME)
 	$(GO) test ./internal/config -run '^$$' -fuzz FuzzDecode -fuzztime $(FUZZTIME)
 

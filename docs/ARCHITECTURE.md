@@ -61,12 +61,14 @@ Data flow:
 | `internal/input` | keyboard/mouse encoding and keymaps | PTY, renderer |
 | `internal/keybind` | key-spec parsing, action vocabulary, defaults, lookup | vt, UI, Gio |
 | `internal/ui` | Gio window, event loop, key mapping, tabs/splits, image presentation, IME commit | `vt` internals |
-| `internal/config` | TOML schema, defaults, validation, themes | UI, `vt` |
+| `internal/config` | TOML schema, defaults, validation, themes | UI |
 | `internal/state` | persisted last working directory | UI, `vt` |
 | `internal/version` | linker-stamped release, commit and build date | UI, `vt` |
 | `internal/platform` | cgo, macOS APIs, clipboard, notifications, process cwd | `vt` |
 
 `internal/*` may import `vt`; `vt` never imports `internal/*`.
+`internal/config` is one such importer, using `vt.ParseColor` and
+`vt.DefaultScrollback`; that coupling is recorded again in the Config section.
 
 ## The `vt` core
 
@@ -109,8 +111,12 @@ Rules:
 - Lines carry flags (wrapped, prompt marker) needed for reflow and OSC 133.
 - Scrollback is a ring buffer of lines; the primary screen can scroll into it,
   the alternate screen cannot.
-- Modes live in one struct with explicit DEC/ANSI fields; mode queries
-  (`DECRQM`) read from it.
+- Hot behavioral modes live in the typed `Modes` struct, so the parser, input
+  and renderer read fields rather than map lookups. All mode metadata — set
+  side effects, DECRQM state, XTSAVE support and reset behavior — lives in one
+  `modeTable` in `vt/csi_modes.go`; report-only modes share one store. Adding a
+  mode is one table row, and `TestModeTableCoversProtocolDoc` keeps the table
+  aligned with `docs/PROTOCOL.md`.
 - Damage is per-line dirty bits plus a cursor-dirty flag. Range-level damage
   rectangles can be added later without changing the interface.
 
@@ -481,6 +487,23 @@ sequence may process so repeated runs cannot amplify a small payload into
 unbounded work. Decoding errors and unsupported formats are discarded without
 affecting surrounding text.
 
+The image budget is enforced in units, not just bytes. The kitty store charges
+each stored image its payload plus fixed per-image and per-frame overhead and
+caps the store at 64 images and 1024 frames per image, so a flood of tiny frames
+cannot hide behind the byte cap. The UI keeps at most 32 decoded placements and
+a 64 Mi-pixel decoded budget; an animation keeps at most 512 frames and 64 MiB
+of compressed frame data per image. A `U=1` virtual placement clamps its display
+cell span to the same per-side and area pixel caps before the core emits the
+event. The renderer bounds its scaled-image cache (64 entries and 64 MiB) and
+prunes entries whose placement left the view. A normal virtual canvas is cached
+like any other placement; one larger than 4 Mi pixels is instead drawn one cell
+at a time from its source sub-rectangle through a reusable cell-sized scratch
+buffer, so a hostile span cannot force a giant allocation. Animation roots are
+pruned when no placement references the image id, and frames for an unplaced
+image are neither decoded nor ticked. Images composite only onto rows repainted
+in the current frame, so a translucent placement cannot accumulate alpha across
+partial frames.
+
 ## Input
 
 - `internal/platform` owns the small macOS shims that Gio does not expose: an
@@ -652,12 +675,24 @@ affecting surrounding text.
 - Config reload is live: `cmd+alt+r` or SIGHUP re-reads the file, validates and
   resolves everything first, then applies the theme/palette/scrollback/cursor
   to each screen under its lock and replaces window settings, keybindings,
-  tab-bar style and renderer inputs. A failed read/parse/resolve leaves the old
-  settings untouched. Existing children are never restarted; shell/env changes
-  affect only panes opened after the reload, while theme, scrollback, fonts,
-  ligatures and UI settings apply live. Initial geometry, quit-on-last-close
-  and the icon remain startup settings. Padding/opacity/background images,
-  per-style font families and keybinding profiles are future work.
+  tab-bar style and renderer inputs. The command layer pre-validates the theme
+  against a scratch `vt.Screen`; the returned `ApplyScreen` applies the fallible
+  theme first, then the non-failing scrollback and cursor setters. A
+  caller-supplied `ApplyScreen` failure returns before any window-level option
+  is committed (earlier panes may have been mutated only in that
+  impossible-after-prevalidation case). On success the window commits the new
+  settings and marks every pane for renderer recreation; the next frame
+  recomputes cell metrics, the PTY size and damage. A renderer rebuild failure
+  keeps the previous renderer, logs a warning and remembers the attempted size
+  instead of closing the window; startup still fails because there is no
+  renderer to keep. `Cmd+Q` sets a process-wide closing flag in the window
+  registry, and a window whose registration races the quit is refused and its
+  session closed. A failed read/parse/resolve leaves the old settings
+  untouched. Existing children are never restarted; shell/env changes affect
+  only panes opened after the reload, while theme, scrollback, fonts, ligatures
+  and UI settings apply live. Initial geometry, quit-on-last-close and the icon
+  remain startup settings. Padding/opacity/background images, per-style font
+  families and keybinding profiles are future work.
 - `internal/config` uses `vt.ParseColor` and `vt.DefaultScrollback`, which the
   layering allows. The coupling means a `vt` color-parser API change is also a
   config change; record it in the ADR before stabilising `vt`.

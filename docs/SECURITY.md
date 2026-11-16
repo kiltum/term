@@ -79,7 +79,14 @@ reference survives reflow and copy.
   pixels per side. Because sixel emits RGBA at four bytes per pixel, the 32 MiB
   per-image cap bounds it to 8 Mi pixels. The core rejects impossible
   dimensions before allocating; the UI keeps at most 32 decoded placements and
-  a 64 Mi-pixel decoded budget.
+  a 64 Mi-pixel decoded budget. Kitty store accounting charges each stored
+  image and animation frame its payload bytes plus fixed per-image and
+  per-frame metadata overhead against the 64 MiB budget, and caps the store at
+  64 images and 1024 frames per image, so many tiny frames cannot bypass the
+  byte cap. `U=1` virtual-placeholder placements clamp their display cell span
+  to the inline-image pixel caps before an event is emitted, and the renderer
+  draws an oversized virtual canvas one cell at a time from its source instead
+  of allocating a full scaled copy.
 - Color registers are bounded to 256 and persist across sequences until RIS or
   DECSTR; a malformed sequence does not commit its register definitions.
 - The core reads only an image header for sizing, then hands the bytes to the

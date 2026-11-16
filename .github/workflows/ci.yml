@@ -35,6 +35,7 @@ env:
     ./internal/session/...
     ./internal/state/...
     ./internal/themes/...
+    ./internal/version/...
     ./themes/...
 
 jobs:
@@ -141,6 +142,10 @@ jobs:
             target: FuzzSixel
           - pkg: ./internal/themes
             target: FuzzSniffContent
+          - pkg: ./internal/themes
+            target: FuzzParseContent
+          - pkg: ./internal/themes
+            target: FuzzParseBplist
           - pkg: ./internal/search
             target: FuzzFind
           - pkg: ./internal/config

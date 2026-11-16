@@ -25,6 +25,8 @@ in `vt`, `internal/*` and esctest2; this file is the interactive layer.
 - [ ] With `[window] quit-on-last-close = false`, closing the last window keeps
       the app running; a Dock click opens a new window and `Cmd+Q` exits.
 - [ ] `-e 'printf "hello\n"; read x'` starts that command and exits on Enter.
+- [ ] `term -e 'sleep 30'` then press `Cmd+W`: the window closes and the process
+      exits 0 instead of reporting the child's kill status as a failure.
 - [ ] `-font-size 20`, `-config <file>` and `TERM_DEBUG=1` behave.
 
 ## Packaging
@@ -87,6 +89,9 @@ in `vt`, `internal/*` and esctest2; this file is the interactive layer.
 - [ ] `Cmd+C` copies the selection; paste it into TextEdit and compare.
 - [ ] `Cmd+V` pastes; bracketed-paste applications (`read -e`, `vim`) receive
       `00~`/`01~` markers.
+- [ ] Press `Cmd+V` twice while the first clipboard read or confirmation is
+      still pending: the second paste is ignored rather than replacing the
+      target or sending twice.
 - [ ] A multiline paste or a paste containing ESC asks for confirmation; Cancel
       sends nothing and OK sends the original bytes. A clipboard larger than
       `[paste] max-bytes` also asks before sending the truncated prefix.
@@ -185,7 +190,12 @@ in `vt`, `internal/*` and esctest2; this file is the interactive layer.
       active tab is revealed on creation and switching, and clicks still select
       the visible tab.
 - [ ] A background tab keeps rendering and resizing while hidden; switching
-      back shows its current content rather than a stale frame.
+      back shows its current content rather than a stale frame. Its shell can
+      also be made to exit while it is in the background: the tab is reaped and
+      focus stays on the active tab.
+- [ ] Type a burst of input and immediately press `Cmd+W` on the last pane: the
+      window closes cleanly; queued key and edit events must not panic on the
+      now-empty pane.
 - [ ] `new-window = "cmd+n"` opens a second terminal window with its own shell;
       `close-window` closes only the focused window and `quit = "cmd+q"` closes
       all of them.
@@ -201,9 +211,6 @@ in `vt`, `internal/*` and esctest2; this file is the interactive layer.
 - [ ] `term icat --unicode-placeholder tests/rose_small.jpg` draws the image
       through U+10EEEE cells; selecting or scrolling the placeholder rows moves
       or copies the cells without exposing the placeholder character.
-- [ ] `tests/imgcat icon/terminal-icon-1024.png` shows the icon and leaves the
-      prompt below it; the image scrolls with its text and can be reached from
-      the scrollback.
 - [ ] `kitten icat icon/terminal-icon-1024.png` displays the standard icon
       render; the shell remains usable afterwards.
 - [ ] `kitten icat tests/horse.gif` animates: kitty's icat names images by
@@ -217,6 +224,12 @@ in `vt`, `internal/*` and esctest2; this file is the interactive layer.
       leaving `vim`, or resetting the terminal, clears it without stale pixels.
 - [ ] A malformed or oversized image sequence does not hang or crash the
       terminal and does not corrupt surrounding text.
+- [ ] A PNG with transparency (`term icat <file>.png`) keeps a stable blend
+      while the cursor blinks over it: the translucent area does not darken on
+      each repaint, and damaging an unrelated row does not re-blend it.
+- [ ] A `U=1` placement that requests an absurd cell span (for example
+      1000x500 cells for a 1x1 source) renders clamped to the pixel caps; the
+      terminal stays responsive and its memory does not balloon.
 - [ ] `img2sixel icon/terminal-icon-1024.png` (or another sixel emitter)
       displays the image, scrolls with its text and leaves the prompt below it;
       a transparent sixel image composites over the cell background.
@@ -245,6 +258,9 @@ in `vt`, `internal/*` and esctest2; this file is the interactive layer.
       reloaded theme/scrollback/cursor settings.
 - [ ] A config file with an invalid value leaves the running window unchanged
       and logs a warning; the previous keybindings still work.
+- [ ] Set an unknown `[theme] name`, missing theme file or invalid theme color
+      and reload: the warning is logged, the window and its shells stay alive,
+      and the previous theme remains applied.
 - [ ] `-font-size` remains authoritative across a reload; a smaller
       `scrollback` clears selections/search in that window.
 

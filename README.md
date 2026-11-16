@@ -65,6 +65,8 @@ make notarize NOTARY_PROFILE=term-notary
 requires an Apple Developer key. `make sign` and `make notarize` are separate
 opt-in steps and explain what to set when the identity or keychain profile is
 missing. `CODESIGN_IDENTITY=-` performs an ad-hoc signature for local testing.
+`make icons` regenerates the app-icon assets from the master artwork and needs
+ImageMagick; see [icon/README.md](icon/README.md).
 
 ## Session state
 

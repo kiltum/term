@@ -16,6 +16,23 @@ candidates tagged `-rc.N`.
   unfocused window — now draws a hollow cursor around the cell. The configured
   block/bar/underline style belongs to the focused pane of the focused window,
   so focus is visible even when `[cursor] blink = false`.
+- Split the oversized `vt`, `internal/render` and `internal/ui` sources into
+  focused files, and expanded the UI tests around window/pane lifecycle,
+  pointer capture, paste targeting and renderer fallback.
+- Mode handling now has one `modeTable` as the source of truth for set side
+  effects, DECRQM reporting, XTSAVE/XTRESTORE and reset behavior, replacing the
+  duplicated switch lists; report-only modes share one store. Hot behavioral
+  modes stay in the typed `Modes` struct.
+- REP repeats a grapheme cluster as one cluster when mode 2027 is on, and a
+  conservative row-at-a-time fast path makes long repeats about 1.6× faster
+  than per-cell writes while preserving wrap, margins, insert-mode fallback and
+  wide-cell clearing.
+- Repository and documentation hygiene: removed the stale `REVIEW.md` and the
+  unlicensed `tests/imgcat` helper and stopped tracking the root build binary
+  and local reference dumps. `config.example.toml` is now checked against
+  `term -dump-config` in tests. The fuzz matrix includes `FuzzParseContent` and
+  `FuzzParseBplist`, and the Linux CI lane also vets and tests
+  `internal/version`.
 
 ### Fixed
 
@@ -23,6 +40,30 @@ candidates tagged `-rc.N`.
   centered on a 1024×1024 canvas), so it renders at the same visual size as
   other applications. `make icons` regenerates the PNG, `.icns`, `.ico` and
   hicolor assets from the master artwork.
+- Inline images: tightened the byte/pixel/placement caps; kitty stored images
+  now charge payload plus per-image and per-frame overhead under caps of 64
+  stored images and 1024 frames per image; `U=1` display spans clamp to the
+  pixel caps; decoded animation roots are pruned when unplaced and unplaced
+  frames are neither decoded nor ticked; oversized virtual canvases draw per
+  cell from their source while normal virtual canvases stay cached; and
+  translucent placements composite only on repainted rows so alpha no longer
+  accumulates.
+- UI: fixed a panic on an empty or closed pane, a data race while draining a
+  hidden pane, stale tab indices after closing a background tab, paste
+  targeting when the source pane disappears or a second paste arrives while
+  one is pending, pointer capture across split boundaries, reloaded font and
+  title values not reaching the frame, and `-e` reporting a user close as a
+  kill failure.
+- Reflow: rewrote logical-line rewrap to stream instead of materializing the
+  whole line first, preserving content, wrap flags, the cursor and image
+  anchors on very long lines. Reset drift: RIS and DECSTR now share the same
+  default-mode and transient-state reset, so NEL's reverse-wrap suppression
+  cannot survive either reset.
+- Reload and shutdown: theme prevalidation on a scratch screen and fallible
+  `ApplyScreen` ordering make a reload atomic; a renderer rebuild failure keeps
+  the previous renderer and logs a warning instead of closing the window; a
+  process-wide closing flag refuses a window registration that races `Cmd+Q`;
+  and a dropped session write warns once instead of flooding the log.
 
 ## [1.0.0-rc.4] - 2026-11-16
 

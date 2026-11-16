@@ -5,7 +5,9 @@ A GPU-accelerated terminal emulator written in Go, macOS-first (Linux next).
 **v1 target:** a single-pane terminal with complete modern protocol support —
 truecolor and 256/16 colors, wide chars and emoji, styled underlines, all
 practical OSC codes, mouse reporting, bracketed paste, synchronized output and
-scrollback. Tabs, splits, search and copy mode are v2.
+scrollback. The v1 release is a single pane; tabs, splits and scrollback search
+landed as post-v1 work, while vi-style copy mode and the remaining ROADMAP M4
+items are future.
 
 ## Commands
 
@@ -99,6 +101,10 @@ Run flags: `-e <command>`, `-config <path>`, `-font-size <sp>`;
   regional indicators become one column each and zero-width marks attach
   without consuming a cell so line editors stay aligned. Cursors over wide
   cells span both columns.
+- Mode metadata lives in one `modeTable` (`vt/csi_modes.go`): set side effects,
+  DECRQM state, XTSAVE support and reset behavior. Add a row there when adding
+  a mode; `TestModeTableCoversProtocolDoc` checks it against `docs/PROTOCOL.md`.
+  Hot behavioral modes stay in the typed `Modes` struct.
 - Synchronized output (DECSET 2026) means "do not present until reset": buffer
   damage, do not drop it.
 - macOS: plain and Option-composed characters arrive through `key.EditEvent`;
@@ -116,6 +122,18 @@ Run flags: `-e <command>`, `-config <path>`, `-font-size <sp>`;
   Do not race the parser with post-`Start` screen mutation.
 - Synchronized output is enforced by the UI damage watcher (plus a one-second
   safety timeout); the core only tracks mode 2026.
+- Image resources are budgeted, not just size-checked: kitty stored images
+  charge payload + 64 B per image/frame with 64-image/1024-frame caps; `U=1`
+  spans clamp to the pixel caps; oversized virtual canvases draw per cell;
+  animation roots and frames for unplaced images are pruned; translucent
+  images composite only on repainted rows.
+- A reload pre-validates the theme on a scratch `vt.Screen`; `ApplyScreen` runs
+  the fallible theme first. A failed renderer rebuild keeps the previous
+  renderer and logs (startup still fails). `Cmd+Q` sets a process-wide closing
+  flag, so a window registration racing it is refused.
+- RIS and DECSTR share `defaultModes` and `resetCommon`. DECSTR keeps the
+  document, cursor and mouse mode; RIS resets the document. Both clear NEL's
+  `suppressRevWrap`.
 - Clipboard paste is asynchronous: `gtx.Execute(clipboard.ReadCmd{...})`, then
   handle `transfer.DataEvent` in the next `gtx.Event` drain.
 - Resize is three operations that must stay consistent: `vt.Screen.Resize`,

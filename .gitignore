@@ -1,6 +1,7 @@
 # Build output
 /bin/
 /dist/
+/term
 
 # Test and coverage artifacts
 *.test
@@ -23,6 +24,7 @@ go.work.sum
 /config.user.toml
 /*.html
 /*.xhtml
+/graphics-protocol.rst
 
 # Claude Code local overrides; shared project settings stay tracked
 .claude/settings.local.json

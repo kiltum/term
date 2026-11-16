@@ -4,20 +4,65 @@
 
 | Level | What it proves | Where |
 |---|---|---|
-| Unit | parser tokens, screen operations, SGR/color math, OSC policy, image protocol parsing and caps | `vt/**/*_test.go` |
+| Unit | parser tokens, screen operations, reset policy, reflow, SGR/color math, OSC policy, image protocol parsing and caps | `vt/**/*_test.go` |
 | Golden screen | end-to-end behavior of byte scripts | `vt/testdata/golden/` |
 | Protocol contract | every v1 ID maps to an existing test | `vt/protocol_coverage_test.go` |
-| Fuzz | no panics/hangs, chunk-boundary independence, bounded replies/events | `vt` fuzz targets |
+| Fuzz | no panics/hangs, chunk-boundary independence, bounded replies/events | `vt`, `internal/themes`, `internal/search`, `internal/config` fuzz targets |
 | Conformance | parity with xterm/vttest expectations | `vt/testdata/golden/conformance/` |
-| Integration | PTY, signals, resize, child lifecycle | `internal/session/session_test.go` |
-| Renderer | pixel colors, glyph presence, viewport, cursor blink and the unfocused hollow cursor, inline-image compositing, OpenType ligature shaping | `internal/render/render_test.go`, `internal/render/ligature_test.go` |
+| Integration | PTY, signals, resize, child lifecycle, kitty client round-trip | `internal/session/session_test.go`, `internal/session/kitty_test.go` |
+| Renderer | pixel colors, glyph presence, viewport, cursor blink and the unfocused hollow cursor, inline-image compositing and cache eviction/pruning, virtual-image fallback, OpenType ligature shaping | `internal/render/render_test.go`, `internal/render/ligature_test.go` |
 | Input | key/escape and mouse encoding | `internal/input/*_test.go` |
 | Image viewer | GIF composition, fitting, placeholder output and core round-trip | `cmd/term/icat_test.go` |
-| Config | defaults, overrides, validation, theme application | `internal/config/config_test.go` |
-| UI routing | Gio focus/filter delivery of EditEvent and keys; tab/split layout, tab-bar pixels and hit testing; live reload apply/failure; kitty animation/placeholder composition; cwd inheritance and OSC 7 parsing | `internal/ui/ui_test.go`, `internal/ui/pane_test.go`, `internal/ui/reload_test.go`, `internal/ui/image_test.go`, `internal/ui/persistence_test.go` |
+| Config | defaults, overrides, validation, theme application, `config.example.toml` dump parity | `internal/config/config_test.go`, `internal/config/example_test.go` |
+| UI routing | Gio focus/filter delivery of EditEvent and keys; tab/split layout, tab-bar pixels and hit testing; window/pane lifecycle, pointer capture and paste targeting; live reload apply/failure and renderer fallback; kitty animation/placeholder composition; cwd inheritance and OSC 7 parsing | `internal/ui/ui_test.go`, `internal/ui/pane_test.go`, `internal/ui/reload_test.go`, `internal/ui/image_test.go`, `internal/ui/paste_test.go`, `internal/ui/persistence_test.go` |
 | Runtime state | atomic save/load, private permissions, malformed state, XDG path, cwd inheritance | `internal/state`, `internal/platform/cwd_test.go`, `cmd/term/state_test.go` |
 | Benchmarks | throughput, frame time and allocation regressions | `Benchmark*` |
 | Differential | agreement of `vt` with an independently written VT emulator | `tests/tuitest` (separate module) |
+
+### Named regression coverage
+
+- Reset policy: `TestFreshScreenUsesDefaultModes`, `TestRISRestoresDefaultModes`,
+  `TestDECSTRRestoresDefaultModesAndKeepsMouse`, `TestRISResetsTransientState`
+  and `TestDECSTRResetsTransientStateButKeepsDocument` in
+  `vt/reset_test.go`.
+- Reflow streaming and reset drift: `TestReflowHugeLogicalLine` and
+  `TestResetClearsNELReverseWrapSuppression` in `vt/reflow_test.go`.
+- REP fast path and cluster semantics: `TestRepeatLastMatchesExplicitWrites`
+  and `TestRepeatLastFallsBackForClustersAndWideCells` in `vt/repeat_test.go`.
+- Single mode table: `TestModeTableStructure`, `TestModeTableSetReportReset`,
+  `TestModeTableSaveRestore`, `TestModeTableUnknownModes` and
+  `TestModeTableCoversProtocolDoc` in `vt/modes_table_test.go`.
+- Kitty resource accounting: `TestKittyFrameCap`, `TestKittyImageStoreCap`,
+  `TestStoredImageCostAccountsOverhead`, `TestKittyVirtualPlacementBoundsDisplay`,
+  `TestKittyRejectedTransmitDropsNumber` and
+  `TestKittyDroppedEventNotAcknowledged` in `vt/image_test.go`.
+- Renderer image cache, alpha and virtual fallback:
+  `TestRendererImageCacheOversizedEntry`, `TestRendererPrunesScaledImages`,
+  `TestRendererVirtualImageCacheReused`,
+  `TestRendererTransparentImageNoAlphaAccumulation`,
+  `TestRendererOversizedVirtualCell` and
+  `TestRendererViewportDamageRowsWhileScrolled` in
+  `internal/render/render_test.go`.
+- UI lifecycle, pointer and paste: `TestProcessEventsStopsAfterPaneClosed`,
+  `TestRegisterWindowRefusedOnceClosingAll`, `TestPasteRemembersTargetPane`,
+  `TestPasteDroppedWhenTargetPaneGone`,
+  `TestConfirmPasteDroppedWhenTargetPaneGone`,
+  `TestSecondPasteIgnoredWhileFirstPending`,
+  `TestPasteIgnoredWhileConfirmationPending` and `TestWriteFailureWarnsOnce` in
+  `internal/ui/ui_test.go`; `TestRemoveBackgroundTabKeepsFocus`,
+  `TestPointerGestureStaysWithPressedPane`,
+  `TestEnsureRendererKeepsPreviousOnRebuildFailure` and
+  `TestEnsureRendererFailsWithoutRenderer` in `internal/ui/pane_test.go`;
+  `TestReloadFrameUsesReloadedFontAndTitle` in `internal/ui/reload_test.go`.
+- Reload prevalidation and `-e` status: `TestBuildReloadOptionsApplyScreen`,
+  `TestBuildReloadOptionsRejectsInvalidTheme`, `TestWindowFailure`,
+  `TestWindowGroupLifecycle` and `TestWindowGroupWaitWorkWakesOnReopen` in
+  `cmd/term/main_test.go`.
+- Config example drift: `TestExampleConfigMatchesDefaults` in
+  `internal/config/example_test.go`.
+- Session kitty polling: `TestKittyIcatIntegration` in
+  `internal/session/kitty_test.go` polls for the placement instead of sleeping
+  a fixed amount after the child exits.
 
 ## Golden screen tests
 
@@ -88,6 +133,12 @@ Targets:
 - `FuzzSniffContent` (`internal/themes`) — every kitty/TOML/YAML/plist parser,
   including binary-plist shared references and truncated input, must not panic
   or allocate without bound.
+- `FuzzParseContent` (`internal/themes`) — each theme-content parser (kitty,
+  Ghostty TOML, YAML and XML/iTerm2 plist) returns an error rather than
+  panicking on malformed or truncated input.
+- `FuzzParseBplist` (`internal/themes`) — binary property lists, including
+  NSColor archives and shared references, must not panic or allocate without
+  bound.
 - `FuzzFind` (`internal/search`) — arbitrary documents and queries respect the
   match, logical-row and document-row caps, and every match stays in the
   document.
@@ -109,8 +160,10 @@ go test ./vt/... -run '^$' -fuzz FuzzParser -fuzztime 10m   # nightly
 
 `go test -fuzz` accepts one target per invocation, so CI runs the scheduled fuzz
 job as a matrix over `FuzzParser`, `FuzzOSC`, `FuzzDCS`, `FuzzAPC`,
-`FuzzSixel`, `FuzzSniffContent`, `FuzzFind` and `FuzzDecode`. Committed seeds live beside
-each target. A crash corpus entry is a bug and must be committed with the fix.
+`FuzzSixel`, `FuzzSniffContent`, `FuzzParseContent`, `FuzzParseBplist`,
+`FuzzFind` and `FuzzDecode`. Each target registers its seeds inline with
+`f.Add`; there is no `testdata/fuzz` corpus. A crash is a bug: commit the
+minimized input as an inline seed together with the fix.
 
 ## Conformance
 
@@ -293,15 +346,15 @@ manager behavior only show up interactively.
 - **tidy** — `go mod tidy -diff`, so `go.mod`/`go.sum` drift fails the build.
 - **test** — macOS runs `go vet ./...`, `go test -race ./...` and
   `go build ./...`. Linux vets and race-tests every portable package:
-  `vt`, `internal/{config,fonts,input,keybind,platform,policy,pty,render,search,selection,session,state,themes}`
+  `vt`, `internal/{config,fonts,input,keybind,platform,policy,pty,render,search,selection,session,state,themes,version}`
   and `themes`. `internal/ui` and `cmd/term` stay macOS-only until the Linux GUI
   dependencies are wired in.
 - **conformance** — `make conformance` on every push.
 - **lint** — golangci-lint v2 with the version pinned in the workflow (never
   `@latest`).
 - **fuzz** (weekly and manual) — a matrix over `FuzzParser`, `FuzzOSC`,
-  `FuzzDCS`, `FuzzAPC`, `FuzzSixel`, `FuzzSniffContent`, `FuzzFind` and
-  `FuzzDecode`, 60 seconds each.
+  `FuzzDCS`, `FuzzAPC`, `FuzzSixel`, `FuzzSniffContent`, `FuzzParseContent`,
+  `FuzzParseBplist`, `FuzzFind` and `FuzzDecode`, 60 seconds each.
 - **esctest2** and **vtdiff** (weekly and manual) — both sources are
   reproducible: esctest2 through the pinned submodule and tuitest through the
   vendored module. They are advisory lanes rather than per-PR gates.

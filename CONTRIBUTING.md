@@ -21,8 +21,10 @@ Conventional Commits: `feat(vt): add OSC 52 clipboard`,
 
 ## Scope
 
-v1 is a single-pane terminal with full protocol support. Tabs, splits and
-vi-style copy mode are post-v1; discuss before starting them.
+v1 is a single-pane terminal with full protocol support. Tabs, splits, search
+and the other completed M4 items have since landed as post-v1 work; vi-style
+copy mode and the remaining ROADMAP M4 items are future. Discuss new work
+before starting it.
 
 ## Code style
 

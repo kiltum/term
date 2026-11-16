@@ -88,7 +88,7 @@ Status legend:
 | CSI-ECH | `CSI Ps X` | ECH | Erase characters | v1 |
 | CSI-SU | `CSI Ps S` | SU | Scroll up | v1 |
 | CSI-SD | `CSI Ps T` | SD | Scroll down | v1 |
-| CSI-REP | `CSI Ps b` | REP | Repeat preceding graphic character | v1 |
+| CSI-REP | `CSI Ps b` | REP | Repeat preceding graphic character; with mode 2027 on, a grapheme cluster repeats as one cluster. Clamped to one screenful | v1 |
 | CSI-TBC | `CSI Ps g` | TBC | Clear tab stops | v1 |
 | CSI-SCOSC | `CSI s` | SCOSC | Save cursor (without DECLRMM) | v1 |
 | CSI-SCORC | `CSI u` | SCORC | Restore cursor | v1 |
@@ -260,7 +260,7 @@ machine-checked test. Rows marked v2 are not implemented yet.
 | DCS-XTGETTCAP | `DCS + q ... ST` | Termcap query | Hex-encoded keys; bounded reply | v1 |
 | DCS-DECUDK | `DCS ... \| ... ST` | User-defined keys | Keystroke injection risk | out |
 | DCS-SIXEL | `DCS Ps;Ps;Ps;q ... ST` | Sixel graphics | Color introducers `#Pc` / `#Pc;Pu;Px;Py;Pz` (HLS and RGB percentages), raster attributes `"Pan;Pad;Ph;Pv`, repeat `!Pn`, CR `$`, LF `-`; 256 persistent registers (VT340 defaults); P2=1 is transparent. Decoded to RGBA and emitted through the inline-image event. DCS payload cap 1 MiB; image cap 32 MiB and 16384 px per side (RGBA therefore at most 8 Mi px); cursor span clamped to 1000x500 cells. Pan:Pad aspect is ignored. | v1 |
-| APC-KITTY | `ESC _ G ... ST` | Kitty graphics protocol | Direct stream PNG/RGB/RGBA with zlib and chunks; transmit/place/delete/query. Image ids (`i`) and client image numbers (`I`, resolved to the newest image created with that number) are supported. File and shared-memory transfers are refused. 32 MiB per image, 64 MiB stored. Animation: `a=f` full-canvas frames and `a=a` playback control (partial frames/`a=c` composition are rejected and `e=c` is not advertised). Placeholders: `U=1` virtual placements plus U+10EEEE cells with row/column/high-byte diacritics, foreground image ids and optional underline placement ids, including inheritance. | v1 |
+| APC-KITTY | `ESC _ G ... ST` | Kitty graphics protocol | Direct stream PNG/RGB/RGBA with zlib and chunks; transmit/place/delete/query. Image ids (`i`) and client image numbers (`I`, resolved to the newest image created with that number) are supported. File and shared-memory transfers are refused. 32 MiB per image; the 64 MiB store charges image/frame pixel and overhead bytes and enforces hard count caps. Animation: `a=f` full-canvas frames and `a=a` playback control (partial frames/`a=c` composition are rejected and `e=c` is not advertised). Placeholders: `U=1` virtual placements plus U+10EEEE cells with row/column/high-byte diacritics, foreground image ids and optional underline placement ids, including inheritance; their visible display pixels are bounded. | v1 |
 | APC-OTHER | any other APC | Unknown application command | Consume and discard | v1 |
 | PM | `ESC ^ ... ST` | Privacy message | Consume and discard | out |
 

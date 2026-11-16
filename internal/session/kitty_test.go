@@ -59,16 +59,27 @@ func TestKittyIcatIntegration(t *testing.T) {
 	case <-time.After(15 * time.Second):
 		t.Fatal("kitten icat did not exit")
 	}
-	time.Sleep(100 * time.Millisecond)
 
+	// The reader loop may still be draining the child's final output after
+	// Done; poll for the placement instead of sleeping a fixed amount.
 	puts := 0
-	s.WithScreen(func(sc *vt.Screen) {
-		for _, ev := range sc.DrainEvents() {
-			if ev.Kind == vt.EventImage && ev.Image != nil && ev.Image.Action == vt.ImagePut {
-				puts++
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		s.WithScreen(func(sc *vt.Screen) {
+			for _, ev := range sc.DrainEvents() {
+				if ev.Kind == vt.EventImage && ev.Image != nil && ev.Image.Action == vt.ImagePut {
+					puts++
+				}
 			}
+		})
+		if puts > 0 {
+			break
 		}
-	})
+		if time.Now().After(deadline) {
+			t.Fatalf("image placements = %d, want 1", puts)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
 	if puts != 1 {
 		t.Fatalf("image placements = %d, want 1", puts)
 	}
