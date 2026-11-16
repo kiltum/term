@@ -214,3 +214,30 @@ func TestRenderImagesKeepsNegativeMonotonicRows(t *testing.T) {
 		t.Fatalf("mapped row = %d, want %d (evicted=%d)", images[0].Row, want, evicted)
 	}
 }
+
+func TestSixelEventReachesImagePipeline(t *testing.T) {
+	sc := vt.New(10, 2)
+	// A two-column red sixel band: define register 1 as red, select it, then
+	// paint two full-height columns.
+	sc.Write([]byte("\x1bPq#1;2;100;0;0#1~~\x1b\\"))
+	var ev *vt.ImageEvent
+	for _, e := range sc.DrainEvents() {
+		if e.Kind == vt.EventImage && e.Image != nil {
+			ev = e.Image
+		}
+	}
+	if ev == nil {
+		t.Fatal("sixel produced no image event")
+	}
+	if ev.Format != "rgba" || ev.Width != 2 || ev.Height != 6 || len(ev.Data) != 2*6*4 {
+		t.Fatalf("sixel event = %+v", ev)
+	}
+	a := newTestApp()
+	a.handleImageEvent(ev)
+	if len(a.images) != 1 {
+		t.Fatalf("placements = %d, want 1", len(a.images))
+	}
+	if got := a.images[0].src.Bounds().Size(); got != (image.Point{X: 2, Y: 6}) {
+		t.Fatalf("decoded size = %v", got)
+	}
+}

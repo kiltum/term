@@ -75,87 +75,11 @@ func main() {
 		return
 	}
 
-	table, err := cfg.BindingTable()
+	opts, err := buildUIOptions(cfg, *configPath)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "term: %v\n", err)
 		os.Exit(1)
 	}
-	bindings, err := keybind.ParseTable(table)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "term: %v\n", err)
-		os.Exit(1)
-	}
-
-	font, err := resolveFont(cfg, *configPath)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "term: %v\n", err)
-		os.Exit(1)
-	}
-	// Tab labels inherit the terminal font unless the [tabbar] section names
-	// its own family or file.
-	tabFont := font
-	if cfg.TabBar.FontFamily != "" || cfg.TabBar.FontFile != "" {
-		tabFont, err = resolveFontParts(cfg.TabBar.FontFamily, cfg.TabBar.FontFile, cfg.TabBar.FontIndex, *configPath)
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "term: tabbar font: %v\n", err)
-			os.Exit(1)
-		}
-	}
-	fallbackFaces, err := fonts.Fallbacks(cfg.FallbackFonts, cfg.FontFallback)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "term: %v\n", err)
-		os.Exit(1)
-	}
-	fallbackFonts := make([]render.FallbackFont, len(fallbackFaces))
-	for i, face := range fallbackFaces {
-		fallbackFonts[i] = render.FallbackFont{Data: face.Data, Index: face.Index}
-	}
-	if cfg.EmojiFont != "" {
-		if _, err := fonts.Resolve(cfg.EmojiFont, "", 0); err != nil {
-			fmt.Fprintf(os.Stderr, "term: emoji-font: %v\n", err)
-			os.Exit(1)
-		}
-	}
-	slog.Debug("font fallbacks", "count", len(fallbackFonts))
-
-	opts := ui.Options{
-		Title:                cfg.Window.Title,
-		AppIcon:              icon.PNG,
-		FontSize:             unit.Sp(cfg.FontSize),
-		Width:                unit.Dp(cfg.Window.Width),
-		Height:               unit.Dp(cfg.Window.Height),
-		ClipboardOSC52:       cfg.Clipboard.OSC52,
-		NotificationsEnabled: cfg.Notifications.Enabled,
-		BellSound:            cfg.Bell.Sound,
-		PasteWarn:            cfg.Paste.Warn,
-		SelectionColor:       cfg.Theme.SelectionColor(),
-		ScrollMultiplier:     cfg.ScrollMultiplier,
-		CopyOnSelect:         cfg.Selection.CopyOnSelect,
-		ClearOnCopy:          cfg.Selection.ClearOnCopy,
-		SelectionWordChars:   cfg.Selection.WordChars,
-		FontData:             font.Data,
-		FontIndex:            font.Index,
-		FallbackFonts:        fallbackFonts,
-		EmojiFont:            cfg.EmojiFont,
-		LineHeight:           cfg.LineHeight,
-		Ligatures:            cfg.FontLigatures,
-		SessionLabel:         "term",
-		Keybindings:          bindings,
-		SearchCase:           cfg.Search.Case,
-		BackgroundColor:      mustColor(cfg.Theme.Background),
-		ForegroundColor:      mustColor(cfg.Theme.Foreground),
-		TabBar: ui.TabBarOptions{
-			FontData:         tabFont.Data,
-			FontIndex:        tabFont.Index,
-			FontSize:         unit.Sp(cfg.TabBar.FontSize),
-			Foreground:       mustColor(cfg.TabBar.Colors.Foreground),
-			Background:       mustColor(cfg.TabBar.Colors.Background),
-			ActiveBackground: mustColor(cfg.TabBar.Colors.ActiveBackground),
-			Accent:           mustColor(cfg.TabBar.Colors.Accent),
-		},
-	}
-
-	opts.PasteMaxBytes = cfg.Paste.MaxBytes
 
 	var (
 		errMu    sync.Mutex
@@ -166,9 +90,19 @@ func main() {
 	// after the command exits, even if the interactive setting says otherwise.
 	quitOnLastClose := cfg.Window.QuitOnLastClose || *execCmd != ""
 
+	// currentCfg/currentOpts are the template for windows opened after a
+	// reload. Reload callbacks update them only after the live window has
+	// committed the new settings, so Cmd+N and Dock reopen pick up a reload.
+	var settingsMu sync.Mutex
+	var currentCfg config.Config
+	var currentOpts ui.Options
+	var refreshWindowTemplate func(config.Config)
 	startWindow := func(execCmd string, execArgs []string) {
 		defer group.done()
-		err := runWindow(cfg, opts, execCmd, execArgs)
+		settingsMu.Lock()
+		windowCfg, windowOpts := currentCfg, currentOpts
+		settingsMu.Unlock()
+		err := runWindow(windowCfg, windowOpts, *configPath, *fontSize, refreshWindowTemplate, execCmd, execArgs)
 		if !windowFailure(err, execCmd != "") {
 			if err != nil {
 				// A shell that exits non-zero while the user closes the window is
@@ -200,6 +134,21 @@ func main() {
 			go startWindow("", nil)
 		}
 	})
+	refreshWindowTemplate = func(fresh config.Config) {
+		newOpts, err := buildUIOptions(fresh, *configPath)
+		if err != nil {
+			slog.Warn("reload new-window template", "err", err)
+			return
+		}
+		settingsMu.Lock()
+		newOpts.NewWindow = currentOpts.NewWindow
+		newOpts.Quit = currentOpts.Quit
+		currentCfg, currentOpts = fresh, newOpts
+		settingsMu.Unlock()
+	}
+	settingsMu.Lock()
+	currentCfg, currentOpts = cfg, opts
+	settingsMu.Unlock()
 
 	group.add()
 	go startWindow(*execCmd, flag.Args())
@@ -220,21 +169,193 @@ func main() {
 		}
 	}()
 
-	// Terminate cleanly on an interrupt or hangup: close every window, which
-	// runs each session's Close. A second signal exits immediately in case a
-	// cleanup path is wedged.
+	// A hangup reloads configuration in every window; an interrupt or
+	// termination still closes every window, which runs each session's Close.
+	// A second interrupt exits immediately in case a cleanup path is wedged.
 	signals := make(chan os.Signal, 2)
 	signal.Notify(signals, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	go func() {
-		sig := <-signals
-		slog.Debug("signal", "signal", sig)
-		group.quit()
-		ui.CloseAllWindows()
-		<-signals
-		os.Exit(1)
+		for {
+			sig := <-signals
+			slog.Debug("signal", "signal", sig)
+			if sig == syscall.SIGHUP {
+				ui.ReloadAll()
+				continue
+			}
+			group.quit()
+			ui.CloseAllWindows()
+			<-signals
+			os.Exit(1)
+		}
 	}()
 
 	app.Main()
+}
+
+// resolvedUISettings is the configuration that startup and a reload must
+// resolve identically: keybindings, primary font, tab-bar font, fallback chain
+// and the emoji font check.
+type resolvedUISettings struct {
+	bindings      []keybind.Binding
+	font          fonts.Face
+	tabFont       fonts.Face
+	fallbackFonts []render.FallbackFont
+}
+
+// resolveUISettings validates and resolves the settings shared by a fresh
+// window and a configuration reload.
+func resolveUISettings(cfg config.Config, configPath string) (resolvedUISettings, error) {
+	var out resolvedUISettings
+	table, err := cfg.BindingTable()
+	if err != nil {
+		return out, err
+	}
+	out.bindings, err = keybind.ParseTable(table)
+	if err != nil {
+		return out, err
+	}
+	out.font, err = resolveFont(cfg, configPath)
+	if err != nil {
+		return out, err
+	}
+	// Tab labels inherit the terminal font unless the [tabbar] section names
+	// its own family or file.
+	out.tabFont = out.font
+	if cfg.TabBar.FontFamily != "" || cfg.TabBar.FontFile != "" {
+		out.tabFont, err = resolveFontParts(cfg.TabBar.FontFamily, cfg.TabBar.FontFile, cfg.TabBar.FontIndex, configPath)
+		if err != nil {
+			return out, fmt.Errorf("tabbar font: %w", err)
+		}
+	}
+	fallbackFaces, err := fonts.Fallbacks(cfg.FallbackFonts, cfg.FontFallback)
+	if err != nil {
+		return out, err
+	}
+	out.fallbackFonts = make([]render.FallbackFont, len(fallbackFaces))
+	for i, face := range fallbackFaces {
+		out.fallbackFonts[i] = render.FallbackFont{Data: face.Data, Index: face.Index}
+	}
+	if cfg.EmojiFont != "" {
+		if _, err := fonts.Resolve(cfg.EmojiFont, "", 0); err != nil {
+			return out, fmt.Errorf("emoji-font: %w", err)
+		}
+	}
+	slog.Debug("font fallbacks", "count", len(out.fallbackFonts))
+	return out, nil
+}
+
+// resolveInstalledFont resolves a family for OSC 50 and returns its data.
+func resolveInstalledFont(family string) ([]byte, int, error) {
+	face, err := fonts.Resolve(family, "", 0)
+	if err != nil {
+		return nil, 0, err
+	}
+	return face.Data, face.Index, nil
+}
+
+// buildUIOptions resolves the configuration into the window options used at
+// startup. NewWindow, Quit, NewSession and Reload are attached by the caller.
+func buildUIOptions(cfg config.Config, configPath string) (ui.Options, error) {
+	res, err := resolveUISettings(cfg, configPath)
+	if err != nil {
+		return ui.Options{}, err
+	}
+	return ui.Options{
+		Title:                cfg.Window.Title,
+		AppIcon:              icon.PNG,
+		FontSize:             unit.Sp(cfg.FontSize),
+		Width:                unit.Dp(cfg.Window.Width),
+		Height:               unit.Dp(cfg.Window.Height),
+		ClipboardOSC52:       cfg.Clipboard.OSC52,
+		NotificationsEnabled: cfg.Notifications.Enabled,
+		BellSound:            cfg.Bell.Sound,
+		PasteWarn:            cfg.Paste.Warn,
+		PasteMaxBytes:        cfg.Paste.MaxBytes,
+		SelectionColor:       cfg.Theme.SelectionColor(),
+		ScrollMultiplier:     cfg.ScrollMultiplier,
+		CopyOnSelect:         cfg.Selection.CopyOnSelect,
+		ClearOnCopy:          cfg.Selection.ClearOnCopy,
+		SelectionWordChars:   cfg.Selection.WordChars,
+		FontData:             res.font.Data,
+		FontIndex:            res.font.Index,
+		FallbackFonts:        res.fallbackFonts,
+		EmojiFont:            cfg.EmojiFont,
+		LineHeight:           cfg.LineHeight,
+		Ligatures:            cfg.FontLigatures,
+		AllowOSCFont:         cfg.FontOSC50,
+		ResolveFont:          resolveInstalledFont,
+		SessionLabel:         "term",
+		Keybindings:          res.bindings,
+		Scrollback:           cfg.Scrollback,
+		SearchCase:           cfg.Search.Case,
+		BackgroundColor:      mustColor(cfg.Theme.Background),
+		ForegroundColor:      mustColor(cfg.Theme.Foreground),
+		TabBar: ui.TabBarOptions{
+			FontData:         res.tabFont.Data,
+			FontIndex:        res.tabFont.Index,
+			FontSize:         unit.Sp(cfg.TabBar.FontSize),
+			Foreground:       mustColor(cfg.TabBar.Colors.Foreground),
+			Background:       mustColor(cfg.TabBar.Colors.Background),
+			ActiveBackground: mustColor(cfg.TabBar.Colors.ActiveBackground),
+			Accent:           mustColor(cfg.TabBar.Colors.Accent),
+		},
+	}, nil
+}
+
+// buildReloadOptions resolves the configuration into the settings a live window
+// can adopt. The returned ApplyScreen closure installs screen-level settings
+// under the session lock.
+func buildReloadOptions(cfg config.Config, configPath string) (ui.ReloadOptions, error) {
+	res, err := resolveUISettings(cfg, configPath)
+	if err != nil {
+		return ui.ReloadOptions{}, err
+	}
+	theme := cfg.Theme
+	scrollback := cfg.Scrollback
+	cursor := cursorStyle(cfg.Cursor.Style)
+	blink := cfg.Cursor.Blink
+	return ui.ReloadOptions{
+		Title:                cfg.Window.Title,
+		FontSize:             unit.Sp(cfg.FontSize),
+		FontData:             res.font.Data,
+		FontIndex:            res.font.Index,
+		LineHeight:           cfg.LineHeight,
+		Ligatures:            cfg.FontLigatures,
+		FallbackFonts:        res.fallbackFonts,
+		EmojiFont:            cfg.EmojiFont,
+		AllowOSCFont:         cfg.FontOSC50,
+		ResolveFont:          resolveInstalledFont,
+		ClipboardOSC52:       cfg.Clipboard.OSC52,
+		NotificationsEnabled: cfg.Notifications.Enabled,
+		BellSound:            cfg.Bell.Sound,
+		PasteWarn:            cfg.Paste.Warn,
+		PasteMaxBytes:        cfg.Paste.MaxBytes,
+		SelectionColor:       theme.SelectionColor(),
+		SelectionWordChars:   cfg.Selection.WordChars,
+		CopyOnSelect:         cfg.Selection.CopyOnSelect,
+		ClearOnCopy:          cfg.Selection.ClearOnCopy,
+		ScrollMultiplier:     cfg.ScrollMultiplier,
+		Scrollback:           &scrollback,
+		SearchCase:           cfg.Search.Case,
+		SessionLabel:         "term",
+		Keybindings:          res.bindings,
+		BackgroundColor:      mustColor(theme.Background),
+		ForegroundColor:      mustColor(theme.Foreground),
+		TabBar: ui.TabBarOptions{
+			FontData:         res.tabFont.Data,
+			FontIndex:        res.tabFont.Index,
+			FontSize:         unit.Sp(cfg.TabBar.FontSize),
+			Foreground:       mustColor(cfg.TabBar.Colors.Foreground),
+			Background:       mustColor(cfg.TabBar.Colors.Background),
+			ActiveBackground: mustColor(cfg.TabBar.Colors.ActiveBackground),
+			Accent:           mustColor(cfg.TabBar.Colors.Accent),
+		},
+		ApplyScreen: func(sc *vt.Screen) error {
+			sc.SetScrollback(scrollback)
+			sc.SetCursorStyle(cursor, blink)
+			return theme.Apply(sc)
+		},
+	}, nil
 }
 
 // applyCLIFontSize applies the -font-size override and validates the result
@@ -345,24 +466,53 @@ func windowFailure(err error, execMode bool) bool {
 // runWindow starts a PTY session and runs one terminal window until it closes.
 // The first window honors -e; windows opened with the new-window action use
 // the configured shell.
-func runWindow(cfg config.Config, opts ui.Options, execCmd string, execArgs []string) error {
+//
+// Each window gets its own reload closure so a SIGHUP or the reload-config
+// action re-reads the same -config path and re-applies the validated settings
+// to that window only.
+func runWindow(cfg config.Config, opts ui.Options, configPath string, cliFontSize int, onReload func(config.Config), execCmd string, execArgs []string) error {
+	// windowCfg is the configuration new panes in this window use. A successful
+	// reload replaces it so a tab or split opened afterwards picks up the new
+	// theme, scrollback and cursor settings. Both the reload callback and the
+	// session factory run on the window's event loop.
+	windowCfg := cfg
+	opts.Reload = func() (ui.ReloadOptions, error) {
+		fresh, err := config.Load(configPath)
+		if err != nil {
+			return ui.ReloadOptions{}, err
+		}
+		if err := applyCLIFontSize(&fresh, cliFontSize); err != nil {
+			return ui.ReloadOptions{}, err
+		}
+		reloaded, err := buildReloadOptions(fresh, configPath)
+		if err != nil {
+			return ui.ReloadOptions{}, err
+		}
+		reloaded.OnApplied = func() {
+			windowCfg = fresh
+			if onReload != nil {
+				onReload(fresh)
+			}
+		}
+		return reloaded, nil
+	}
 	startSession := func(cmd string, args []string) (*session.Session, error) {
-		name, argv := shellCommand(cmd, args, cfg.Shell)
+		name, argv := shellCommand(cmd, args, windowCfg.Shell)
 		cwd, _ := os.Getwd()
-		if cfg.Shell.WorkingDirectory != "" {
-			cwd = cfg.Shell.WorkingDirectory
+		if windowCfg.Shell.WorkingDirectory != "" {
+			cwd = windowCfg.Shell.WorkingDirectory
 		}
 		return session.Start(session.Config{
 			Name: name,
 			Args: argv,
-			Env:  mergedEnv(cfg.Env),
+			Env:  mergedEnv(windowCfg.Env),
 			Dir:  cwd,
 			Cols: 80,
 			Rows: 24,
 			Init: func(sc *vt.Screen) error {
-				sc.SetScrollback(cfg.Scrollback)
-				sc.SetCursorStyle(cursorStyle(cfg.Cursor.Style), cfg.Cursor.Blink)
-				return cfg.Theme.Apply(sc)
+				sc.SetScrollback(windowCfg.Scrollback)
+				sc.SetCursorStyle(cursorStyle(windowCfg.Cursor.Style), windowCfg.Cursor.Blink)
+				return windowCfg.Theme.Apply(sc)
 			},
 		})
 	}

@@ -79,9 +79,12 @@ Settings cover:
   `[notifications]`, `[bell]`, `[paste] warn/max-bytes` and `[search] case`.
 - **Font fallback** — `font-fallback = true` (default) and
   `fallback-fonts = ["Family", ...]` cover glyphs the primary font lacks.
-- **Ligatures** — `font-ligatures = true` shapes printable ASCII runs so Fira
-  Code/JetBrains Mono ligatures (`->`, `=>`, `!=`, `===`, `www`) render. Off
-  by default.
+- **Ligatures and OSC 50** — `font-ligatures = true` shapes printable ASCII
+  runs so Fira Code/JetBrains Mono ligatures render. `font-osc50 = true` lets
+  applications change a pane's font over OSC 50. Both are off by default.
+- **Live reload** — `cmd+alt+r` or `SIGHUP` re-reads the config file and
+  reapplies theme, fonts, ligatures, tab-bar settings, keybindings and policy
+  without restarting. An invalid file leaves the running settings untouched.
 - **Keybindings** — `[keybindings]` is written action first, for example
   `paste = "cmd+v"`, `new-tab = "cmd+t"`, `split-right = "cmd+d"` or
   `font-increase = ["cmd+equal", "cmd+shift+plus"]`; `"none"` unbinds an
@@ -89,8 +92,8 @@ Settings cover:
 - **Tabs and splits** — `cmd+t` opens a tab, `cmd+shift+left/right` cycle tabs,
   `cmd+d` / `cmd+shift+d` split right/down, `cmd+[` / `cmd+]` cycle panes,
   `cmd+w` closes the focused pane (and the window when it was the last),
-  `cmd+alt+arrows` moves focus in a direction and `cmd+alt+w` closes the whole
-  window. Drag a divider to resize splits; the tab strip scrolls with the wheel
+  `cmd+alt+arrows` moves focus in a direction, `cmd+alt+r` reloads the config
+  and `cmd+alt+w` closes the whole window. Drag a divider to resize splits; the tab strip scrolls with the wheel
   when there are more tabs than fit.
 
 `-font-size` and `-config` override file values.

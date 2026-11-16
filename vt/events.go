@@ -14,6 +14,12 @@ const (
 	EventClipboard
 	EventPrompt
 	EventImage
+	// EventPointerShape requests a mouse-pointer shape. Text is the sanitized
+	// xterm shape name, or empty for the default pointer.
+	EventPointerShape
+	// EventFont requests a font change from OSC 50. Text is the sanitized font
+	// name; the application decides whether the policy allows the change.
+	EventFont
 )
 
 // ImageAction tells the application what to do with an image event.

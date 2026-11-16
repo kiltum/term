@@ -183,6 +183,8 @@ var protocolTestRegistry = map[string][]string{
 	"OSC10":         {"TestOSCDefaultColors"},
 	"OSC11":         {"TestOSCDefaultColors"},
 	"OSC12":         {"TestOSCDefaultColors"},
+	"OSC22":         {"TestOSCPointerShape"},
+	"OSC50":         {"TestOSCFontChange"},
 	"OSC52":         {"TestOSCClipboard"},
 	"OSC104":        {"TestOSC104EmptyResetsAll"},
 	"OSC105":        {"TestOSCSpecialColors"},
@@ -196,6 +198,11 @@ var protocolTestRegistry = map[string][]string{
 	"APC-OTHER":     {"TestAPCUnknownDiscarded"},
 	"DCS-DECRQSS":   {"TestDECRQSS"},
 	"DCS-XTGETTCAP": {"TestXTGETTCAP"},
+	"DCS-SIXEL": {
+		"TestProtocol_DCSSixel", "TestSixelRasterAttributes",
+		"TestSixelBackgroundTransparency", "TestSixelColorModels",
+		"TestSixelMalformedAndCaps", "TestSixelCursorAdvancesAndScrolls",
+	},
 
 	// Character sets.
 	"CS-ASCII":       {"TestCharsetG1Shift"},

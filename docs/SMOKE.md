@@ -88,6 +88,16 @@ in `vt`, `internal/*` and esctest2; this file is the interactive layer.
 - [ ] `mc` receives Ctrl+O/I/D (panel toggle, tab, delete) without the macOS
       system alert sound; the terminal's own BEL still sounds.
 
+## Pointer shape and OSC 50 font
+
+- [ ] `printf '\e]22;pointer\a'` changes the pointer over the terminal to a
+      hand; `printf '\e]22;default\a'` restores it. Unknown shapes fall back to
+      the default.
+- [ ] With `font-osc50 = true`, `printf '\e]50;Menlo\a'` changes only that
+      pane's font and the shell sees the new cell dimensions;
+      `printf '\e]50;\a'` restores the default. With the default `false` the
+      sequence is ignored.
+
 ## Search and keybindings
 
 - [ ] `Cmd+F` prompts for text; a match in scrollback scrolls into view and is
@@ -141,6 +151,9 @@ in `vt`, `internal/*` and esctest2; this file is the interactive layer.
       leaving `vim`, or resetting the terminal, clears it without stale pixels.
 - [ ] A malformed or oversized image sequence does not hang or crash the
       terminal and does not corrupt surrounding text.
+- [ ] `img2sixel icon/terminal-icon-1024.png` (or another sixel emitter)
+      displays the image, scrolls with its text and leaves the prompt below it;
+      a transparent sixel image composites over the cell background.
 
 ## Window operations and reflow
 
@@ -157,6 +170,17 @@ in `vt`, `internal/*` and esctest2; this file is the interactive layer.
 - [ ] Menu 1 cursor movement, menu 6 reports and menu 8 VT102 features show no
       layout errors. Record any remaining failure as an issue with the exact
       menu/page.
+
+## Config reload
+
+- [ ] Edit the config file and press `cmd+alt+r` (or send `SIGHUP`): theme,
+      font, ligatures, tab-bar colors/font, keybindings and policy settings
+      update without closing the shells. New tabs/splits in that window use the
+      reloaded theme/scrollback/cursor settings.
+- [ ] A config file with an invalid value leaves the running window unchanged
+      and logs a warning; the previous keybindings still work.
+- [ ] `-font-size` remains authoritative across a reload; a smaller
+      `scrollback` clears selections/search in that window.
 
 ## Config, fonts and themes
 

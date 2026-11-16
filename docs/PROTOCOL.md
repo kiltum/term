@@ -239,8 +239,8 @@ machine-checked test. Rows marked v2 are not implemented yet.
 | OSC10 | `OSC 10;spec ST` | Foreground color set/query | Repeated specs set fg, bg, cursor; X11 color spaces | v1 |
 | OSC11 | `OSC 11;spec ST` | Background color set/query | Repeated specs advance to the cursor color | v1 |
 | OSC12 | `OSC 12;spec ST` | Cursor color set/query | | v1 |
-| OSC22 | `OSC 22;shape ST` | Pointer shape | | v2 |
-| OSC50 | `OSC 50;font ST` | Font change | Security-sensitive | v2 |
+| OSC22 | `OSC 22;shape ST` | Pointer shape | Sanitized name; the UI maps it to a platform cursor and consumes unknown names | v1 |
+| OSC50 | `OSC 50;font ST` | Font change | Sanitized family name; applying it requires opt-in `font-osc50 = true` | v1 |
 | OSC52 | `OSC 52;c;data ST` | Clipboard | Ask on write; deny reads | v1 |
 | OSC104 | `OSC 104;i ST` | Reset palette entries | Empty list resets all | v1 |
 | OSC105 | `OSC 105;i ST` | Reset special colors | Special-color table | v1 |
@@ -259,7 +259,7 @@ machine-checked test. Rows marked v2 are not implemented yet.
 | DCS-DECRQSS | `DCS $ q ... ST` | Request status string | SGR, DECSTBM, DECSCUSR, DECSCA, DECSCL, DECSLRM, DECSLPP, DECSASD, DECSSDT, DECSACE, DECSNLS | v1 |
 | DCS-XTGETTCAP | `DCS + q ... ST` | Termcap query | Hex-encoded keys; bounded reply | v1 |
 | DCS-DECUDK | `DCS ... \| ... ST` | User-defined keys | Keystroke injection risk | out |
-| DCS-SIXEL | `DCS Ps;Ps;Ps;q ... ST` | Sixel graphics | Caps required | v2 |
+| DCS-SIXEL | `DCS Ps;Ps;Ps;q ... ST` | Sixel graphics | Color introducers `#Pc` / `#Pc;Pu;Px;Py;Pz` (HLS and RGB percentages), raster attributes `"Pan;Pad;Ph;Pv`, repeat `!Pn`, CR `$`, LF `-`; 256 persistent registers (VT340 defaults); P2=1 is transparent. Decoded to RGBA and emitted through the inline-image event. DCS payload cap 1 MiB; image cap 32 MiB and 16384 px per side (RGBA therefore at most 8 Mi px); cursor span clamped to 1000x500 cells. Pan:Pad aspect is ignored. | v1 |
 | APC-KITTY | `ESC _ G ... ST` | Kitty graphics protocol | Direct stream PNG/RGB/RGBA with zlib and chunks; transmit/place/delete/query. File and shared-memory transfers are refused. 32 MiB per image, 64 MiB stored. | v1 |
 | APC-OTHER | any other APC | Unknown application command | Consume and discard | v1 |
 | PM | `ESC ^ ... ST` | Privacy message | Consume and discard | out |

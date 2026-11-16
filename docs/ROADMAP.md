@@ -85,6 +85,9 @@ manual step before M3 sign-off.
   shell/PTY; `close-window` closes one; `quit` closes all
 - [x] Inline images: iTerm2 OSC 1337 `File`/`MultipartFile` and kitty graphics
   direct-stream PNG/RGB/RGBA with zlib, chunks, queries and deletion
+- [x] Sixel graphics (DCS `Ps;Ps;Ps;q`): 256 persistent registers with VT340
+  defaults, HLS/RGB color introducers, raster attributes, repeats and
+  transparent backgrounds, emitted as RGBA through the inline-image pipeline
 - [x] OSC 8 hyperlink allowlist/sanitization, underline and confirmation-gated
   Command/Ctrl-click activation
 - [x] vttest manual run (2026-11-15; includes screen features, DECSCNM)
@@ -106,9 +109,11 @@ no known protocol gaps in the matrix.
   the family (system default or e.g. Noto Color Emoji)
 - [x] Programming ligatures through OpenType shaping (`font-ligatures`)
 - [ ] Full fallback shaping and Nerd Font glyph shaping; color emoji on Linux
-- [ ] Sixel graphics and kitty animation/unicode-placeholder features
+- [ ] Kitty animation and unicode-placeholder features
 - [ ] Pointer shapes (OSC 22), OSC 50 fonts
-- [ ] Config reload; theme auto-discovery and per-style font variants
+- [x] Config reload from disk (`cmd+alt+r` and SIGHUP) for theme, fonts,
+  ligatures, tab bar, keybindings and policy settings
+- [ ] Theme auto-discovery and per-style font variants
 - [ ] Accessibility: VoiceOver, high contrast, reduced motion
 - [ ] Linux port; packaging and notarized releases
 

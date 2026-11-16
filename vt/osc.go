@@ -193,8 +193,29 @@ func (s *Screen) oscDispatch(payload []byte) {
 			s.markAllDirty()
 		}
 
-	case 22, 50:
-		// Pointer shape and font selection are v2; accept and ignore.
+	case 22:
+		// OSC 22;Pt sets the mouse pointer shape. Pt is a small name, not a
+		// path or URI; sanitize it and let the application map it to a cursor.
+		shape := ""
+		if len(parts) > 1 {
+			shape = oscSanitize(parts[1])
+		}
+		if shape == "?" {
+			return
+		}
+		s.emit(Event{Kind: EventPointerShape, Text: shape})
+
+	case 50:
+		// OSC 50;Pt selects a font. The core only reports it: applying a font
+		// is a policy decision and is opt-in in the UI.
+		if len(parts) < 2 {
+			return
+		}
+		font := oscSanitize(parts[1])
+		if font == "?" {
+			return
+		}
+		s.emit(Event{Kind: EventFont, Text: font})
 
 	case 52:
 		if len(parts) < 3 {

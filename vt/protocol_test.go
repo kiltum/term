@@ -618,3 +618,52 @@ func TestOSC7SanitizedAndBounded(t *testing.T) {
 		t.Fatalf("cwd = %q event=%q, want %q", got, events[0].Text, want)
 	}
 }
+
+func TestOSCPointerShape(t *testing.T) {
+	sc := New(10, 2)
+	sc.Write([]byte("\x1b]22;hand\x07"))
+	events := sc.DrainEvents()
+	if len(events) != 1 || events[0].Kind != EventPointerShape || events[0].Text != "hand" {
+		t.Fatalf("pointer shape events = %+v", events)
+	}
+
+	// An empty value restores the default pointer.
+	sc.Write([]byte("\x1b]22;\x07"))
+	events = sc.DrainEvents()
+	if len(events) != 1 || events[0].Kind != EventPointerShape || events[0].Text != "" {
+		t.Fatalf("reset pointer events = %+v", events)
+	}
+
+	// Queries are not answered by the core.
+	sc.Write([]byte("\x1b]22;?\x07"))
+	if events := sc.DrainEvents(); len(events) != 0 {
+		t.Fatalf("pointer query produced %+v", events)
+	}
+
+	// Control and bidi characters are stripped before the event escapes.
+	sc.Write([]byte("\x1b]22;a\x1b\u202eb\x07"))
+	events = sc.DrainEvents()
+	if len(events) != 1 || events[0].Text != "ab" {
+		t.Fatalf("sanitized pointer shape = %+v", events)
+	}
+}
+
+func TestOSCFontChange(t *testing.T) {
+	sc := New(10, 2)
+	sc.Write([]byte("\x1b]50;Menlo\x07"))
+	events := sc.DrainEvents()
+	if len(events) != 1 || events[0].Kind != EventFont || events[0].Text != "Menlo" {
+		t.Fatalf("font events = %+v", events)
+	}
+
+	sc.Write([]byte("\x1b]50;?\x07"))
+	if events := sc.DrainEvents(); len(events) != 0 {
+		t.Fatalf("font query produced %+v", events)
+	}
+
+	sc.Write([]byte("\x1b]50;Fira\x1b Code\x07"))
+	events = sc.DrainEvents()
+	if len(events) != 1 || events[0].Text != "Fira Code" {
+		t.Fatalf("sanitized font event = %+v", events)
+	}
+}

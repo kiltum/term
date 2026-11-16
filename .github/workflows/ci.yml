@@ -136,6 +136,8 @@ jobs:
             target: FuzzDCS
           - pkg: ./vt
             target: FuzzAPC
+          - pkg: ./vt
+            target: FuzzSixel
           - pkg: ./internal/themes
             target: FuzzSniffContent
           - pkg: ./internal/search

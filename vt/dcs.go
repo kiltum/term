@@ -22,17 +22,23 @@ var dcsTermcaps = map[string]string{
 }
 
 // dcsDispatch handles the raw payload of a DCS string: the bytes between
-// ESC P and ST. v1 understands DECRQSS ("$q") and XTGETTCAP ("+q"); every
-// other DCS family (sixel, DECUDK, xterm capabilities, ...) is ignored.
+// ESC P and ST. v1 understands DECRQSS ("$q"), XTGETTCAP ("+q") and sixel
+// graphics (a parameter list followed by the final byte 'q'). Every other DCS
+// family (DECUDK, xterm capabilities, ...) is ignored.
 func (s *Screen) dcsDispatch(payload []byte) {
-	if len(payload) < 2 {
+	if len(payload) == 0 {
 		return
 	}
-	switch {
-	case payload[0] == '$' && payload[1] == 'q':
+	if payload[0] == '$' && len(payload) >= 2 && payload[1] == 'q' {
 		s.dcsReqSS(payload[2:])
-	case payload[0] == '+' && payload[1] == 'q':
+		return
+	}
+	if payload[0] == '+' && len(payload) >= 2 && payload[1] == 'q' {
 		s.dcsGetTCap(payload[2:])
+		return
+	}
+	if params, data, ok := splitSixelDCS(payload); ok {
+		s.dcsSixel(params, data)
 	}
 }
 

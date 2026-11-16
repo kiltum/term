@@ -97,6 +97,10 @@ func dumpScreen(s *Screen, replies []byte) string {
 			fmt.Fprintf(&b, "event notify title=%q body=%q\n", e.Title, e.Body)
 		case EventClipboard:
 			fmt.Fprintf(&b, "event clipboard sel=%q query=%t data=%q\n", e.Selection, e.Query, e.Data)
+		case EventPointerShape:
+			fmt.Fprintf(&b, "event pointer %q\n", e.Text)
+		case EventFont:
+			fmt.Fprintf(&b, "event font %q\n", e.Text)
 		case EventPrompt:
 			fmt.Fprintf(&b, "event prompt kind=%c exit=%d\n", e.PromptKind, e.ExitCode)
 		case EventImage:

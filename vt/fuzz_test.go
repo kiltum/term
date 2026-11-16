@@ -163,6 +163,54 @@ func FuzzAPC(f *testing.F) {
 	})
 }
 
+// FuzzSixel drives arbitrary bytes through the sixel decoder. The decoder
+// builds an RGBA image from untrusted input, so this target checks the shared
+// screen bounds plus the image dimension and byte caps.
+func FuzzSixel(f *testing.F) {
+	seeds := [][]byte{
+		[]byte("q"),
+		[]byte("q\"1;1;4;12#1;2;100;0;0#1!4~-!2@"),
+		[]byte("0;1;0;q\"1;1;2;6#1;1;120;50;100#1~"),
+		[]byte("q#1;2;50;0;0!5~$!2?"),
+		[]byte("q\"1;1;99999;10"),
+		[]byte("q\"1;1;16384;513"),
+		[]byte("q!16384?$"),
+		[]byte("q#1;2;100;0"),
+		[]byte("q\"1;1;1;6#1;1;0;50;100#1~"),
+	}
+	for _, seed := range seeds {
+		f.Add(seed)
+	}
+
+	f.Fuzz(func(t *testing.T, data []byte) {
+		if len(data) > fuzzPayloadCap {
+			data = data[:fuzzPayloadCap]
+		}
+		s := fuzzScreen()
+		reply := s.Write(fuzzStringSequence("\x1bP", data))
+		events := fuzzCheckScreen(t, s, reply)
+		for _, ev := range events {
+			if ev.Kind != EventImage || ev.Image == nil || ev.Image.Action != ImagePut {
+				continue
+			}
+			im := ev.Image
+			if im.Width <= 0 || im.Height <= 0 ||
+				im.Width > maxImageDimension || im.Height > maxImageDimension {
+				t.Fatalf("bad sixel dimensions %dx%d", im.Width, im.Height)
+			}
+			if int64(im.Width)*int64(im.Height) > maxImagePixels {
+				t.Fatalf("sixel area = %d", im.Width*im.Height)
+			}
+			if len(im.Data) != im.Width*im.Height*4 {
+				t.Fatalf("sixel data = %d for %dx%d", len(im.Data), im.Width, im.Height)
+			}
+			if im.Cols < 1 || im.Rows < 1 || im.Cols > maxImageCols || im.Rows > maxImageRows {
+				t.Fatalf("sixel cell span = %dx%d", im.Cols, im.Rows)
+			}
+		}
+	})
+}
+
 func fuzzScreen() *Screen {
 	s := New(fuzzCols, fuzzRows)
 	s.SetScrollback(fuzzScrollback)
@@ -221,6 +269,11 @@ func fuzzCheckScreen(t *testing.T, s *Screen, reply []byte) []Event {
 			}
 		case EventBell, EventPrompt:
 			// No variable-length payload.
+		case EventPointerShape, EventFont:
+			// Sanitized display strings.
+			if len(ev.Text) > fuzzEventText {
+				t.Fatalf("unbounded display text: %d bytes", len(ev.Text))
+			}
 		case EventImage:
 			// Checked below.
 		}

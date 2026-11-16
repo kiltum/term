@@ -219,6 +219,7 @@ func TestParseAction(t *testing.T) {
 		"font-increase":    ActionFontIncrease,
 		"font-decrease":    ActionFontDecrease,
 		"font-reset":       ActionFontReset,
+		"reload-config":    ActionReload,
 	}
 	for name, want := range valid {
 		got, err := ParseAction(name)
@@ -240,6 +241,7 @@ func TestParseAction(t *testing.T) {
 		"FONT_RESET":       ActionFontReset,
 		"search_prev":      ActionSearchPrev,
 		"font_increase":    ActionFontIncrease,
+		"Reload_Config":    ActionReload,
 		"scroll__page_up?": "",
 	}
 	for name, want := range aliases {
@@ -290,6 +292,7 @@ func TestActions(t *testing.T) {
 		"prev-pane",
 		"prev-tab",
 		"quit",
+		"reload-config",
 		"scroll-bottom",
 		"scroll-down",
 		"scroll-page-down",
@@ -496,6 +499,7 @@ func TestDefaults(t *testing.T) {
 		"cmd+shift+equal": "font-increase",
 		"cmd+minus":       "font-decrease",
 		"cmd+0":           "font-reset",
+		"cmd+alt+r":       "reload-config",
 	}
 	got := Defaults()
 	if !reflect.DeepEqual(got, want) {
@@ -554,6 +558,7 @@ func TestDefaultsLookup(t *testing.T) {
 		{"+", ModSuper, ActionFontIncrease},
 		{"-", ModSuper, ActionFontDecrease},
 		{"0", ModSuper, ActionFontReset},
+		{"r", ModSuper | ModAlt, ActionReload},
 	}
 	for _, tt := range tests {
 		got, ok := Lookup(bindings, tt.key, tt.mods)

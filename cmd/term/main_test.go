@@ -192,3 +192,94 @@ func TestResolveFontDefaultsToEmbedded(t *testing.T) {
 		t.Fatalf("default face = %+v, want the embedded font", face)
 	}
 }
+
+// TestBuildReloadOptionsMatchesStartup keeps the reload path resolving the same
+// fonts, bindings and colors as a fresh window.
+func TestBuildReloadOptionsMatchesStartup(t *testing.T) {
+	cfg := config.Default()
+	cfg.FontSize = 17
+	cfg.LineHeight = 1.3
+	cfg.FontLigatures = true
+	cfg.Scrollback = 4321
+	cfg.Search.Case = "sensitive"
+	cfg.Cursor.Style = "bar"
+
+	opts, err := buildUIOptions(cfg, "")
+	if err != nil {
+		t.Fatalf("buildUIOptions: %v", err)
+	}
+	ro, err := buildReloadOptions(cfg, "")
+	if err != nil {
+		t.Fatalf("buildReloadOptions: %v", err)
+	}
+
+	if ro.Title != opts.Title || ro.FontSize != opts.FontSize ||
+		ro.LineHeight != opts.LineHeight || ro.Ligatures != opts.Ligatures ||
+		ro.Scrollback == nil || *ro.Scrollback != opts.Scrollback ||
+		ro.SearchCase != opts.SearchCase {
+		t.Fatalf("reload/startup mismatch:\nopts %+v\nreload %+v", opts, ro)
+	}
+	if string(ro.FontData) != string(opts.FontData) || ro.FontIndex != opts.FontIndex {
+		t.Fatal("primary font differs between startup and reload")
+	}
+	if len(ro.FallbackFonts) != len(opts.FallbackFonts) {
+		t.Fatalf("fallback fonts = %d, want %d", len(ro.FallbackFonts), len(opts.FallbackFonts))
+	}
+	if len(ro.Keybindings) != len(opts.Keybindings) {
+		t.Fatalf("bindings = %d, want %d", len(ro.Keybindings), len(opts.Keybindings))
+	}
+	if ro.TabBar.FontSize != opts.TabBar.FontSize || ro.TabBar.Foreground != opts.TabBar.Foreground ||
+		ro.TabBar.Background != opts.TabBar.Background {
+		t.Fatalf("tab bar options differ: %+v vs %+v", ro.TabBar, opts.TabBar)
+	}
+	if ro.BackgroundColor != opts.BackgroundColor || ro.ForegroundColor != opts.ForegroundColor ||
+		ro.SelectionColor != opts.SelectionColor {
+		t.Fatal("theme colors differ between startup and reload")
+	}
+	if ro.AllowOSCFont != opts.AllowOSCFont || ro.ResolveFont == nil || opts.ResolveFont == nil {
+		t.Fatal("OSC 50 settings differ between startup and reload")
+	}
+}
+
+func TestBuildReloadOptionsApplyScreen(t *testing.T) {
+	cfg := config.Default()
+	cfg.Scrollback = 4321
+	cfg.Cursor.Style = "bar"
+	cfg.Cursor.Blink = true
+	cfg.Theme.Background = "#010203"
+
+	ro, err := buildReloadOptions(cfg, "")
+	if err != nil {
+		t.Fatalf("buildReloadOptions: %v", err)
+	}
+	if ro.ApplyScreen == nil {
+		t.Fatal("reload options have no screen callback")
+	}
+	sc := vt.New(80, 24)
+	if err := ro.ApplyScreen(sc); err != nil {
+		t.Fatalf("ApplyScreen: %v", err)
+	}
+	cur := sc.Cursor()
+	if cur.Style != vt.CursorBar || !cur.Blink {
+		t.Fatalf("cursor = %+v, want a blinking bar", cur)
+	}
+	_, bg, _ := sc.DefaultColors()
+	want, _ := vt.ParseColor("#010203")
+	if bg != want {
+		t.Fatalf("background = %+v, want %+v", bg, want)
+	}
+	if !sc.TakeDamage().Full {
+		t.Fatal("applying the theme did not mark the screen fully damaged")
+	}
+}
+
+func TestBuildOptionsRejectsBadKeybinding(t *testing.T) {
+	cfg := config.Default()
+	cfg.Keybindings = map[string]any{"cmd+x": "explode"}
+	if _, err := buildUIOptions(cfg, ""); err == nil {
+		t.Fatal("buildUIOptions accepted an invalid action")
+	}
+	if _, err := buildReloadOptions(cfg, ""); err == nil {
+		t.Fatal("buildReloadOptions accepted an invalid action")
+	}
+}

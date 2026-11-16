@@ -13,7 +13,7 @@
 | Renderer | pixel colors, glyph presence, viewport, cursor blink, inline-image compositing, OpenType ligature shaping | `internal/render/render_test.go`, `internal/render/ligature_test.go` |
 | Input | key/escape and mouse encoding | `internal/input/*_test.go` |
 | Config | defaults, overrides, validation, theme application | `internal/config/config_test.go` |
-| UI routing | Gio focus/filter delivery of EditEvent and keys; tab/split layout, tab-bar pixels and hit testing | `internal/ui/ui_test.go`, `internal/ui/pane_test.go` |
+| UI routing | Gio focus/filter delivery of EditEvent and keys; tab/split layout, tab-bar pixels and hit testing; live reload apply/failure | `internal/ui/ui_test.go`, `internal/ui/pane_test.go`, `internal/ui/reload_test.go` |
 | Benchmarks | throughput, frame time and allocation regressions | `Benchmark*` |
 | Differential | agreement of `vt` with an independently written VT emulator | `tests/tuitest` (separate module) |
 
@@ -80,6 +80,9 @@ Targets:
   screen and bounds its replies.
 - `FuzzAPC` — kitty graphics dispatch respects the image byte/pixel/placement
   caps and returns bounded replies and events.
+- `FuzzSixel` — sixel DCS decoding respects the byte/pixel/dimension caps and
+  the per-sequence work budget, and every emitted placement has valid
+  dimensions and RGBA length.
 - `FuzzSniffContent` (`internal/themes`) — every kitty/TOML/YAML/plist parser,
   including binary-plist shared references and truncated input, must not panic
   or allocate without bound.
@@ -104,7 +107,7 @@ go test ./vt/... -run '^$' -fuzz FuzzParser -fuzztime 10m   # nightly
 
 `go test -fuzz` accepts one target per invocation, so CI runs the scheduled fuzz
 job as a matrix over `FuzzParser`, `FuzzOSC`, `FuzzDCS`, `FuzzAPC`,
-`FuzzSniffContent`, `FuzzFind` and `FuzzDecode`. Committed seeds live beside
+`FuzzSixel`, `FuzzSniffContent`, `FuzzFind` and `FuzzDecode`. Committed seeds live beside
 each target. A crash corpus entry is a bug and must be committed with the fix.
 
 ## Conformance
@@ -287,8 +290,8 @@ manager behavior only show up interactively.
 - **lint** — golangci-lint v2 with the version pinned in the workflow (never
   `@latest`).
 - **fuzz** (weekly and manual) — a matrix over `FuzzParser`, `FuzzOSC`,
-  `FuzzDCS`, `FuzzAPC`, `FuzzSniffContent`, `FuzzFind` and `FuzzDecode`,
-  60 seconds each.
+  `FuzzDCS`, `FuzzAPC`, `FuzzSixel`, `FuzzSniffContent`, `FuzzFind` and
+  `FuzzDecode`, 60 seconds each.
 - **esctest2** and **vtdiff** (weekly and manual) — both sources are
   reproducible: esctest2 through the pinned submodule and tuitest through the
   vendored module. They are advisory lanes rather than per-PR gates.

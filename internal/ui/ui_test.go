@@ -238,6 +238,7 @@ func testApp() *appState {
 	a.sys = &fakeSystem{answer: true}
 	a.bellLimiter = termpolicy.NewBellLimiter(nil)
 	a.notifLimiter = termpolicy.NewNotificationLimiter(nil)
+	a.fontLimiter = termpolicy.NewRateLimiter(4, time.Second, nil)
 	a.confirmCh = make(chan confirmResult, 1)
 	return a
 }

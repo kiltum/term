@@ -42,6 +42,13 @@ type paneState struct {
 
 	// title is the window title reported by the pane's screen (OSC 0/2).
 	title string
+	// pointerShape is the last OSC 22 shape name; empty means default.
+	pointerShape string
+	// fontData/fontIndex override the window font after an OSC 50 change.
+	fontSet    bool
+	fontFamily string
+	fontData   []byte
+	fontIndex  int
 
 	scrollOffset   int
 	lastScrollback int
@@ -489,10 +496,16 @@ func (a *appState) ensureRenderer(p *paneState, px int) error {
 		_ = p.rnd.Close()
 		p.rnd = nil
 	}
+	fontData := a.opts.FontData
+	fontIndex := a.opts.FontIndex
+	if p.fontSet {
+		fontData = p.fontData
+		fontIndex = p.fontIndex
+	}
 	rnd, err := render.NewWithOptions(render.Options{
 		FontPx:        px,
-		FontData:      a.opts.FontData,
-		FontIndex:     a.opts.FontIndex,
+		FontData:      fontData,
+		FontIndex:     fontIndex,
 		FallbackFonts: a.opts.FallbackFonts,
 		ColorGlyph:    a.opts.ColorGlyph,
 		Ligatures:     a.opts.Ligatures,

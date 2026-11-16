@@ -277,6 +277,9 @@ type Screen struct {
 	imageStoreBytes int
 	kittyChunk      kittyTransfer
 	itermChunk      itermTransfer
+	// sixelPalette holds the DEC sixel color registers. They persist across
+	// sequences (applications may define a map once) and reset on RIS/DECSTR.
+	sixelPalette    [256][3]byte
 	imagePlacements []screenImagePlacement
 	nextImageKey    uint32
 	// imagePlaced records that the application may hold image placements, so
@@ -324,6 +327,7 @@ func New(cols, rows int) *Screen {
 	}
 	s.charsets = [4]byte{'B', 'B', 'B', 'B'}
 	s.scrollback.max = DefaultScrollback
+	s.sixelPalette = defaultSixelPalette()
 	s.initialFG, s.initialBG, s.initialCursor = s.defaultFG, s.defaultBG, s.defaultCursor
 	for i := range s.special {
 		s.special[i] = RGBColor(0xff, 0xff, 0xff)
@@ -702,6 +706,7 @@ func (s *Screen) reset() {
 	s.charsets = [4]byte{'B', 'B', 'B', 'B'}
 	s.charset = 0
 	s.usingAlt = false
+	s.sixelPalette = defaultSixelPalette()
 	s.resetState()
 	// Cluster and link ids are indices into tables owned by the screen; a reset
 	// drops the grid, so the tables must be dropped with it.
@@ -739,6 +744,7 @@ func (s *Screen) softReset() {
 	s.resetTabs()
 	clear(s.extraModes[:])
 	clear(s.ansiModes[:])
+	s.sixelPalette = defaultSixelPalette()
 	// DECSTR resets the saved cursor to home without moving the cursor
 	// (SaveRestoreCursor_Reset).
 	s.savedMain = savedState{}

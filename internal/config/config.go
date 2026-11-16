@@ -174,6 +174,9 @@ type Config struct {
 	// FontLigatures shapes printable ASCII runs so font ligatures (Fira Code,
 	// JetBrains Mono) render. Off by default.
 	FontLigatures bool `toml:"font-ligatures"`
+	// FontOSC50 allows applications to change the font with OSC 50. Off by
+	// default because it is a UI-spoofing vector.
+	FontOSC50 bool `toml:"font-osc50"`
 	// FallbackFonts lists extra installed families tried before the platform
 	// default list, in order.
 	FallbackFonts []string `toml:"fallback-fonts"`

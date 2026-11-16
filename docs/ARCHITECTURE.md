@@ -323,6 +323,10 @@ paint.NewImageOp(r.Image()).Add(gtx.Ops)
   `x/image/font/sfnt` and `x/image/vector`, and composites one mask over the
   run's backgrounds. Only runs whose glyph IDs actually changed replace the
   per-cell path; see ADR 0010.
+- OSC 22 pointer shapes are mapped through a fixed allowlist to platform
+  cursors. OSC 50 is reported by the core and applied per pane only when
+  `font-osc50 = true`; the family is resolved as an installed font and the
+  change is rate-limited, since terminal output is untrusted.
 - Attribute effects: bold brightens indexed colors and offsets a second glyph
   pass; reverse, conceal, faint, underline (single, double, curly, dotted and
   dashed), strike and overline are applied.
@@ -409,7 +413,7 @@ keys are defaults in `[keybindings]` and can be rebound.
 
 ### Inline images
 
-Two protocols share one pipeline:
+Three protocols share one pipeline:
 
 - **iTerm2 OSC 1337** `File=` and `MultipartFile=`: base64 image data with
   width/height in cells, pixels or percent, auto format detection, and aspect
@@ -418,10 +422,19 @@ Two protocols share one pipeline:
   chunking, transmit-only and stored `a=p` placements, queries and deletion.
   File, temporary-file and shared-memory transfers are refused: output never
   causes the terminal to read a local path.
+- **Sixel DCS** `Ps;Ps;Ps;q`: a sixel stream is decoded in the core into raw
+  RGBA and emitted with format `rgba`. The decoder handles the 256 color
+  registers (`#Pc` and `#Pc;Pu;Px;Py;Pz` with HLS or RGB percentages, VT340
+  defaults, persistent until RIS/DECSTR), raster attributes, `!Pn` repeats,
+  `$` and `-`, and both opaque and transparent (P2=1) backgrounds. It reuses
+  the same placement helper as the other protocols, so the cursor advances by
+  the cell span and `DocumentRow` is computed identically. The Pan:Pad aspect
+  ratio is ignored (square pixels).
 
 The `vt` core validates the sequence, decodes only the image header for
-dimensions, enforces the byte/pixel caps, computes the display cell span and
-advances the cursor past the placement. It emits one `EventImage` carrying the
+dimensions (or, for sixel, the pixel buffer), enforces the byte/pixel caps,
+computes the display cell span and advances the cursor past the placement. It
+emits one `EventImage` carrying the
 data, source/display dimensions, cell span, offsets, z-index and a monotonic
 `DocumentRow` (cumulative scrollback pushes plus the cursor row). `vt` never
 keeps decoded pixels; a query response is the only side effect sent back to the
@@ -442,7 +455,10 @@ each keep at most 32 placements.
 
 Caps live in `vt`: 32 MiB per image, 64 MiB of stored kitty images, 16 Mi pixels
 and 16384 pixels per side, clamped to 1000 columns by 500 rows for cursor
-movement. Decoding errors and unsupported formats are discarded without
+movement. Because sixel emits RGBA at four bytes per pixel, its 32 MiB byte cap
+is the binding limit at 8 Mi pixels; the decoder also bounds the columns one
+sequence may process so repeated runs cannot amplify a small payload into
+unbounded work. Decoding errors and unsupported formats are discarded without
 affecting surrounding text.
 
 ## Input
@@ -510,7 +526,8 @@ affecting surrounding text.
   and overrides it, `font-index` selects a face in a collection, `font-size` is
   in points, `line-height` multiplies the natural line height and
   `font-ligatures = true` shapes printable ASCII runs for programming
-  ligatures. Empty family/file keeps the embedded Go Mono.
+  ligatures and `font-osc50 = true` lets applications change a pane family
+  with OSC 50 (off by default). Empty family/file keeps the embedded Go Mono.
 - Fallback: with `font-fallback = true` (the default) the renderer resolves a
   missing glyph against an ordered system chain (Menlo, STIX Two Math, Apple
   Symbols and Hiragino on macOS; DejaVu/Noto on Linux). `fallback-fonts` adds
@@ -570,7 +587,7 @@ affecting surrounding text.
   Defaults cover copy, paste, search/navigation, new/close/quit window, tabs
   (`cmd+t`, `cmd+shift+w`, `cmd+shift+left/right`), splits and pane focus
   (`cmd+d`, `cmd+shift+d`, `cmd+w`, `cmd+[`/`cmd+]`, `cmd+alt+arrows`,
-  `cmd+alt+w`),
+  `cmd+alt+r`, `cmd+alt+w`),
   line/page/top/bottom scrolling and font zoom. Profiles are future work.
 - Safety settings default to the cautious choice:
   - `[clipboard] osc52 = "ask" | "allow" | "deny"` (default `"ask"`). OSC 52
@@ -586,8 +603,15 @@ affecting surrounding text.
   The pure decisions live in `internal/policy` (clipboard policy, size cap,
   rate limiters, paste rule, sanitization); `internal/platform` performs the
   macOS effects (dialog, notification, beep).
-- Config reload, padding/opacity/background images, per-style font families and
-  keybinding profiles are future work.
+- Config reload is live: `cmd+alt+r` or SIGHUP re-reads the file, validates and
+  resolves everything first, then applies the theme/palette/scrollback/cursor
+  to each screen under its lock and replaces window settings, keybindings,
+  tab-bar style and renderer inputs. A failed read/parse/resolve leaves the old
+  settings untouched. Existing children are never restarted; shell/env changes
+  affect only panes opened after the reload, while theme, scrollback, fonts,
+  ligatures and UI settings apply live. Initial geometry, quit-on-last-close
+  and the icon remain startup settings. Padding/opacity/background images,
+  per-style font families and keybinding profiles are future work.
 - `internal/config` uses `vt.ParseColor` and `vt.DefaultScrollback`, which the
   layering allows. The coupling means a `vt` color-parser API change is also a
   config change; record it in the ADR before stabilising `vt`.

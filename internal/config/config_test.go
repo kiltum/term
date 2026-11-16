@@ -378,3 +378,16 @@ func TestParseFontLigatures(t *testing.T) {
 		t.Fatal("font-ligatures was not disabled")
 	}
 }
+
+func TestParseFontOSC50(t *testing.T) {
+	cfg, err := Parse([]byte("font-osc50 = true\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.FontOSC50 {
+		t.Fatal("font-osc50 was not enabled")
+	}
+	if Default().FontOSC50 {
+		t.Fatal("font-osc50 should default to false")
+	}
+}

@@ -24,6 +24,7 @@ import (
 	"gioui.org/io/transfer"
 	"gioui.org/layout"
 	"gioui.org/op"
+	"gioui.org/op/clip"
 	"gioui.org/op/paint"
 	"gioui.org/unit"
 	"golang.org/x/image/font/opentype"
@@ -63,6 +64,11 @@ type Options struct {
 	LineHeight float64
 	// Ligatures enables OpenType shaping for printable ASCII runs.
 	Ligatures bool
+	// AllowOSCFont allows OSC 50 to change a pane's font. Off by default.
+	AllowOSCFont bool
+	// ResolveFont resolves an installed family to font data and a face index.
+	// Nil disables OSC 50 font changes.
+	ResolveFont func(family string) ([]byte, int, error)
 	// FallbackFonts are parsed fallback faces used for glyphs the primary font
 	// lacks, in order.
 	FallbackFonts []render.FallbackFont
@@ -102,6 +108,14 @@ type Options struct {
 	// Keybindings are the effective window-local shortcuts. Nil uses the
 	// defaults.
 	Keybindings []keybind.Binding
+	// Reload reloads configuration from disk. It runs on the event loop and
+	// must return fully resolved settings or an error, in which case the window
+	// keeps its current settings. Nil disables configuration reload.
+	Reload func() (ReloadOptions, error)
+	// Scrollback is the configured scrollback cap at startup. A reload uses it
+	// to detect when the retained document may have shifted. Zero means the
+	// window does not track it.
+	Scrollback int
 	// SearchCase is "smart" (default), "sensitive" or "insensitive".
 	SearchCase string
 	// NewWindow opens another terminal window with the same settings. Nil
@@ -200,6 +214,7 @@ type appState struct {
 	sys          platform.System
 	bellLimiter  *policy.RateLimiter
 	notifLimiter *policy.RateLimiter
+	fontLimiter  *policy.RateLimiter
 
 	// Confirmation dialogs run off the event loop; at most one is open.
 	confirmCh   chan confirmResult
@@ -230,6 +245,10 @@ type appState struct {
 	fontZoom int
 	// bindings is the parsed shortcut table consulted before key routing.
 	bindings []keybind.Binding
+	// reloadCh carries a reload request from another goroutine (ReloadAll or
+	// SIGHUP) to the event loop. It is buffered so a request never blocks the
+	// sender; the loop drains it at the start of a frame.
+	reloadCh chan struct{}
 
 	// tabBar caches the rendered tab strip; tabFont is parsed once from
 	// Options.TabBar.FontData.
@@ -329,10 +348,7 @@ func Run(sess *session.Session, opts Options) error {
 		opts.PasteMaxBytes = maxPasteSize
 	}
 	if opts.ColorGlyph == nil {
-		family := opts.EmojiFont
-		opts.ColorGlyph = func(text string, width, height int) (image.Image, bool) {
-			return platform.ColorGlyph(text, width, height, family)
-		}
+		opts.ColorGlyph = colorGlyphCallback(nil, opts.EmojiFont)
 	}
 
 	w := new(app.Window)
@@ -373,13 +389,17 @@ func Run(sess *session.Session, opts Options) error {
 		sys:            platform.Default(),
 		bellLimiter:    policy.NewBellLimiter(nil),
 		notifLimiter:   policy.NewNotificationLimiter(nil),
+		fontLimiter:    policy.NewRateLimiter(4, time.Second, nil),
 		confirmCh:      make(chan confirmResult, 1),
 		promptText:     platform.PromptText,
 		searchPromptCh: make(chan searchPrompt, 1),
 		searchResultCh: make(chan searchResult, 1),
+		reloadCh:       make(chan struct{}, 1),
 		closed:         make(chan struct{}),
 	}
 	a.tabs = []*tabState{newTabState(a.paneState)}
+	registerReloader(a)
+	defer unregisterReloader(a)
 	sessionOwned = true
 	initial := a.paneState
 	// Register the session cleanup before the closed signal so defers run in
@@ -459,6 +479,15 @@ func Run(sess *session.Session, opts Options) error {
 				})
 			}
 			gtx := app.NewContext(&ops, e)
+
+			// A reload requested by another window, ReloadAll or SIGHUP is
+			// applied before the frame sizes renderers so new font metrics take
+			// effect on this frame.
+			select {
+			case <-a.reloadCh:
+				a.reload()
+			default:
+			}
 
 			// A focused tag is required for key.EditEvent and for the platform
 			// to consider command keys (Return, Tab, arrows) handled.
@@ -634,6 +663,13 @@ func Run(sess *session.Session, opts Options) error {
 			// Theme the chrome before the pane images are composited; pane gaps
 			// and the tab bar show this color.
 			a.fillContent(gtx, content)
+			if tab != nil && tab.active != nil && tab.active.pointerShape != "" {
+				if shape := pointerCursor(tab.active.pointerShape); shape != pointer.CursorDefault {
+					stack := clip.Rect(content).Push(gtx.Ops)
+					shape.Add(gtx.Ops)
+					stack.Pop()
+				}
+			}
 			if tab != nil {
 				for _, p := range tab.panes() {
 					if p.rnd == nil {
@@ -1117,6 +1153,8 @@ func (a *appState) runAction(gtx layout.Context, action keybind.Action) {
 		if a.win != nil {
 			a.win.Invalidate()
 		}
+	case keybind.ActionReload:
+		a.reload()
 	case keybind.ActionNone:
 	}
 }
@@ -1933,6 +1971,17 @@ func (a *appState) handleEvents(pane *paneState, events []vt.Event) {
 		case vt.EventImage:
 			if ev.Image != nil && pane != nil {
 				pane.handleImageEvent(ev.Image)
+			}
+		case vt.EventPointerShape:
+			if pane != nil {
+				pane.pointerShape = ev.Text
+				if pane.win != nil {
+					pane.win.Invalidate()
+				}
+			}
+		case vt.EventFont:
+			if pane != nil {
+				a.applyOSCFont(pane, ev.Text)
 			}
 		}
 	}

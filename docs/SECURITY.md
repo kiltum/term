@@ -13,8 +13,8 @@ untrusted input.
 | OSC 52 clipboard read (`?`) | Silent exfiltration | **Deny**, not configurable in v1 |
 | OSC 8 hyperlinks | Phishing via misleading display text | `http`/`https`/`mailto` only; sanitized, underlined, and opened only after a confirmation that shows the full URI |
 | OSC 9 / 777 notifications | Spam, spoofed system notices | Rate-limited, sanitized, labeled with the session name |
-| OSC 1337 / kitty graphics | Memory exhaustion, decompression bombs, local file reads | Dimension and byte caps; inline transfers only; file/shared-memory transfers refused; rejected images discarded; decode budget checked before decoding |
-| OSC 50 font change | UI spoofing / font bugs | v2; requires explicit opt-in |
+| OSC 1337 / kitty / sixel graphics | Memory exhaustion, decompression bombs, local file reads | Dimension and byte caps; inline transfers only; file/shared-memory transfers refused; rejected images discarded; decode budget checked before decoding; sixel cannot reference files |
+| OSC 50 font change | UI spoofing / font bugs | Off by default; `font-osc50 = true` opts in, accepts installed family names only, and is rate-limited |
 | OSC 7 cwd | Misleading shell integration | Accepted for display only; sanitized and capped; never used for privileged actions |
 | DCS DECUDK | Keystroke injection | **Disabled** |
 | PM (`ESC ^`) | Smuggling | Consumed and discarded |
@@ -36,6 +36,12 @@ untrusted input.
   500 rows) and the UI asks the window manager to match; a manager may refuse.
 - **Responses** are only sent to the PTY, never to the screen, and are bounded.
   XTGETTCAP responses in particular must not reflect arbitrary input verbatim.
+- **OSC 22 pointer shapes** accept a sanitized name and map through a fixed
+  allowlist to a platform cursor; unknown names fall back to the default.
+- **OSC 50 font changes** are ignored unless `font-osc50 = true`. When enabled
+  the name is sanitized, resolved only as an installed family, applied to the
+  issuing pane, and rate-limited so output cannot make the UI scan font
+  directories continuously.
 - **OSC 52 queries** are denied in v1; a terminal has no safe way to distinguish
   a legitimate probe from exfiltration.
 
@@ -61,15 +67,29 @@ reference survives reflow and copy.
 - Only inline data is accepted. kitty `t=f`, `t=t` and `t=s` file, temporary
   file and shared-memory transfers are refused with the same `EBADF` response,
   so terminal output cannot read local files through the graphics protocol.
+- Sixel is decoded in the core into raw RGBA and cannot name a file or open a
+  network connection; it is self-contained in the DCS payload. The tokenizer's
+  1 MiB DCS cap bounds the wire data before the decoder allocates. A single
+  sequence may process a bounded number of columns (including repeats and
+  carriage returns), so `!Pn` amplification cannot make the decoder spin. The
+  emitted buffer is rejected if it cannot fit the pending event byte budget, so
+  a stream of full-size sequences cannot force repeated 32 MiB allocations
+  ahead of the application draining events.
 - Caps: 32 MiB per image, 64 MiB of stored kitty images, 16 Mi pixels and 16384
-  pixels per side. The core rejects impossible dimensions before allocating;
-  the UI keeps at most 32 decoded placements and a 64 Mi-pixel decoded budget.
+  pixels per side. Because sixel emits RGBA at four bytes per pixel, the 32 MiB
+  per-image cap bounds it to 8 Mi pixels. The core rejects impossible
+  dimensions before allocating; the UI keeps at most 32 decoded placements and
+  a 64 Mi-pixel decoded budget.
+- Color registers are bounded to 256 and persist across sequences until RIS or
+  DECSTR; a malformed sequence does not commit its register definitions.
 - The core reads only an image header for sizing, then hands the bytes to the
   application. `internal/ui` enforces the same limits again before decoding.
 - No network fetch; all image data is inline in the sequence.
 - Decoded images are session-scoped and cleared on terminal reset and
   alternate-screen entry; resizing keeps them.
-- Sixel and other OSC 1337 features remain out of scope.
+- Sixel raster attributes set the reported image extent; the Pan:Pad aspect
+  ratio is ignored and pixels are square. Other OSC 1337 features remain out of
+  scope.
 
 ## Paste
 
