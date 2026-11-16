@@ -13,7 +13,6 @@ type placeholderState struct {
 	x, y      int
 	base      uint32
 	placement uint32
-	hasBase   bool
 	row       int
 	col       int
 	high      int
@@ -29,11 +28,11 @@ func (s *Screen) startPlaceholder() {
 	if y < 0 || y >= g.rows || x < 0 || x >= g.cols {
 		return
 	}
-	base, hasBase := colorImageID(s.pen.FG)
-	placement, _ := colorImageID(s.pen.UL)
+	base := colorImageID(s.pen.FG)
+	placement := colorImageID(s.pen.UL)
 	p := placeholderState{
 		active: true, x: x, y: y,
-		base: base, hasBase: hasBase, placement: placement,
+		base: base, placement: placement,
 		row: -1, col: -1, high: -1,
 	}
 	s.placeholder = p
@@ -167,15 +166,15 @@ func (s *Screen) finalizePlaceholder() {
 // colorImageID encodes a kitty placeholder foreground/underline color as an
 // image or placement id. Indexed colors use their palette index; truecolor
 // uses the low 24 bits.
-func colorImageID(c Color) (uint32, bool) {
+func colorImageID(c Color) uint32 {
 	switch c.Mode {
 	case ColorIndexed:
-		return uint32(c.Index()), true
+		return uint32(c.Index())
 	case ColorRGB:
-		return uint32(c.R)<<16 | uint32(c.G)<<8 | uint32(c.B), true
+		return uint32(c.R)<<16 | uint32(c.G)<<8 | uint32(c.B)
 	case ColorDefault:
-		return 0, false
+		return 0
 	default:
-		return 0, false
+		return 0
 	}
 }

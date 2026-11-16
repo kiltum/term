@@ -7,6 +7,7 @@ import (
 	"image"
 	"image/color"
 	"image/png"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -678,5 +679,165 @@ func TestKittyVirtualPlacementEvent(t *testing.T) {
 	}
 	if x, y := tm.s.Cursor().X, tm.s.Cursor().Y; x != 0 || y != 0 {
 		t.Fatalf("virtual placement moved the cursor to %d,%d", x, y)
+	}
+}
+
+func TestKittyVirtualPlacementBoundsDisplay(t *testing.T) {
+	// A 1x1 source requested as 1000x500 cells would make the renderer allocate
+	// hundreds of megabytes. The core must shrink the cell span to the pixel
+	// caps while keeping the requested aspect ratio.
+	for _, tc := range []struct {
+		name         string
+		cellW, cellH int
+	}{
+		{"reported", 16, 32},
+		{"fallback", 0, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tm := newTerm(10, 5)
+			if tc.cellW > 0 {
+				tm.s.SetCellSize(tc.cellW, tc.cellH)
+			}
+			cellW, cellH := tm.s.imageCellSize()
+			pixel := base64.StdEncoding.EncodeToString([]byte{1, 2, 3, 4})
+			tm.write("\x1b_Ga=t,f=32,s=1,v=1,i=42,q=2;" + pixel + "\x1b\\")
+			tm.write("\x1b_Ga=p,U=1,i=42,c=1000,r=500,q=2\x1b\\")
+
+			var ev *ImageEvent
+			for _, e := range imageEvents(tm.s) {
+				if e.Action == ImageVirtual {
+					ev = e
+				}
+			}
+			if ev == nil {
+				t.Fatal("no virtual placement event")
+			}
+			if ev.Cols < 1 || ev.Rows < 1 {
+				t.Fatalf("degenerate span %dx%d", ev.Cols, ev.Rows)
+			}
+			if ev.Cols > maxImageCols || ev.Rows > maxImageRows {
+				t.Fatalf("span %dx%d exceeds cell caps", ev.Cols, ev.Rows)
+			}
+			dispW := int64(ev.Cols) * int64(cellW)
+			dispH := int64(ev.Rows) * int64(cellH)
+			if dispW > maxImageDimension || dispH > maxImageDimension {
+				t.Fatalf("display %dx%d exceeds dimension cap %d", dispW, dispH, maxImageDimension)
+			}
+			if area := dispW * dispH; area > maxImagePixels {
+				t.Fatalf("display area %d exceeds pixel cap %d", area, maxImagePixels)
+			}
+			if ev.Cols < 1000 && ev.Rows < 500 {
+				// Both dimensions were reduced, so the requested 2:1 aspect
+				// should survive integer rounding.
+				if ev.Cols != 2*ev.Rows {
+					t.Fatalf("span %dx%d does not preserve the requested 2:1 aspect", ev.Cols, ev.Rows)
+				}
+			}
+			// The stored virtual placement must match the emitted event.
+			if got := tm.s.kittyVirtual[virtualKey{image: 42}]; got.cols != ev.Cols || got.rows != ev.Rows {
+				t.Fatalf("stored placement = %+v, event = %dx%d", got, ev.Cols, ev.Rows)
+			}
+		})
+	}
+}
+
+func TestKittyFrameCap(t *testing.T) {
+	tm := newTerm(10, 5)
+	pixel := base64.StdEncoding.EncodeToString([]byte{1, 2, 3, 4})
+	tm.write("\x1b_Ga=t,f=32,s=1,v=1,i=7,q=2;" + pixel + "\x1b\\")
+	tm.s.DrainEvents()
+
+	for i := 0; i < maxStoredFrames+10; i++ {
+		tm.replies = nil
+		tm.write("\x1b_Ga=f,f=32,s=1,v=1,i=7;" + pixel + "\x1b\\")
+		tm.s.DrainEvents()
+		image := tm.s.kittyImages[7]
+		if len(image.frames) > maxStoredFrames {
+			t.Fatalf("frame cap not enforced: %d frames", len(image.frames))
+		}
+		if bytes.Contains(tm.replies, []byte("ENOSPC")) {
+			if got := len(image.frames); got != maxStoredFrames {
+				t.Fatalf("frames at rejection = %d, want %d", got, maxStoredFrames)
+			}
+			return
+		}
+	}
+	t.Fatalf("frame cap never triggered; frames=%d", len(tm.s.kittyImages[7].frames))
+}
+
+func TestKittyImageStoreCap(t *testing.T) {
+	tm := newTerm(10, 5)
+	pixel := base64.StdEncoding.EncodeToString([]byte{1, 2, 3, 4})
+	for i := 0; i < maxStoredImages+10; i++ {
+		tm.replies = nil
+		tm.write("\x1b_Ga=t,f=32,s=1,v=1,i=" + strconv.Itoa(i+1) + ";" + pixel + "\x1b\\")
+		if bytes.Contains(tm.replies, []byte("ENOSPC")) {
+			if got := len(tm.s.kittyImages); got != maxStoredImages {
+				t.Fatalf("images at rejection = %d, want %d", got, maxStoredImages)
+			}
+			return
+		}
+		if got := len(tm.s.kittyImages); got > maxStoredImages {
+			t.Fatalf("image cap not enforced: %d images", got)
+		}
+	}
+	t.Fatalf("image cap never triggered; images=%d", len(tm.s.kittyImages))
+}
+
+func TestStoredImageCostAccountsOverhead(t *testing.T) {
+	image := storedImage{frames: []kittyFrame{
+		{data: make([]byte, 3)},
+		{data: make([]byte, 3)},
+	}}
+	if got, want := image.bytes(), 6; got != want {
+		t.Fatalf("payload bytes = %d, want %d", got, want)
+	}
+	want := storedImageOverhead + 2*storedFrameOverhead + 6
+	if got := image.cost(); got != want {
+		t.Fatalf("accounted cost = %d, want %d", got, want)
+	}
+	if cost := (storedImage{}).cost(); cost != 0 {
+		t.Fatalf("zero-value image cost = %d, want 0", cost)
+	}
+}
+
+func TestKittyRejectedTransmitDropsNumber(t *testing.T) {
+	tm := newTerm(10, 5)
+	pixel := base64.StdEncoding.EncodeToString([]byte{1, 2, 3, 4})
+	tm.s.imageStoreBytes = maxStoredImageBytes - 1
+
+	tm.write("\x1b_Ga=t,f=32,s=1,v=1,I=77;" + pixel + "\x1b\\")
+	if !bytes.Contains(tm.replies, []byte("ENOSPC")) {
+		t.Fatalf("rejected transmit reply = %q, want ENOSPC", tm.replies)
+	}
+	if _, exists := tm.s.kittyImageNumbers[77]; exists {
+		t.Fatalf("rejected transmit left a number mapping: %v", tm.s.kittyImageNumbers)
+	}
+	if len(tm.s.kittyImages) != 0 {
+		t.Fatalf("rejected transmit stored %d images", len(tm.s.kittyImages))
+	}
+	if tm.s.imageStoreBytes != maxStoredImageBytes-1 {
+		t.Fatalf("rejected transmit changed imageStoreBytes to %d", tm.s.imageStoreBytes)
+	}
+}
+
+func TestKittyDroppedEventNotAcknowledged(t *testing.T) {
+	tm := newTerm(10, 5)
+	pixel := base64.StdEncoding.EncodeToString([]byte{1, 2, 3, 4})
+	// Saturate the queued image budget so every image event is rejected.
+	tm.s.pendingImageBytes = maxPendingImageBytes
+
+	tm.write("\x1b_Ga=T,f=32,s=1,v=1,i=5;" + pixel + "\x1b\\")
+	if !bytes.Contains(tm.replies, []byte("ENOSPC")) {
+		t.Fatalf("dropped placement reply = %q, want ENOSPC", tm.replies)
+	}
+	if bytes.Contains(tm.replies, []byte(";OK")) {
+		t.Fatalf("dropped placement was acknowledged: %q", tm.replies)
+	}
+
+	tm.replies = nil
+	tm.write("\x1b_Ga=f,f=32,s=1,v=1,i=5;" + pixel + "\x1b\\")
+	if !bytes.Contains(tm.replies, []byte("ENOSPC")) || bytes.Contains(tm.replies, []byte(";OK")) {
+		t.Fatalf("dropped frame reply = %q, want ENOSPC only", tm.replies)
 	}
 }
