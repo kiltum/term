@@ -13,7 +13,7 @@
 | Renderer | pixel colors, glyph presence, viewport, cursor blink, inline-image compositing | `internal/render/render_test.go` |
 | Input | key/escape and mouse encoding | `internal/input/*_test.go` |
 | Config | defaults, overrides, validation, theme application | `internal/config/config_test.go` |
-| UI routing | Gio focus/filter delivery of EditEvent and keys | `internal/ui/ui_test.go` |
+| UI routing | Gio focus/filter delivery of EditEvent and keys; tab/split layout, tab-bar pixels and hit testing | `internal/ui/ui_test.go`, `internal/ui/pane_test.go` |
 | Benchmarks | throughput, frame time and allocation regressions | `Benchmark*` |
 | Differential | agreement of `vt` with an independently written VT emulator | `tests/tuitest` (separate module) |
 

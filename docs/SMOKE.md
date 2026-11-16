@@ -103,9 +103,20 @@ in `vt`, `internal/*` and esctest2; this file is the interactive layer.
       opens the prompt.
 - [ ] `copy = "none"` unbinds the action without failing startup; an unknown
       key or action fails startup with a clear message.
+- [ ] `cmd+t` opens a second tab with its own shell and the tab bar appears;
+      `cmd+shift+left/right` cycles tabs; `cmd+w` on the last pane of the last
+      tab closes the window.
+- [ ] `cmd+d` splits right and `cmd+shift+d` splits down; the divider is
+      visible, each pane keeps its own prompt, output, selection and search,
+      and the cursor appears only in the focused pane. Clicking a pane focuses
+      it (and reports focus events when the child enabled DECSET 1004).
+- [ ] `cmd+[` / `cmd+]` cycle panes; `cmd+w` closes the focused pane and
+      promotes its sibling; closing the last pane closes the tab.
+- [ ] A background tab keeps rendering and resizing while hidden; switching
+      back shows its current content rather than a stale frame.
 - [ ] `new-window = "cmd+n"` opens a second terminal window with its own shell;
-      `close-window = "cmd+w"` closes only the focused window and `quit =
-      "cmd+q"` closes all of them.
+      `close-window` closes only the focused window and `quit = "cmd+q"` closes
+      all of them.
 - [ ] `Cmd+=` / `Cmd+-` change the font size and `Cmd+0` resets it; the grid
       resizes to the window and the shell sees the new dimensions.
 

@@ -131,6 +131,8 @@ func main() {
 		SessionLabel:         "term",
 		Keybindings:          bindings,
 		SearchCase:           cfg.Search.Case,
+		BackgroundColor:      mustColor(cfg.Theme.Background),
+		ForegroundColor:      mustColor(cfg.Theme.Foreground),
 	}
 
 	opts.PasteMaxBytes = cfg.Paste.MaxBytes
@@ -324,28 +326,42 @@ func windowFailure(err error, execMode bool) bool {
 // The first window honors -e; windows opened with the new-window action use
 // the configured shell.
 func runWindow(cfg config.Config, opts ui.Options, execCmd string, execArgs []string) error {
-	name, args := shellCommand(execCmd, execArgs, cfg.Shell)
-	cwd, _ := os.Getwd()
-	if cfg.Shell.WorkingDirectory != "" {
-		cwd = cfg.Shell.WorkingDirectory
+	startSession := func(cmd string, args []string) (*session.Session, error) {
+		name, argv := shellCommand(cmd, args, cfg.Shell)
+		cwd, _ := os.Getwd()
+		if cfg.Shell.WorkingDirectory != "" {
+			cwd = cfg.Shell.WorkingDirectory
+		}
+		return session.Start(session.Config{
+			Name: name,
+			Args: argv,
+			Env:  mergedEnv(cfg.Env),
+			Dir:  cwd,
+			Cols: 80,
+			Rows: 24,
+			Init: func(sc *vt.Screen) error {
+				sc.SetScrollback(cfg.Scrollback)
+				sc.SetCursorStyle(cursorStyle(cfg.Cursor.Style), cfg.Cursor.Blink)
+				return cfg.Theme.Apply(sc)
+			},
+		})
 	}
-	sess, err := session.Start(session.Config{
-		Name: name,
-		Args: args,
-		Env:  mergedEnv(cfg.Env),
-		Dir:  cwd,
-		Cols: 80,
-		Rows: 24,
-		Init: func(sc *vt.Screen) error {
-			sc.SetScrollback(cfg.Scrollback)
-			sc.SetCursorStyle(cursorStyle(cfg.Cursor.Style), cfg.Cursor.Blink)
-			return cfg.Theme.Apply(sc)
-		},
-	})
+	sess, err := startSession(execCmd, execArgs)
 	if err != nil {
 		return fmt.Errorf("session: %w", err)
 	}
+	// New tabs and splits use the configured shell, not -e, which is a
+	// run-to-completion command for this window.
+	opts.NewSession = func() (*session.Session, error) { return startSession("", nil) }
+	opts.ExitOnSessionEnd = execCmd != ""
 	return ui.Run(sess, opts)
+}
+
+// mustColor parses a validated config color, returning the zero value if the
+// caller somehow passed an invalid one.
+func mustColor(spec string) vt.Color {
+	c, _ := vt.ParseColor(spec)
+	return c
 }
 
 // resolveFont loads the configured font, or returns the zero Face for the

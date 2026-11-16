@@ -15,75 +15,75 @@ import (
 // handleImageEvent decodes an inline-image event and updates the placement
 // list. The core has already validated the protocol and computed cursor
 // movement; decoding and scaling happen here and in the renderer.
-func (a *appState) handleImageEvent(ev *vt.ImageEvent) {
+func (p *paneState) handleImageEvent(ev *vt.ImageEvent) {
 	switch ev.Action {
 	case vt.ImageDeleteAll:
-		a.clearImages()
+		p.clearImages()
 		return
 	case vt.ImageMove:
-		kept := a.images[:0]
-		for _, p := range a.images {
-			if p.key != ev.Key {
-				kept = append(kept, p)
+		kept := p.images[:0]
+		for _, pl := range p.images {
+			if pl.key != ev.Key {
+				kept = append(kept, pl)
 				continue
 			}
-			p.row = ev.DocumentRow
-			p.col = ev.Column
-			kept = append(kept, p)
+			pl.row = ev.DocumentRow
+			pl.col = ev.Column
+			kept = append(kept, pl)
 		}
-		a.images = kept
-		a.imagePixels = placementPixels(a.images)
-		a.viewportDirty = true
-		if a.win != nil {
-			a.win.Invalidate()
+		p.images = kept
+		p.imagePixels = placementPixels(p.images)
+		p.viewportDirty = true
+		if p.win != nil {
+			p.win.Invalidate()
 		}
 		return
 	case vt.ImageDelete:
-		before := len(a.images)
+		before := len(p.images)
 		if ev.Key != 0 {
-			kept := a.images[:0]
-			for _, p := range a.images {
-				if p.key != ev.Key {
-					kept = append(kept, p)
+			kept := p.images[:0]
+			for _, pl := range p.images {
+				if pl.key != ev.Key {
+					kept = append(kept, pl)
 				}
 			}
-			a.images = kept
-			a.imagePixels = placementPixels(a.images)
-			if len(a.images) != before {
-				a.viewportDirty = true
-				if a.win != nil {
-					a.win.Invalidate()
+			p.images = kept
+			p.imagePixels = placementPixels(p.images)
+			if len(p.images) != before {
+				p.viewportDirty = true
+				if p.win != nil {
+					p.win.Invalidate()
 				}
 			}
 			return
 		}
 		switch {
 		case ev.PlacementID != 0:
-			kept := a.images[:0]
-			for _, p := range a.images {
-				if p.imageID == ev.ID && p.placementID == ev.PlacementID {
+			kept := p.images[:0]
+			for _, pl := range p.images {
+				if pl.imageID == ev.ID && pl.placementID == ev.PlacementID {
 					continue
 				}
-				kept = append(kept, p)
+				kept = append(kept, pl)
 			}
-			a.images = kept
+			p.images = kept
 		case ev.ID != 0:
-			kept := a.images[:0]
-			for _, p := range a.images {
-				if p.imageID == ev.ID {
+			kept := p.images[:0]
+			for _, pl := range p.images {
+				if pl.imageID == ev.ID {
 					continue
 				}
-				kept = append(kept, p)
+				kept = append(kept, pl)
 			}
-			a.images = kept
+			p.images = kept
 		default:
-			a.images = nil
+			p.images = nil
 		}
-		a.imagePixels = placementPixels(a.images)
-		if len(a.images) != before {
-			a.viewportDirty = true
-			if a.win != nil {
-				a.win.Invalidate()
+		p.imagePixels = placementPixels(p.images)
+		if len(p.images) != before {
+			p.viewportDirty = true
+			if p.win != nil {
+				p.win.Invalidate()
 			}
 		}
 		return
@@ -107,21 +107,21 @@ func (a *appState) handleImageEvent(ev *vt.ImageEvent) {
 		return
 	}
 	if ev.ID != 0 && ev.PlacementID != 0 {
-		kept := a.images[:0]
-		for _, p := range a.images {
-			if p.imageID == ev.ID && p.placementID == ev.PlacementID {
+		kept := p.images[:0]
+		for _, pl := range p.images {
+			if pl.imageID == ev.ID && pl.placementID == ev.PlacementID {
 				continue
 			}
-			kept = append(kept, p)
+			kept = append(kept, pl)
 		}
-		a.images = kept
+		p.images = kept
 	}
-	a.imagePixels = placementPixels(a.images)
-	for len(a.images) > 0 && (len(a.images) >= maxImagePlacements || a.imagePixels+declared > maxImagePlacementPixels) {
+	p.imagePixels = placementPixels(p.images)
+	for len(p.images) > 0 && (len(p.images) >= maxImagePlacements || p.imagePixels+declared > maxImagePlacementPixels) {
 		// Be a bounded consumer: a client that never deletes images cannot
 		// grow the placement list or decoded-pixel budget without limit.
-		a.imagePixels -= placementPixelsOf(a.images[0])
-		a.images = append(a.images[:0], a.images[1:]...)
+		p.imagePixels -= placementPixelsOf(p.images[0])
+		p.images = append(p.images[:0], p.images[1:]...)
 	}
 
 	src, ok := decodeInlineImage(ev)
@@ -131,11 +131,11 @@ func (a *appState) handleImageEvent(ev *vt.ImageEvent) {
 	}
 	key := ev.Key
 	if key == 0 {
-		a.nextImageID++
-		if a.nextImageID == 0 {
-			a.nextImageID = 1
+		p.nextImageID++
+		if p.nextImageID == 0 {
+			p.nextImageID = 1
 		}
-		key = a.nextImageID
+		key = p.nextImageID
 	}
 	bounds := src.Bounds()
 	pixels := bounds.Dx() * bounds.Dy()
@@ -144,11 +144,11 @@ func (a *appState) handleImageEvent(ev *vt.ImageEvent) {
 	}
 	// The decoded size can be smaller or larger than the header claimed; make
 	// room for the real cost too.
-	for len(a.images) > 0 && (len(a.images) >= maxImagePlacements || a.imagePixels+pixels > maxImagePlacementPixels) {
-		a.imagePixels -= placementPixelsOf(a.images[0])
-		a.images = append(a.images[:0], a.images[1:]...)
+	for len(p.images) > 0 && (len(p.images) >= maxImagePlacements || p.imagePixels+pixels > maxImagePlacementPixels) {
+		p.imagePixels -= placementPixelsOf(p.images[0])
+		p.images = append(p.images[:0], p.images[1:]...)
 	}
-	a.images = append(a.images, imagePlacement{
+	p.images = append(p.images, imagePlacement{
 		key:         key,
 		imageID:     ev.ID,
 		placementID: ev.PlacementID,
@@ -163,10 +163,10 @@ func (a *appState) handleImageEvent(ev *vt.ImageEvent) {
 		z:           ev.Z,
 		src:         src,
 	})
-	a.imagePixels = placementPixels(a.images)
-	a.viewportDirty = true
-	if a.win != nil {
-		a.win.Invalidate()
+	p.imagePixels = placementPixels(p.images)
+	p.viewportDirty = true
+	if p.win != nil {
+		p.win.Invalidate()
 	}
 }
 
@@ -231,28 +231,28 @@ func decodeInlineImage(ev *vt.ImageEvent) (image.Image, bool) {
 // coordinates the renderer uses. Row zero is the oldest retained scrollback
 // line; the difference between total pushes and retained lines is the number
 // of lines evicted.
-func (a *appState) renderImages(sc *vt.Screen, scrollback int) []render.Image {
-	if len(a.images) == 0 {
+func (p *paneState) renderImages(sc *vt.Screen, scrollback int) []render.Image {
+	if len(p.images) == 0 {
 		return nil
 	}
 	// Reflow can grow the retained scrollback beyond the cumulative push
 	// count, so evicted may be negative. Keeping the exact value preserves the
 	// retained row; clamping it would shift or hide the oldest placements.
 	evicted := sc.ScrollbackTotal() - scrollback
-	images := make([]render.Image, 0, len(a.images))
-	for _, p := range a.images {
+	images := make([]render.Image, 0, len(p.images))
+	for _, pl := range p.images {
 		images = append(images, render.Image{
-			ID:     p.key,
-			Row:    p.row - evicted,
-			Col:    p.col,
-			Cols:   p.cols,
-			Rows:   p.rows,
-			Width:  p.width,
-			Height: p.height,
-			X:      p.xoff,
-			Y:      p.yoff,
-			Src:    p.src,
-			Z:      p.z,
+			ID:     pl.key,
+			Row:    pl.row - evicted,
+			Col:    pl.col,
+			Cols:   pl.cols,
+			Rows:   pl.rows,
+			Width:  pl.width,
+			Height: pl.height,
+			X:      pl.xoff,
+			Y:      pl.yoff,
+			Src:    pl.src,
+			Z:      pl.z,
 		})
 	}
 	return images
@@ -261,15 +261,15 @@ func (a *appState) renderImages(sc *vt.Screen, scrollback int) []render.Image {
 // clearImages drops every placement. It is used by resize, alternate-screen
 // switches and terminal reset, where cell geometry or document identity
 // changes.
-func (a *appState) clearImages() {
-	if len(a.images) == 0 {
-		a.imagePixels = 0
+func (p *paneState) clearImages() {
+	if len(p.images) == 0 {
+		p.imagePixels = 0
 		return
 	}
-	a.images = nil
-	a.imagePixels = 0
-	a.viewportDirty = true
-	if a.win != nil {
-		a.win.Invalidate()
+	p.images = nil
+	p.imagePixels = 0
+	p.viewportDirty = true
+	if p.win != nil {
+		p.win.Invalidate()
 	}
 }

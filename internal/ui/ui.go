@@ -15,6 +15,7 @@ import (
 	"unicode"
 
 	"gioui.org/app"
+	"gioui.org/f32"
 	"gioui.org/io/clipboard"
 	"gioui.org/io/event"
 	"gioui.org/io/key"
@@ -109,6 +110,17 @@ type Options struct {
 	// AppIcon is PNG data for the application (Dock) icon. Nil leaves the
 	// platform default.
 	AppIcon []byte
+	// NewSession starts a shell for a new tab or split. Nil disables tabs and
+	// splits.
+	NewSession func() (*session.Session, error)
+	// ExitOnSessionEnd closes the window when the initial session's child exits,
+	// even if other tabs are open. It is used by -e so a run-to-completion
+	// invocation cannot hang on a later tab.
+	ExitOnSessionEnd bool
+	// BackgroundColor and ForegroundColor theme the tab bar and pane gaps. The
+	// zero value uses a neutral dark chrome.
+	BackgroundColor vt.Color
+	ForegroundColor vt.Color
 }
 
 // imagePlacement is one decoded inline image. row is monotonic (scrollback
@@ -128,23 +140,23 @@ type imagePlacement struct {
 }
 
 type appState struct {
-	win  *app.Window
-	sess *session.Session
-	tag  *int
+	// paneState is the active pane. Its fields are promoted so the existing
+	// key, pointer and rendering paths operate on the focused terminal; a tab
+	// or split switch assigns another pane.
+	*paneState
 
-	scrollOffset   int
-	lastScrollback int
-	// lastScrollTotal and lastFirstDoc track document identity so the viewport
-	// can stay anchored without a full repaint when output arrives.
-	lastScrollTotal int
-	lastFirstDoc    int
-	viewportDirty   bool
-	wheelAccum      float32
+	win *app.Window
+	tag *int
 
-	lastMouseButton input.MouseButton
-	rows            int
-	cellW, cellH    int
-	focused         bool
+	// tabs is the window's tab list; the active tab's split tree is laid out
+	// into the content rectangle. tabBarH is its device-pixel height for the
+	// current frame.
+	tabs      []*tabState
+	activeTab int
+	tabBarH   int
+	paneGap   int
+
+	focused bool
 
 	opts         Options
 	sys          platform.System
@@ -175,54 +187,21 @@ type appState struct {
 	// interleave their bytes in the PTY.
 	pasteMu sync.Mutex
 
-	// Selection in absolute document coordinates.
-	sel          selection.Selection
-	selSelecting bool
-	selMoved     bool
-	selTotal     int
-	selSB        int
-
 	// fontZoom is a device-pixel delta from the configured font size, changed
 	// by the keybinding actions.
 	fontZoom int
 	// bindings is the parsed shortcut table consulted before key routing.
 	bindings []keybind.Binding
 
-	// Inline images are anchored by monotonic document row. The renderer maps
-	// them through the current scrollback eviction count each frame.
-	images      []imagePlacement
-	imagePixels int
-	nextImageID uint32
+	// tabBar caches the rendered tab strip.
+	tabBar tabBarCache
 
-	// snap is the frame's immutable screen copy. It is filled under the
-	// session lock and drawn after the lock is released.
-	snap vt.RenderSnapshot
-
-	clickValid bool
-	clickTime  time.Duration
-	clickPoint selection.Point
-	clickChain int
-	lastAlt    bool
-
-	// Drag auto-scroll: -1 above the grid, +1 below, 0 inside.
-	selEdge       int
-	selX, selY    int
-	selNextScroll time.Time
-
-	// Scrollback search. The binding is temporary until keybindings are
-	// configurable; matches are absolute document coordinates.
+	// Scrollback search dialogs and results are window-level; the matches
+	// themselves live on the pane that produced them.
 	promptText     func(string, string) (string, bool, error)
 	searchPromptCh chan searchPrompt
 	searchResultCh chan searchResult
 	promptBusy     bool
-	searchQuery    string
-	searchMatches  []selection.Range
-	searchIndex    int
-	searchTotal    int
-	// searchSB is the retained-scrollback length when the matches were found,
-	// so ED 3 (which clears retained lines without changing the push total)
-	// invalidates stale ranges too.
-	searchSB int
 }
 
 type searchPrompt struct {
@@ -233,6 +212,7 @@ type searchPrompt struct {
 // searchResult carries an off-frame scan back to the event loop. query
 // identifies the request so a slow scan for an older query is discarded.
 type searchResult struct {
+	pane    *paneState
 	query   string
 	matches []selection.Range
 	total   int
@@ -317,7 +297,14 @@ func Run(sess *session.Session, opts Options) error {
 	registerWindow(w)
 	defer unregisterWindow(w)
 	w.Option(app.Title(opts.Title), app.Size(opts.Width, opts.Height))
-	defer sess.Close()
+	// The window's pane cleanup takes ownership once appState exists; this
+	// fallback covers an early return during option validation.
+	sessionOwned := false
+	defer func() {
+		if !sessionOwned {
+			sess.Close()
+		}
+	}()
 
 	if opts.ClipboardOSC52 == "" {
 		opts.ClipboardOSC52 = policy.PolicyAsk
@@ -334,10 +321,9 @@ func Run(sess *session.Session, opts Options) error {
 		}
 	}
 	a := &appState{
+		paneState:      &paneState{sess: sess, rows: 24},
 		win:            w,
-		sess:           sess,
 		tag:            new(int),
-		rows:           24,
 		focused:        true,
 		opts:           opts,
 		maxPaste:       opts.PasteMaxBytes,
@@ -351,6 +337,28 @@ func Run(sess *session.Session, opts Options) error {
 		searchResultCh: make(chan searchResult, 1),
 		closed:         make(chan struct{}),
 	}
+	a.tabs = []*tabState{newTabState(a.paneState)}
+	sessionOwned = true
+	initial := a.paneState
+	// Register the session cleanup before the closed signal so defers run in
+	// this order: watcher stop, closed signal, session close.
+	defer func() {
+		var wg sync.WaitGroup
+		for _, p := range a.allPanes() {
+			if p.rnd != nil {
+				_ = p.rnd.Close()
+				p.rnd = nil
+			}
+			if p.sess != nil {
+				wg.Add(1)
+				go func(sess *session.Session) {
+					defer wg.Done()
+					sess.Close()
+				}(p.sess)
+			}
+		}
+		wg.Wait()
+	}()
 	defer close(a.closed)
 	filters := inputFilters(a.tag)
 
@@ -360,14 +368,10 @@ func Run(sess *session.Session, opts Options) error {
 
 	var (
 		ops       op.Ops
-		rnd       *render.Renderer
-		fontPx    int
 		lastCols  int
 		lastRows  int
 		winCols   int
 		winRows   int
-		pixelW    int
-		pixelH    int
 		lastTitle = opts.Title
 		closing   bool
 		// iconPending applies the embedded app icon on the first frame, when
@@ -387,11 +391,6 @@ func Run(sess *session.Session, opts Options) error {
 		sessionErr    error
 		sessionExited bool
 	)
-	defer func() {
-		if rnd != nil {
-			_ = rnd.Close()
-		}
-	}()
 
 	for {
 		switch e := w.Event().(type) {
@@ -434,36 +433,11 @@ func Run(sess *session.Session, opts Options) error {
 			if px > 400 {
 				px = 400
 			}
-			if rnd == nil || px != fontPx {
-				if rnd != nil {
-					_ = rnd.Close()
-				}
-				var err error
-				rnd, err = render.NewWithOptions(render.Options{
-					FontPx:        px,
-					FontData:      opts.FontData,
-					FontIndex:     opts.FontIndex,
-					FallbackFonts: opts.FallbackFonts,
-					ColorGlyph:    opts.ColorGlyph,
-					Invalidate: func() {
-						select {
-						case <-a.closed:
-						default:
-							if a.win != nil {
-								a.win.Invalidate()
-							}
-						}
-					},
-					LineHeight: opts.LineHeight,
-				})
-				if err != nil {
+			for _, p := range a.allPanes() {
+				if err := a.ensureRenderer(p, px); err != nil {
 					return err
 				}
-				fontPx = px
-				lastCols, lastRows = 0, 0
-				a.viewportDirty = true
 			}
-			a.cellW, a.cellH = rnd.CellSize()
 
 			size := gtx.Constraints.Max
 			// A genuine window-manager size event ends a pending core resize;
@@ -472,75 +446,118 @@ func Run(sess *session.Session, opts Options) error {
 				lastWinSize = size
 				pendingCore = false
 			}
-			cols := size.X / a.cellW
-			rows := size.Y / a.cellH
-			if cols < 1 {
-				cols = 1
+
+			// The tab bar only appears with more than one tab, so a single tab
+			// keeps the full window for its terminal grid.
+			a.tabBarH = 0
+			if len(a.tabs) > 1 {
+				a.tabBarH = gtx.Dp(unit.Dp(26))
 			}
-			if rows < 1 {
-				rows = 1
+			a.paneGap = gtx.Dp(unit.Dp(1))
+			content := image.Rect(0, a.tabBarH, size.X, size.Y)
+			if content.Dx() < 1 {
+				content.Max.X = content.Min.X + 1
 			}
-			// Two resize directions:
-			//   1. The window changed size: size the grid and PTY from it.
-			//   2. The core changed size on its own (DECCOLM after
-			//      Allow80To132, CSI 8 t, maximize/fullscreen): adopt the
-			//      core's grid, resize the PTY, and ask the window manager to
-			//      match. lastCols/lastRows track the applied grid while
-			//      winCols/winRows track the last window-derived size, so the
-			//      two directions cannot fight each other.
-			switch {
-			case (!pendingCore || (cols == pendingCols && rows == pendingRows)) &&
-				(cols != winCols || rows != winRows):
-				pendingCore = false
-				winCols, winRows = cols, rows
-				if err := sess.Resize(cols, rows); err != nil {
-					slog.Debug("resize", "err", err)
-				}
-				lastCols, lastRows = cols, rows
-				a.viewportDirty = true
-				a.sel.Clear()
-				a.clearSearch()
-			default:
-				if coreCols, coreRows := sess.Size(); coreCols != lastCols || coreRows != lastRows {
-					lastCols, lastRows = coreCols, coreRows
-					pendingCore = true
-					pendingCols, pendingRows = coreCols, coreRows
-					if err := sess.Resize(coreCols, coreRows); err != nil {
-						slog.Debug("resize pty", "err", err)
+			if content.Dy() < 1 {
+				content.Max.Y = content.Min.Y + 1
+			}
+			// Every tab is laid out and its panes sized, so a hidden tab keeps its
+			// grid in sync with the window. Only the active tab is drawn.
+			for _, t := range a.tabs {
+				t.layout(content, a.paneGap)
+			}
+			panes := a.allPanes()
+			single := len(a.tabs) == 1 && len(panes) == 1
+			for _, p := range panes {
+				p.win = w
+				pw := max(1, p.rect.Dx())
+				ph := max(1, p.rect.Dy())
+				p.rnd.Resize(pw, ph)
+				p.cellW, p.cellH = p.rnd.CellSize()
+				cols := max(1, pw/max(p.cellW, 1))
+				rows := max(1, ph/max(p.cellH, 1))
+
+				if single {
+					// Two resize directions:
+					//   1. The window changed size: size the grid and PTY from it.
+					//   2. The core changed size on its own (DECCOLM after
+					//      Allow80To132, CSI 8 t, maximize/fullscreen): adopt the
+					//      core's grid, resize the PTY, and ask the window manager to
+					//      match. lastCols/lastRows track the applied grid while
+					//      winCols/winRows track the last window-derived size, so the
+					//      two directions cannot fight each other.
+					switch {
+					case (!pendingCore || (cols == pendingCols && rows == pendingRows)) &&
+						(cols != winCols || rows != winRows):
+						pendingCore = false
+						winCols, winRows = cols, rows
+						if err := p.sess.Resize(cols, rows); err != nil {
+							slog.Debug("resize", "err", err)
+						}
+						lastCols, lastRows = cols, rows
+						p.viewportDirty = true
+						p.sel.Clear()
+						a.clearSearch()
+					default:
+						if coreCols, coreRows := p.sess.Size(); coreCols != lastCols || coreRows != lastRows {
+							lastCols, lastRows = coreCols, coreRows
+							pendingCore = true
+							pendingCols, pendingRows = coreCols, coreRows
+							if err := p.sess.Resize(coreCols, coreRows); err != nil {
+								slog.Debug("resize pty", "err", err)
+							}
+							// Option waits for the event loop, so schedule it.
+							dw := gtx.Metric.PxToDp(coreCols * p.cellW)
+							dh := gtx.Metric.PxToDp(coreRows * p.cellH)
+							go w.Option(app.Size(dw, dh))
+							p.viewportDirty = true
+							p.sel.Clear()
+							a.clearSearch()
+							rows = coreRows
+						}
 					}
-					// Option waits for the event loop, so schedule it.
-					dw := gtx.Metric.PxToDp(coreCols * a.cellW)
-					dh := gtx.Metric.PxToDp(coreRows * a.cellH)
-					go w.Option(app.Size(dw, dh))
-					a.viewportDirty = true
-					a.sel.Clear()
-					a.clearSearch()
-					rows = coreRows
+				} else if coreCols, coreRows := p.sess.Size(); coreCols != cols || coreRows != rows {
+					// With several panes the split geometry owns the grid. A core
+					// window operation resizes only its pane; the layout decides
+					// the window size.
+					if err := p.sess.Resize(cols, rows); err != nil {
+						slog.Debug("resize pane", "err", err)
+					}
+					p.viewportDirty = true
+					p.sel.Clear()
+					p.clearSearch()
+				}
+				p.cols, p.rows = cols, rows
+
+				// Keep the PTY's TIOCGWINSZ pixel fields in sync with the grid and
+				// cell metrics. kitty's icat uses them to size images; leaving
+				// them zero makes it report that the terminal cannot report pixels.
+				// Only update the cached values after a successful ioctl so a
+				// transient failure is retried on the next frame.
+				coreCols, coreRows := p.sess.Size()
+				nextPixelW, nextPixelH := coreCols*p.cellW, coreRows*p.cellH
+				if nextPixelW != p.pixelW || nextPixelH != p.pixelH {
+					if err := p.sess.ResizePixels(coreCols, coreRows, nextPixelW, nextPixelH); err != nil {
+						slog.Debug("resize pixels", "err", err)
+					} else {
+						p.pixelW, p.pixelH = nextPixelW, nextPixelH
+					}
 				}
 			}
-			a.rows = rows
-			rnd.Resize(size.X, size.Y)
 
-			// Keep the PTY's TIOCGWINSZ pixel fields in sync with the grid and
-			// cell metrics. kitty's icat uses them to size images; leaving
-			// them zero makes it report that the terminal cannot report pixels.
-			// Only update the cached values after a successful ioctl so a
-			// transient failure is retried on the next frame.
-			coreCols, coreRows := sess.Size()
-			nextPixelW, nextPixelH := coreCols*a.cellW, coreRows*a.cellH
-			if nextPixelW != pixelW || nextPixelH != pixelH {
-				if err := sess.ResizePixels(coreCols, coreRows, nextPixelW, nextPixelH); err != nil {
-					slog.Debug("resize pixels", "err", err)
-				} else {
-					pixelW, pixelH = nextPixelW, nextPixelH
-				}
+			if a.paneState != nil {
+				a.processEvents(gtx, filters)
+				a.autoScrollSelection(gtx)
 			}
-
-			a.processEvents(gtx, filters)
 			a.pollConfirmations()
 			a.pollSearchPrompt()
 			a.pollSearchResults()
-			a.autoScrollSelection(gtx)
+			// A tab or pane action may have changed the active tab. All tabs
+			// were laid out above, so the new active tab's panes already have
+			// rectangles and renderers; a newly spawned pane gets its renderer
+			// on the next frame.
+			tab := a.activeTabState()
+			panes = a.allPanes()
 			if a.hasClipboardWrite {
 				gtx.Execute(clipboard.WriteCmd{
 					Type: "application/text",
@@ -550,103 +567,48 @@ func Run(sess *session.Session, opts Options) error {
 				a.hasClipboardWrite = false
 			}
 
-			title := opts.Title
-			blinkOn := true
-			var (
-				events   []vt.Event
-				damage   vt.Damage
-				snap     *vt.RenderSnapshot
-				drawView render.View
-			)
-			viewRows := rnd.ViewportRows()
-			sess.WithScreen(func(sc *vt.Screen) {
-				// Image sizing and XTWINOPS pixel reports need the renderer's
-				// device-pixel cell metrics.
-				sc.SetCellSize(rnd.CellSize())
-				sb := sc.ScrollbackLen()
-				total := sc.ScrollbackTotal()
-				if a.scrollOffset > 0 {
-					// Keep the viewport anchored to the same text as output
-					// arrives. Growth of the retained buffer and eviction from
-					// a full ring both move the text, so account for both.
-					var evicted int
-					a.scrollOffset, evicted = anchorOffset(a.scrollOffset, a.lastScrollback, a.lastScrollTotal, sb, total)
-					if first := sb - a.scrollOffset; evicted != 0 || first != a.lastFirstDoc {
-						// Eviction shifts document row identity and a manual
-						// scroll moves the window, so repaint fully. Ordinary
-						// growth with a compensating offset leaves the visible
-						// rows untouched and can use screen damage.
-						a.viewportDirty = true
+			// Hidden panes still have to consume damage and events: their output
+			// must not accumulate an unbounded queue, and notifications, titles
+			// and inline images should land before the tab is shown.
+			if tab != nil {
+				visible := make(map[*paneState]bool, len(tab.panes()))
+				for _, p := range tab.panes() {
+					visible[p] = true
+				}
+				for _, p := range panes {
+					if visible[p] {
+						continue
+					}
+					if events := a.pollHiddenPane(p); len(events) > 0 {
+						a.handleEvents(p, events)
 					}
 				}
-				a.lastScrollback, a.lastScrollTotal = sb, total
-				a.lastFirstDoc = sb - a.scrollOffset
-
-				d := sc.TakeDamage()
-				if a.viewportDirty {
-					d.Full = true
-					a.viewportDirty = false
-				} else if a.scrollOffset > 0 {
-					// Screen damage rows are live-grid rows; map them to the
-					// viewport rows they occupy while scrolled back.
-					d.Rows = viewportDamageRows(d.Rows, a.scrollOffset)
-				}
-				damage = d
-				if t := sc.Title(); t != "" {
-					title = t
-				}
-				events = sc.DrainEvents()
-
-				if alt := sc.Modes().AlternateScreen; alt != a.lastAlt {
-					a.lastAlt = alt
-					a.sel.Clear()
-					a.clearSearch()
-					a.clearImages()
-				}
-				a.syncSelection(sc)
-				var selPtr *selection.Range
-				if !a.sel.Empty() {
-					r := a.sel.Range
-					selPtr = &r
-				}
-				// Search ranges are absolute; new scrollback, eviction or an ED 3
-				// scrollback clear can shift or invalidate them, so drop the
-				// highlight when the document moved.
-				if len(a.searchMatches) > 0 && (sc.ScrollbackTotal() != a.searchTotal || sb != a.searchSB) {
-					a.searchMatches = nil
-					a.searchIndex = 0
-				}
-				var searchCurrent *selection.Range
-				if len(a.searchMatches) > 0 {
-					a.searchIndex = min(max(a.searchIndex, 0), len(a.searchMatches)-1)
-					searchCurrent = &a.searchMatches[a.searchIndex]
-				}
-
-				cur := sc.Cursor()
-				if cur.Blink && cur.Visible && a.focused && a.scrollOffset == 0 && !sc.Modes().SynchronizedOutput {
-					blinkOn = blinkPhase(gtx.Now)
-					gtx.Execute(op.InvalidateCmd{At: nextBlink(gtx.Now)})
-				}
-				images := a.renderImages(sc, sb)
-				// Copy the visible window under the lock, then draw outside it.
-				// Image scaling, glyph rasterisation and search bucket rebuilds
-				// can then take as long as they need without stalling the parser
-				// or the child process.
-				snap = sc.FillRenderSnapshot(&a.snap, a.scrollOffset, viewRows)
-				drawView = render.View{
-					ScrollOffset:   a.scrollOffset,
-					CursorOn:       blinkOn,
-					Selection:      selPtr,
-					SelectionColor: selectionNRGBA(a.opts.SelectionColor),
-					Search:         a.searchMatches,
-					SearchCurrent:  searchCurrent,
-					Images:         images,
-				}
-			})
-			if snap != nil {
-				rnd.Draw(snap, damage, drawView)
 			}
-			a.handleEvents(events)
+
+			// Theme the chrome before the pane images are composited; pane gaps
+			// and the tab bar show this color.
+			a.fillContent(gtx, content)
+			if tab != nil {
+				for _, p := range tab.panes() {
+					if p.rnd == nil {
+						continue
+					}
+					events := a.drawPane(gtx, p, p == tab.active)
+					a.handleEvents(p, events)
+					off := op.Offset(p.rect.Min).Push(gtx.Ops)
+					paint.NewImageOp(p.rnd.Image()).Add(gtx.Ops)
+					paint.PaintOp{}.Add(gtx.Ops)
+					off.Pop()
+				}
+				a.paintTabBar(gtx, size.X)
+			}
+			title := ""
+			if tab != nil && tab.active != nil {
+				title = tab.active.title
+			}
+			if title == "" {
+				title = opts.Title
+			}
 
 			if title != lastTitle {
 				lastTitle = title
@@ -654,22 +616,26 @@ func Run(sess *session.Session, opts Options) error {
 				go w.Option(app.Title(title))
 			}
 
-			paint.NewImageOp(rnd.Image()).Add(gtx.Ops)
-			paint.PaintOp{}.Add(gtx.Ops)
 			e.Frame(gtx.Ops)
 
 			if !closing {
-				select {
-				case <-sess.Done():
+				exited, err := a.reapSessions()
+				if !exited && a.opts.ExitOnSessionEnd && initial != nil && initial.sess != nil {
+					select {
+					case <-initial.sess.Done():
+						exited = true
+						err = initial.sess.Err()
+					default:
+					}
+				}
+				if exited {
 					closing = true
 					sessionExited = true
-					// Capture before the deferred Close kills the child.
-					sessionErr = sess.Err()
+					sessionErr = err
 					slog.Debug("scheduling window close", "err", sessionErr)
 					// Perform blocks until the event loop runs the queued
 					// task, so it must not be called from this goroutine.
 					go w.Perform(system.ActionClose)
-				default:
 				}
 			}
 		}
@@ -679,9 +645,10 @@ func Run(sess *session.Session, opts Options) error {
 // watchDamage coalesces session output. Synchronized output (DECSET 2026) holds
 // frames until the application resets it, with a safety timeout.
 func (a *appState) watchDamage(stop <-chan struct{}) {
-	watchDamageLoop(stop, a.sess.Damage(),
-		func() bool { return a.sess.Modes().SynchronizedOutput },
-		a.sess.Done(), syncTimeout, a.frameInvalidate)
+	sess := a.sess
+	watchDamageLoop(stop, sess.Damage(),
+		func() bool { return sess.Modes().SynchronizedOutput },
+		sess.Done(), syncTimeout, a.frameInvalidate)
 }
 
 // watchDamageLoop is the damage watcher's state machine, extracted so it can
@@ -780,7 +747,7 @@ func (a *appState) processEvents(gtx layout.Context, filters []event.Filter) {
 		case pointer.Event:
 			claimEdit = false
 			a.flushHeld(&held)
-			a.handlePointer(gtx, ev)
+			a.routePointer(gtx, ev)
 		case transfer.DataEvent:
 			claimEdit = false
 			a.flushHeld(&held)
@@ -1047,6 +1014,26 @@ func (a *appState) runAction(gtx layout.Context, action keybind.Action) {
 		if a.opts.NewWindow != nil {
 			go a.opts.NewWindow()
 		}
+	case keybind.ActionNewTab:
+		a.newTab()
+	case keybind.ActionCloseTab:
+		a.closeActiveTab()
+		a.closeWindowIfEmpty()
+	case keybind.ActionNextTab:
+		a.cycleTab(1)
+	case keybind.ActionPrevTab:
+		a.cycleTab(-1)
+	case keybind.ActionSplitRight:
+		a.splitActive(splitSideBySide)
+	case keybind.ActionSplitDown:
+		a.splitActive(splitStacked)
+	case keybind.ActionClosePane:
+		a.closeActivePane()
+		a.closeWindowIfEmpty()
+	case keybind.ActionNextPane:
+		a.cyclePane(1)
+	case keybind.ActionPrevPane:
+		a.cyclePane(-1)
 	case keybind.ActionCloseWindow:
 		go a.win.Perform(system.ActionClose)
 	case keybind.ActionQuit:
@@ -1137,6 +1124,8 @@ func (a *appState) startSearch(query string) {
 	a.searchMatches = nil
 	a.searchIndex = 0
 	a.viewportDirty = true
+	pane := a.paneState
+	sess := pane.sess
 	go func() {
 		var (
 			snap     vt.RenderSnapshot
@@ -1144,7 +1133,7 @@ func (a *appState) startSearch(query string) {
 			sb       int
 			startDoc int
 		)
-		a.sess.WithScreen(func(sc *vt.Screen) {
+		sess.WithScreen(func(sc *vt.Screen) {
 			sb = sc.ScrollbackLen()
 			total = sc.ScrollbackTotal()
 			_, screenRows := sc.Size()
@@ -1158,7 +1147,7 @@ func (a *appState) startSearch(query string) {
 		})
 		matches := findMatchesSnapshot(&snap, query, searchCase(a.opts.SearchCase), startDoc)
 		select {
-		case a.searchResultCh <- searchResult{query: query, matches: matches, total: total, sb: sb}:
+		case a.searchResultCh <- searchResult{pane: pane, query: query, matches: matches, total: total, sb: sb}:
 			a.frameInvalidate()
 		case <-a.closed:
 		}
@@ -1171,7 +1160,7 @@ func (a *appState) pollSearchResults() {
 	for {
 		select {
 		case res := <-a.searchResultCh:
-			if res.query != a.searchQuery {
+			if res.pane != a.paneState || res.query != a.searchQuery {
 				continue
 			}
 			a.searchMatches = res.matches
@@ -1463,6 +1452,74 @@ func linkClick(mods key.Modifiers, mouseOff bool) bool {
 	return true
 }
 
+// routePointer maps a window pointer event onto the tab bar or the pane under
+// the pointer. Coordinates are pane-local by the time handlePointer sees them.
+func (a *appState) routePointer(gtx layout.Context, ev pointer.Event) {
+	pt := image.Pt(int(ev.Position.X), int(ev.Position.Y))
+	if a.tabBarH > 0 && pt.Y < a.tabBarH {
+		if ev.Kind == pointer.Press && ev.Buttons.Contain(pointer.ButtonPrimary) {
+			if idx := a.tabAt(pt.X, gtx.Constraints.Max.X); idx >= 0 {
+				if tab := a.tabs[idx]; tab != nil && tab.active != nil {
+					a.activatePane(tab.active)
+				}
+				if a.win != nil {
+					a.win.Invalidate()
+				}
+			}
+			return
+		}
+		// A selection drag that leaves the grid upwards still has to see the
+		// release so it does not stay stuck in selecting mode.
+		if a.selSelecting {
+			origin := a.rect.Min
+			ev.Position = ev.Position.Sub(f32.Pt(float32(origin.X), float32(origin.Y)))
+			a.handlePointer(gtx, ev)
+		}
+		return
+	}
+	tab := a.activeTabState()
+	if tab == nil {
+		return
+	}
+	hit := tab.paneAt(pt)
+	if hit == nil {
+		// Pane gaps: a selection drag may pass over one; everything else is
+		// ignored so a divider cannot start a selection.
+		if a.selSelecting {
+			origin := a.rect.Min
+			ev.Position = ev.Position.Sub(f32.Pt(float32(origin.X), float32(origin.Y)))
+			a.handlePointer(gtx, ev)
+		}
+		return
+	}
+	switch ev.Kind {
+	case pointer.Press, pointer.Scroll:
+		if hit != a.paneState {
+			a.activatePane(hit)
+			if a.win != nil {
+				a.win.Invalidate()
+			}
+		}
+	case pointer.Drag, pointer.Move, pointer.Release, pointer.Cancel, pointer.Enter, pointer.Leave:
+		if hit != a.paneState && !a.selSelecting {
+			return
+		}
+	}
+	origin := a.rect.Min
+	if hit == a.paneState {
+		origin = hit.rect.Min
+	}
+	ev.Position = ev.Position.Sub(f32.Pt(float32(origin.X), float32(origin.Y)))
+	a.handlePointer(gtx, ev)
+}
+
+// closeWindowIfEmpty asks the window to close after the last tab was removed.
+func (a *appState) closeWindowIfEmpty() {
+	if len(a.tabs) == 0 && a.win != nil {
+		go a.win.Perform(system.ActionClose)
+	}
+}
+
 func (a *appState) handlePointer(gtx layout.Context, ev pointer.Event) {
 	cols, rows := a.sess.Size()
 	rawX := int(ev.Position.X) / max(a.cellW, 1)
@@ -1655,6 +1712,7 @@ const pasteChunk = 256 << 10
 // cannot stall the event loop or lose the payload to ErrWriteQueueFull.
 func (a *appState) writePaste(data []byte, bracketed bool) {
 	payload := input.EncodePasteBytes(data, bracketed)
+	sess := a.sess
 	a.sel.Clear()
 	if a.scrollOffset != 0 {
 		a.scrollOffset = 0
@@ -1669,15 +1727,15 @@ func (a *appState) writePaste(data []byte, bracketed bool) {
 			return
 		}
 	}
-	go a.streamWrite(payload)
+	go a.streamWrite(sess, payload)
 }
 
-func (a *appState) streamWrite(data []byte) {
+func (a *appState) streamWrite(sess *session.Session, data []byte) {
 	a.pasteMu.Lock()
 	defer a.pasteMu.Unlock()
 	for len(data) > 0 {
 		n := min(len(data), pasteChunk)
-		err := a.sess.Write(data[:n])
+		err := sess.Write(data[:n])
 		switch {
 		case err == nil:
 			data = data[n:]
@@ -1720,7 +1778,7 @@ func pasteConfirmMessage(oversized, unsafe bool, limit int, text []byte) string 
 	return message.String()
 }
 
-func (a *appState) handleEvents(events []vt.Event) {
+func (a *appState) handleEvents(pane *paneState, events []vt.Event) {
 	for _, ev := range events {
 		switch ev.Kind {
 		case vt.EventBell:
@@ -1745,8 +1803,8 @@ func (a *appState) handleEvents(events []vt.Event) {
 			// Presentation-only events; the window title and OSC 133 markers
 			// are read from the screen snapshot.
 		case vt.EventImage:
-			if ev.Image != nil {
-				a.handleImageEvent(ev.Image)
+			if ev.Image != nil && pane != nil {
+				pane.handleImageEvent(ev.Image)
 			}
 		}
 	}

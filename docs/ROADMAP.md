@@ -95,7 +95,9 @@ no known protocol gaps in the matrix.
 
 ## M4 — Post-v1
 
-- [ ] Tabs and splits, window layout management, named keybinding profiles
+- [x] Tabs and splits with per-pane sessions, a split tree, tab bar, pointer
+  routing, focus switching and tab/pane keybindings
+- [ ] Draggable split ratios, layout profiles and named keybinding profiles
 - [ ] Copy mode (vi-style)
 - [x] Basic font fallback: configurable per-rune chain (Menlo, STIX Two Math,
   Apple Symbols, Hiragino on macOS; DejaVu/Noto elsewhere)

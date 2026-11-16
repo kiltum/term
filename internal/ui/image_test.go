@@ -14,7 +14,7 @@ import (
 )
 
 func TestHandleImageEventRGBA(t *testing.T) {
-	a := &appState{}
+	a := newTestApp()
 	a.handleImageEvent(&vt.ImageEvent{
 		Action:        vt.ImagePut,
 		ID:            1,
@@ -56,7 +56,7 @@ func TestHandleImageEventPNGAndReplace(t *testing.T) {
 	if err := png.Encode(&encoded, src); err != nil {
 		t.Fatal(err)
 	}
-	a := &appState{}
+	a := newTestApp()
 	ev := &vt.ImageEvent{
 		Action: vt.ImagePut, ID: 4, PlacementID: 9,
 		Data: encoded.Bytes(), Format: "auto",
@@ -76,7 +76,7 @@ func TestHandleImageEventPNGAndReplace(t *testing.T) {
 // An image whose declared dimensions exceed the pixel budget is rejected
 // before decoding and without evicting the placements already on screen.
 func TestHandleImageEventRejectsOverBudgetBeforeDecode(t *testing.T) {
-	a := &appState{}
+	a := newTestApp()
 	a.handleImageEvent(&vt.ImageEvent{
 		Action: vt.ImagePut, Format: "rgba",
 		Data: []byte{1, 2, 3, 255}, Width: 1, Height: 1,
@@ -112,7 +112,8 @@ func TestDecodeInlineImageRGB(t *testing.T) {
 }
 
 func TestRenderImagesMapsEvictedRows(t *testing.T) {
-	a := &appState{images: []imagePlacement{{key: 1, row: 20, col: 2, cols: 3, rows: 4}}}
+	a := newTestApp()
+	a.images = []imagePlacement{{key: 1, row: 20, col: 2, cols: 3, rows: 4}}
 	sc := vt.New(2, 3)
 	sc.SetScrollback(1)
 	// No scrollback growth: monotonic row 20 is retained row 20.
@@ -159,7 +160,7 @@ func TestImagePipelineRendersPixels(t *testing.T) {
 	if len(events) != 1 || events[0].Kind != vt.EventImage || events[0].Image == nil {
 		t.Fatalf("events = %#v", events)
 	}
-	a := &appState{}
+	a := newTestApp()
 	a.handleImageEvent(events[0].Image)
 	if len(a.images) != 1 {
 		t.Fatalf("placements = %d", len(a.images))
@@ -173,7 +174,8 @@ func TestImagePipelineRendersPixels(t *testing.T) {
 }
 
 func TestHandleImageMove(t *testing.T) {
-	a := &appState{images: []imagePlacement{{key: 7, row: 3, col: 2, src: image.NewNRGBA(image.Rect(0, 0, 1, 1))}}}
+	a := newTestApp()
+	a.images = []imagePlacement{{key: 7, row: 3, col: 2, src: image.NewNRGBA(image.Rect(0, 0, 1, 1))}}
 	a.handleImageEvent(&vt.ImageEvent{Action: vt.ImageMove, Key: 7, DocumentRow: 9, Column: 4})
 	if len(a.images) != 1 || a.images[0].row != 9 || a.images[0].col != 4 {
 		t.Fatalf("moved placement = %#v", a.images)
@@ -201,7 +203,8 @@ func TestRenderImagesKeepsNegativeMonotonicRows(t *testing.T) {
 		t.Fatalf("test did not produce a negative eviction: retained=%d total=%d",
 			sc.ScrollbackLen(), sc.ScrollbackTotal())
 	}
-	a := &appState{images: []imagePlacement{{key: 1, row: -1, col: 0, src: image.NewNRGBA(image.Rect(0, 0, 1, 1))}}}
+	a := newTestApp()
+	a.images = []imagePlacement{{key: 1, row: -1, col: 0, src: image.NewNRGBA(image.Rect(0, 0, 1, 1))}}
 	images := a.renderImages(sc, sc.ScrollbackLen())
 	if len(images) != 1 {
 		t.Fatalf("images = %#v", images)

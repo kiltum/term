@@ -223,19 +223,23 @@ func (f *fakeSystem) OpenURL(url string) error {
 	return f.err
 }
 
+func newTestApp() *appState {
+	return &appState{paneState: &paneState{}}
+}
+
 func testApp() *appState {
-	return &appState{
-		opts: Options{
-			ClipboardOSC52:       termpolicy.PolicyAsk,
-			NotificationsEnabled: true,
-			BellSound:            true,
-			SessionLabel:         "term",
-		},
-		sys:          &fakeSystem{answer: true},
-		bellLimiter:  termpolicy.NewBellLimiter(nil),
-		notifLimiter: termpolicy.NewNotificationLimiter(nil),
-		confirmCh:    make(chan confirmResult, 1),
+	a := newTestApp()
+	a.opts = Options{
+		ClipboardOSC52:       termpolicy.PolicyAsk,
+		NotificationsEnabled: true,
+		BellSound:            true,
+		SessionLabel:         "term",
 	}
+	a.sys = &fakeSystem{answer: true}
+	a.bellLimiter = termpolicy.NewBellLimiter(nil)
+	a.notifLimiter = termpolicy.NewNotificationLimiter(nil)
+	a.confirmCh = make(chan confirmResult, 1)
+	return a
 }
 
 func envelope(data string) vt.Event {
@@ -245,7 +249,7 @@ func envelope(data string) vt.Event {
 func TestClipboardAllowQueuesWrite(t *testing.T) {
 	a := testApp()
 	a.opts.ClipboardOSC52 = termpolicy.PolicyAllow
-	a.handleEvents([]vt.Event{envelope(encodeClipboard())})
+	a.handleEvents(a.paneState, []vt.Event{envelope(encodeClipboard())})
 	if !a.hasClipboardWrite || a.clipboardWrite != "hello" {
 		t.Fatalf("clipboard = %q queued=%v", a.clipboardWrite, a.hasClipboardWrite)
 	}
@@ -254,7 +258,7 @@ func TestClipboardAllowQueuesWrite(t *testing.T) {
 func TestClipboardDenyDrops(t *testing.T) {
 	a := testApp()
 	a.opts.ClipboardOSC52 = termpolicy.PolicyDeny
-	a.handleEvents([]vt.Event{envelope(encodeClipboard())})
+	a.handleEvents(a.paneState, []vt.Event{envelope(encodeClipboard())})
 	if a.hasClipboardWrite || a.hasPendingClipboard {
 		t.Fatal("denied OSC 52 write queued")
 	}
@@ -262,7 +266,7 @@ func TestClipboardDenyDrops(t *testing.T) {
 
 func TestClipboardAskWritesAfterApproval(t *testing.T) {
 	a := testApp()
-	a.handleEvents([]vt.Event{envelope(encodeClipboard())})
+	a.handleEvents(a.paneState, []vt.Event{envelope(encodeClipboard())})
 	if !a.confirmBusy {
 		t.Fatal("ask policy did not open a confirmation")
 	}
@@ -279,7 +283,7 @@ func TestClipboardAskWritesAfterApproval(t *testing.T) {
 func TestClipboardAskDenied(t *testing.T) {
 	a := testApp()
 	a.sys = &fakeSystem{answer: false}
-	a.handleEvents([]vt.Event{envelope(encodeClipboard())})
+	a.handleEvents(a.paneState, []vt.Event{envelope(encodeClipboard())})
 	deadline := time.Now().Add(2 * time.Second)
 	for a.confirmBusy && time.Now().Before(deadline) {
 		a.pollConfirmations()
@@ -293,7 +297,7 @@ func TestClipboardAskDenied(t *testing.T) {
 func TestClipboardInvalidBase64Drops(t *testing.T) {
 	a := testApp()
 	a.opts.ClipboardOSC52 = termpolicy.PolicyAllow
-	a.handleEvents([]vt.Event{envelope("not base64!")})
+	a.handleEvents(a.paneState, []vt.Event{envelope("not base64!")})
 	if a.hasClipboardWrite {
 		t.Fatal("invalid base64 was written")
 	}
@@ -302,7 +306,7 @@ func TestClipboardInvalidBase64Drops(t *testing.T) {
 func TestBellAndNotificationEffects(t *testing.T) {
 	a := testApp()
 	fs := a.sys.(*fakeSystem)
-	a.handleEvents([]vt.Event{{Kind: vt.EventBell}, {Kind: vt.EventNotification, Title: "t", Body: "b"}})
+	a.handleEvents(a.paneState, []vt.Event{{Kind: vt.EventBell}, {Kind: vt.EventNotification, Title: "t", Body: "b"}})
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
 		fs.mu.Lock()
@@ -326,7 +330,7 @@ func TestDocumentPointAccountsForViewport(t *testing.T) {
 	sc := vt.New(10, 3)
 	sc.Write([]byte("1\r\n2\r\n3\r\n4\r\n5"))
 	// Three scrollback lines, live screen starts at document row 3.
-	a := &appState{}
+	a := newTestApp()
 	if got := a.documentPoint(sc, 2, 1); got != (selection.Point{Row: 3, Col: 2}) {
 		t.Fatalf("document point = %+v", got)
 	}
@@ -344,7 +348,7 @@ func TestSyncSelectionTracksEviction(t *testing.T) {
 	sc := vt.New(4, 2)
 	sc.SetScrollback(1)
 	sc.Write([]byte("a\r\nb\r\nc")) // one scrollback line retained
-	a := &appState{}
+	a := newTestApp()
 	var src selection.Source
 	a.sess = nil
 	// Build the selection directly against the screen document.
@@ -380,7 +384,7 @@ func TestSyncSelectionTracksEviction(t *testing.T) {
 func TestSyncSelectionClearsOnReset(t *testing.T) {
 	sc := vt.New(4, 2)
 	sc.Write([]byte("a\r\nb\r\nc"))
-	a := &appState{}
+	a := newTestApp()
 	src := selection.Source{Cols: 4, Line: func(row int) []vt.Cell {
 		sb := sc.ScrollbackLen()
 		if row < sb {
@@ -401,7 +405,7 @@ func TestSyncSelectionClearsOnReset(t *testing.T) {
 func TestFindMatchesAcrossWrap(t *testing.T) {
 	sc := vt.New(6, 3)
 	sc.Write([]byte("abcdefgh"))
-	a := &appState{}
+	a := newTestApp()
 	matches := a.findMatches(sc, "efgh")
 	if len(matches) != 1 {
 		t.Fatalf("matches = %d, want 1", len(matches))
@@ -415,7 +419,7 @@ func TestFindMatchesAcrossWrap(t *testing.T) {
 func TestFindMatchesSnapshotMatchesLive(t *testing.T) {
 	sc := vt.New(6, 3)
 	sc.Write([]byte("abcdefgh\r\none\r\ntwo\r\nthree"))
-	a := &appState{}
+	a := newTestApp()
 	sb := sc.ScrollbackLen()
 	_, rows := sc.Size()
 	var snap vt.RenderSnapshot
@@ -437,7 +441,7 @@ func TestFindMatchesSnapshotMatchesLive(t *testing.T) {
 func TestFindMatchesSnapshotOffsetsRange(t *testing.T) {
 	sc := vt.New(6, 3)
 	sc.Write([]byte("abcdefgh\r\none\r\ntwo\r\nthree"))
-	a := &appState{}
+	a := newTestApp()
 	sb := sc.ScrollbackLen()
 	_, rows := sc.Size()
 	const startDoc = 1 // skip the oldest retained row
@@ -464,7 +468,7 @@ func TestFindMatchesSnapshotOffsetsRange(t *testing.T) {
 func TestScrollToMatch(t *testing.T) {
 	sc := vt.New(8, 2)
 	sc.Write([]byte("one\r\ntwo\r\nthree\r\nfour\r\nneedle"))
-	a := &appState{}
+	a := newTestApp()
 	matches := a.findMatches(sc, "needle")
 	if len(matches) != 1 {
 		t.Fatalf("matches = %d", len(matches))

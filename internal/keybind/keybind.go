@@ -44,6 +44,15 @@ const (
 	ActionClearSearch    Action = "clear-search"
 	ActionNewWindow      Action = "new-window"
 	ActionCloseWindow    Action = "close-window"
+	ActionNewTab         Action = "new-tab"
+	ActionCloseTab       Action = "close-tab"
+	ActionNextTab        Action = "next-tab"
+	ActionPrevTab        Action = "prev-tab"
+	ActionSplitRight     Action = "split-right"
+	ActionSplitDown      Action = "split-down"
+	ActionClosePane      Action = "close-pane"
+	ActionNextPane       Action = "next-pane"
+	ActionPrevPane       Action = "prev-pane"
 	ActionQuit           Action = "quit"
 	ActionScrollUp       Action = "scroll-up"
 	ActionScrollDown     Action = "scroll-down"
@@ -77,6 +86,15 @@ var actionByName = map[string]Action{
 	string(ActionClearSearch):    ActionClearSearch,
 	string(ActionNewWindow):      ActionNewWindow,
 	string(ActionCloseWindow):    ActionCloseWindow,
+	string(ActionNewTab):         ActionNewTab,
+	string(ActionCloseTab):       ActionCloseTab,
+	string(ActionNextTab):        ActionNextTab,
+	string(ActionPrevTab):        ActionPrevTab,
+	string(ActionSplitRight):     ActionSplitRight,
+	string(ActionSplitDown):      ActionSplitDown,
+	string(ActionClosePane):      ActionClosePane,
+	string(ActionNextPane):       ActionNextPane,
+	string(ActionPrevPane):       ActionPrevPane,
 	string(ActionQuit):           ActionQuit,
 	string(ActionScrollUp):       ActionScrollUp,
 	string(ActionScrollDown):     ActionScrollDown,
@@ -339,7 +357,16 @@ func Defaults() map[string]string {
 	return map[string]string{
 		"cmd+q":           "quit",
 		"cmd+n":           "new-window",
-		"cmd+w":           "close-window",
+		"cmd+t":           "new-tab",
+		"cmd+shift+w":     "close-tab",
+		"cmd+alt+w":       "close-window",
+		"cmd+shift+right": "next-tab",
+		"cmd+shift+left":  "prev-tab",
+		"cmd+d":           "split-right",
+		"cmd+shift+d":     "split-down",
+		"cmd+w":           "close-pane",
+		"cmd+]":           "next-pane",
+		"cmd+[":           "prev-pane",
 		"cmd+c":           "copy",
 		"cmd+v":           "paste",
 		"cmd+f":           "search",

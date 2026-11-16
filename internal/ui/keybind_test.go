@@ -68,7 +68,8 @@ func TestLookupBindingDefaultsAndOverrides(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	a := &appState{bindings: bindings}
+	a := newTestApp()
+	a.bindings = bindings
 
 	if action, ok := a.lookupBinding(key.Event{Name: "C", Modifiers: key.ModCommand}); !ok || action != keybind.ActionCopy {
 		t.Fatalf("cmd+c = (%q, %v)", action, ok)
@@ -76,8 +77,17 @@ func TestLookupBindingDefaultsAndOverrides(t *testing.T) {
 	if action, ok := a.lookupBinding(key.Event{Name: "N", Modifiers: key.ModCommand}); !ok || action != keybind.ActionNewWindow {
 		t.Fatalf("cmd+n = (%q, %v)", action, ok)
 	}
-	if action, ok := a.lookupBinding(key.Event{Name: "W", Modifiers: key.ModCommand}); !ok || action != keybind.ActionCloseWindow {
+	if action, ok := a.lookupBinding(key.Event{Name: "W", Modifiers: key.ModCommand}); !ok || action != keybind.ActionClosePane {
 		t.Fatalf("cmd+w = (%q, %v)", action, ok)
+	}
+	if action, ok := a.lookupBinding(key.Event{Name: "T", Modifiers: key.ModCommand}); !ok || action != keybind.ActionNewTab {
+		t.Fatalf("cmd+t = (%q, %v)", action, ok)
+	}
+	if action, ok := a.lookupBinding(key.Event{Name: "D", Modifiers: key.ModCommand}); !ok || action != keybind.ActionSplitRight {
+		t.Fatalf("cmd+d = (%q, %v)", action, ok)
+	}
+	if action, ok := a.lookupBinding(key.Event{Name: "D", Modifiers: key.ModCommand | key.ModShift}); !ok || action != keybind.ActionSplitDown {
+		t.Fatalf("cmd+shift+d = (%q, %v)", action, ok)
 	}
 	if action, ok := a.lookupBinding(key.Event{Name: key.NamePageUp, Modifiers: key.ModShift}); !ok || action != keybind.ActionScrollPageUp {
 		t.Fatalf("shift+pageup = (%q, %v)", action, ok)
@@ -122,7 +132,8 @@ func TestSearchCase(t *testing.T) {
 
 func TestNewWindowAction(t *testing.T) {
 	called := make(chan struct{}, 1)
-	a := &appState{opts: Options{NewWindow: func() { called <- struct{}{} }}}
+	a := newTestApp()
+	a.opts = Options{NewWindow: func() { called <- struct{}{} }}
 	a.runAction(layout.Context{}, keybind.ActionNewWindow)
 	select {
 	case <-called:

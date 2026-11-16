@@ -44,10 +44,11 @@ Data flow:
 - **Output:** PTY → `session` reader → `vt.Screen.Write` → (a) updated grid and
   damage, (b) response bytes → PTY.
 - **Input:** window event → `internal/input` (mode-aware encoding) → PTY.
-- **Frames:** UI tick → damage/rows copied into a `vt.RenderSnapshot` under
-  `s.mu` → shaping and draw outside the lock. The renderer consumes the
-  snapshot (or a live screen in tests), so image scaling and glyph
-  rasterisation cannot stall the parser or the child process.
+- **Frames:** UI tick → for each visible pane, damage/rows copied into that
+  pane's `vt.RenderSnapshot` under its session lock → shaping and draw outside
+  the lock. The renderer consumes the snapshot (or a live screen in tests), so
+  image scaling and glyph rasterisation cannot stall the parser or any child
+  process. Hidden tabs are sized and drained but not drawn.
 
 ## Package responsibilities
 
@@ -59,7 +60,7 @@ Data flow:
 | `internal/render` | software frame rendering, glyph mask cache, damage repaint | PTY, Gio, config |
 | `internal/input` | keyboard/mouse encoding and keymaps | PTY, renderer |
 | `internal/keybind` | key-spec parsing, action vocabulary, defaults, lookup | vt, UI, Gio |
-| `internal/ui` | Gio window, event loop, key mapping, image presentation, IME commit | `vt` internals |
+| `internal/ui` | Gio window, event loop, key mapping, tabs/splits, image presentation, IME commit | `vt` internals |
 | `internal/config` | TOML schema, defaults, validation, themes | UI, `vt` |
 | `internal/platform` | cgo, macOS APIs, clipboard, notifications (as needed) | `vt` |
 
@@ -157,6 +158,40 @@ lets the UI distinguish that case and shift the selection accordingly.
 `Screen.ScrollbackWrapped` supplies the wrap flag for scrollback rows so copy
 does not insert newlines inside a logical line that has scrolled away.
 
+### Tabs, splits and pane state
+
+A window owns a list of tabs; each tab is a binary split tree whose leaves are
+panes. A pane is a session, its renderer, its snapshot, scroll state, selection,
+search results and inline images. `internal/ui` keeps the focused pane embedded
+in the window state so key, pointer, search and menu paths read and mutate the
+active pane directly; switching a tab or focus assigns a different pane and
+nothing else has to be rewired. `Options.NewSession` is the factory the UI calls
+for a new tab or split, so the shell, environment, theme and scrollback setup
+live in `cmd/term`, not in the UI.
+
+Each frame lays out every tab into the window's content rectangle (below the tab
+bar, which appears only with more than one tab) with a one-device-pixel gap
+between siblings. All panes are sized and resized, including hidden tabs, so a
+background shell keeps the terminal's current width; only the active tab is
+drawn. Hidden panes still consume damage and drain events under their session
+lock, and their renderer is marked for a full repaint before they are shown, so
+output, notifications, titles and images do not queue up behind a hidden tab.
+
+Pointer events are hit-tested against the tab bar and the active tab's pane
+rectangles, then translated into pane-local coordinates before the existing
+selection, link and mouse-reporting code sees them. A press in another pane
+focuses it and sends focus-out/focus-in to children that enabled DECSET 1004;
+a selection drag may cross a divider and stays anchored to the pane it started
+in. Closing a pane promotes its sibling, closing the last pane closes its tab,
+and closing the last tab closes the window. `-e` sets `ExitOnSessionEnd` so its
+run-to-completion command closes the whole window even if other tabs exist.
+
+With one tab and one pane the grid follows the window, and a core-initiated
+window operation (DECCOLM, `CSI 8/4 t`, maximize) resizes the window as before.
+With splits, the split geometry owns the grid: a core resize applies to its pane
+and the next frame restores the pane's laid-out size. Dragging dividers, named
+layout profiles and per-pane font sizes are future work.
+
 ### Responses
 
 Some sequences ask the terminal questions. `Write` returns those reply bytes to
@@ -216,10 +251,12 @@ func (s *Session) readLoop() {
 ```
 
 - Exactly one goroutine calls `screen.Write`.
-- The UI copies the window it is about to draw into a `vt.RenderSnapshot` under
-  `s.mu`, then releases the lock and draws. The copy is the only screen work
-  that holds the lock; scaling images, rasterising glyphs, rebuild search
-  buckets and compositing happen outside it.
+- The UI copies each visible pane's window into that pane's
+  `vt.RenderSnapshot` under its session lock, then releases the lock and
+  draws. The copy is the only screen work that holds a lock; scaling images,
+  rasterising glyphs, rebuilding search buckets and compositing happen outside
+  it. Hidden tabs take damage and drain events under a short lock but are not
+  drawn.
 - PTY writes (input and replies) are serialized by one writer mutex so escape
   responses cannot interleave with keystrokes.
 - Resize is ordered: update `vt` dimensions, then the PTY window size (which
@@ -437,8 +474,8 @@ affecting surrounding text.
   keys plus a catch-all for printable keys. Without the focus filter Gio drops
   `EditEvent` and the platform beeps on command keys.
 - Window-local shortcuts are looked up in `[keybindings]` before key routing;
-  Cmd+Q / Cmd+W close the window by default, and other Command shortcuts are
-  not forwarded.
+  Cmd+Q quits and Cmd+W closes the focused pane (and the window when it was
+  the last pane) by default, and other Command shortcuts are not forwarded.
 
 ## Config
 
@@ -505,7 +542,9 @@ affecting surrounding text.
   aliases (`cmd`/`super`) and matches exact modifiers. The UI consults the
   resolved table before normal key routing and consumes the chord, so a bound
   modified key cannot also reach the application as text or an escape sequence.
-  Defaults cover copy, paste, search/navigation, new/close/quit window,
+  Defaults cover copy, paste, search/navigation, new/close/quit window, tabs
+  (`cmd+t`, `cmd+shift+w`, `cmd+shift+left/right`), splits and pane focus
+  (`cmd+d`, `cmd+shift+d`, `cmd+w`, `cmd+[`/`cmd+]`, `cmd+alt+w`),
   line/page/top/bottom scrolling and font zoom. Profiles are future work.
 - Safety settings default to the cautious choice:
   - `[clipboard] osc52 = "ask" | "allow" | "deny"` (default `"ask"`). OSC 52

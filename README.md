@@ -78,9 +78,13 @@ Settings cover:
 - **Font fallback** — `font-fallback = true` (default) and
   `fallback-fonts = ["Family", ...]` cover glyphs the primary font lacks.
 - **Keybindings** — `[keybindings]` is written action first, for example
-  `paste = "cmd+v"`, `new-window = "cmd+n"` or
+  `paste = "cmd+v"`, `new-tab = "cmd+t"`, `split-right = "cmd+d"` or
   `font-increase = ["cmd+equal", "cmd+shift+plus"]`; `"none"` unbinds an
   action. Unknown keys or actions fail startup.
+- **Tabs and splits** — `cmd+t` opens a tab, `cmd+shift+left/right` cycle tabs,
+  `cmd+d` / `cmd+shift+d` split right/down, `cmd+[` / `cmd+]` cycle panes,
+  `cmd+w` closes the focused pane (and the window when it was the last) and
+  `cmd+alt+w` closes the whole window.
 
 `-font-size` and `-config` override file values.
 
