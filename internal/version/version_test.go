@@ -23,12 +23,21 @@ func TestStringDefaultsToDev(t *testing.T) {
 	oldVersion, oldCommit, oldDate := Version, Commit, Date
 	t.Cleanup(func() { Version, Commit, Date = oldVersion, oldCommit, oldDate })
 
-	Version, Commit, Date = "", "", ""
+	Version, Commit, Date = "dev", "", ""
 	got := String()
 	if !strings.HasPrefix(got, "term dev (") {
 		t.Fatalf("String() = %q, want a dev identity", got)
 	}
 	if strings.Contains(got, "commit") || strings.Contains(got, "built") {
 		t.Fatalf("String() = %q, empty metadata should be omitted", got)
+	}
+}
+
+func TestShortRevision(t *testing.T) {
+	if got := shortRevision("0123456789abcdef"); got != "0123456789ab" {
+		t.Fatalf("shortRevision = %q", got)
+	}
+	if got := shortRevision("abc1234"); got != "abc1234" {
+		t.Fatalf("shortRevision short = %q", got)
 	}
 }

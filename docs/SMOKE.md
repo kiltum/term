@@ -27,6 +27,19 @@ in `vt`, `internal/*` and esctest2; this file is the interactive layer.
 - [ ] `-e 'printf "hello\n"; read x'` starts that command and exits on Enter.
 - [ ] `-font-size 20`, `-config <file>` and `TERM_DEBUG=1` behave.
 
+## Packaging
+
+- [ ] `make package` creates `dist/term.app` and
+      `dist/term-<version>-macos.zip` without an Apple Developer key.
+- [ ] `file dist/term.app/Contents/MacOS/term` reports a universal binary with
+      `x86_64` and `arm64`; `plutil -lint dist/term.app/Contents/Info.plist`
+      passes and the icon appears both in the Dock and the app switcher.
+- [ ] `open dist/term.app` starts a working terminal; `-version` from inside the
+      bundle matches `./bin/term -version`.
+- [ ] `make sign` without `CODESIGN_IDENTITY` prints the missing-variable
+      message and leaves the unsigned bundle intact; with
+      `CODESIGN_IDENTITY=-` it ad-hoc signs and verifies.
+
 ## Core rendering and input
 
 - [ ] Type ASCII, accented text, CJK, emoji (including a ZWJ family), and a

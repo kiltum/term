@@ -1,0 +1,77 @@
+#!/bin/sh
+# Build a universal macOS .app bundle and a distributable zip.
+#
+# Usage: make package
+# Environment overrides: VERSION, COMMIT, BUILD_DATE, BUNDLE_ID, BUILD_NUMBER,
+# MACOS_MIN, ARCHS, OUT_DIR. The bundle is unsigned; run `make sign` and
+# `make notarize` with an Apple Developer identity for distribution.
+
+set -eu
+
+root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+cd "$root"
+
+version=${VERSION:-$(git describe --tags --dirty 2>/dev/null || echo dev)}
+commit=${COMMIT:-$(git rev-parse --short HEAD 2>/dev/null || echo unknown)}
+if [ -z "${BUILD_DATE:-}" ]; then
+	if [ -n "${SOURCE_DATE_EPOCH:-}" ]; then
+		BUILD_DATE=$(date -u -r "$SOURCE_DATE_EPOCH" '+%Y-%m-%dT%H:%M:%SZ' 2>/dev/null || date -u -d "@$SOURCE_DATE_EPOCH" '+%Y-%m-%dT%H:%M:%SZ')
+	else
+		BUILD_DATE=$(date -u '+%Y-%m-%dT%H:%M:%SZ')
+	fi
+fi
+bundle_id=${BUNDLE_ID:-dev.kiltum.term}
+build_number=${BUILD_NUMBER:-1}
+min_macos=${MACOS_MIN:-13.0}
+out=${OUT_DIR:-dist}
+archs=${ARCHS:-"arm64 amd64"}
+
+# CFBundleShortVersionString must be numeric: v1.0.0-rc.1 -> 1.0.0.
+plist_version=${version#v}
+plist_version=${plist_version%%-*}
+case $plist_version in
+	[0-9]*.[0-9]*.[0-9]*) ;;
+	*) plist_version=0.0.0 ;;
+esac
+
+ldflags="-X github.com/kiltum/term/internal/version.Version=$version -X github.com/kiltum/term/internal/version.Commit=$commit -X github.com/kiltum/term/internal/version.Date=$BUILD_DATE"
+
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/term-package.XXXXXX")
+trap 'rm -rf "$tmp"' EXIT
+
+mkdir -p "$out"
+binaries=''
+for arch in $archs; do
+	printf 'building darwin/%s\n' "$arch" >&2
+	CGO_ENABLED=1 GOOS=darwin GOARCH="$arch" \
+		go build -trimpath -ldflags "$ldflags" -o "$tmp/term-$arch" ./cmd/term
+	binaries="$binaries $tmp/term-$arch"
+done
+# shellcheck disable=SC2086
+if [ "$(printf '%s\n' $binaries | wc -l | tr -d ' ')" -gt 1 ]; then
+	lipo -create $binaries -output "$tmp/term"
+else
+	cp "$(printf '%s\n' $binaries | head -n 1)" "$tmp/term"
+fi
+
+app="$out/term.app"
+rm -rf "$app"
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+cp "$tmp/term" "$app/Contents/MacOS/term"
+chmod +x "$app/Contents/MacOS/term"
+cp icon/platform/terminal.icns "$app/Contents/Resources/AppIcon.icns"
+printf 'APPL????' >"$app/Contents/PkgInfo"
+sed \
+	-e "s|__BUNDLE_ID__|$bundle_id|g" \
+	-e "s|__VERSION__|$plist_version|g" \
+	-e "s|__BUILD__|$build_number|g" \
+	-e "s|__MIN_MACOS__|$min_macos|g" \
+	packaging/Info.plist >"$app/Contents/Info.plist"
+
+zip="$out/term-$version-macos.zip"
+rm -f "$zip"
+ditto -c -k --keepParent "$app" "$zip"
+
+printf 'app: %s\n' "$app" >&2
+printf 'zip: %s\n' "$zip" >&2
+printf 'version: %s (%s), %s\n' "$version" "$plist_version" "$BUILD_DATE" >&2

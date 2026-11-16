@@ -1,0 +1,41 @@
+# Changelog
+
+All notable changes are recorded here. The project follows
+[Semantic Versioning](https://semver.org/): `MAJOR.MINOR.PATCH`, with release
+candidates tagged `-rc.N`.
+
+## [1.0.0-rc.1] - 2026-11-16
+
+First release candidate.
+
+### Added
+
+- Pure, headless `vt` core: DEC ANSI parser, screen model, scrollback,
+  damage tracking, reflow, grapheme clustering (mode 2027, on by default),
+  truecolor/256/16 colors, styled underlines and the full SGR table.
+- Terminal responses and reports: DA1/2/3, DSR, DECRQM, DECRQSS, XTGETTCAP,
+  XTVERSION, rectangle checksums and XTWINOPS against a virtual window.
+- OSC support: titles, palette and special colors, cwd, hyperlinks, clipboard,
+  notifications, shell integration and font changes, with the security policy
+  in `docs/SECURITY.md`.
+- Inline graphics: iTerm2 OSC 1337, kitty direct-stream images with animation
+  and Unicode placeholders, and sixel.
+- macOS Gio application: tabs and splits with draggable ratios, directional
+  focus, selection/copy, scrollback search, bracketed paste, mouse/focus
+  reporting, IME commit text and live config reload.
+- Fonts: embedded Go Mono, installed family/file loading, fallback chain,
+  color emoji on macOS, programming ligatures, tab-bar font and colors.
+- Configuration and themes: strict TOML defaults/validation/dump, embedded
+  Ghostty/kitty theme catalogue and imported theme files.
+- `term icat` image viewer with GIF animation and Unicode placeholders.
+- Guided feature tour and focused OSC 22/50 walkthrough under `tests/`.
+- Machine-checked protocol contract, golden screens, conformance fixtures,
+  esctest2 and tuitest differential lanes, fuzzing and recorded benchmarks.
+
+### Known limitations
+
+- Copy mode, layout profiles and named keybinding profiles are not implemented.
+- Linux packaging and color emoji rasterization are future work.
+- Kitty partial-frame composition (`a=c`) is rejected; full-canvas animation
+  frames are supported.
+- `term icat --unicode-placeholder` shows the first animation frame only.

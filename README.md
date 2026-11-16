@@ -8,8 +8,10 @@ A GPU-accelerated terminal emulator written in Go, targeting macOS first.
 > sixel and kitty animation/placeholders are implemented. Tabs and splits ship
 > with draggable ratios, directional focus and overflow scrolling. The headless
 > esctest2 baseline is 526 passed, 41 known xterm bugs, 0 failed, and vttest
-> screen features pass. Recorded benchmarks live in `benchmarks/`. Remaining
-> before release: release packaging. See [docs/ROADMAP.md](docs/ROADMAP.md).
+> screen features pass. Recorded benchmarks live in `benchmarks/`, and `make
+> package` builds a universal unsigned macOS `.app`. Remaining before release:
+> Developer ID signing/notarization (needs an Apple key) and Linux packaging.
+> See [docs/ROADMAP.md](docs/ROADMAP.md).
 
 ## Goals
 
@@ -48,6 +50,19 @@ for a reproducible artifact:
 make build VERSION=v1.0.0 COMMIT=$(git rev-parse --short HEAD) \
   BUILD_DATE=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 ```
+
+## Package (macOS)
+
+```sh
+make package            # dist/term.app + dist/term-<version>-macos.zip
+make sign CODESIGN_IDENTITY='Developer ID Application: Your Name (TEAMID)'
+make notarize NOTARY_PROFILE=term-notary
+```
+
+`make package` builds arm64 and amd64 and combines them with `lipo`; it does not
+require an Apple Developer key. `make sign` and `make notarize` are separate
+opt-in steps and explain what to set when the identity or keychain profile is
+missing. `CODESIGN_IDENTITY=-` performs an ad-hoc signature for local testing.
 
 ## Configuration
 
@@ -129,6 +144,8 @@ animated GIFs use kitty full-frame animation.
 - [Protocol support](docs/PROTOCOL.md)
 - [Testing](docs/TESTING.md)
 - [Security model](docs/SECURITY.md)
+- [Changelog](CHANGELOG.md)
+- [Releasing](docs/RELEASING.md)
 - [Roadmap](docs/ROADMAP.md)
 - [Manual smoke checklist](docs/SMOKE.md)
 

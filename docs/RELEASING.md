@@ -1,0 +1,91 @@
+# Releasing
+
+Versioning is Semantic Versioning: tags are `vMAJOR.MINOR.PATCH`, and release
+candidates append `-rc.N` (`v1.0.0-rc.1`). The Go module path stays
+`github.com/kiltum/term` for the v1 line; a future v2 would require a `/v2`
+module path.
+
+`make build` stamps the build identity from the nearest tag, the commit and the
+UTC build time. A plain `go build` or `go run` reports `dev`. `term -version`
+prints the same identity, and binaries installed with
+`go install github.com/kiltum/term/cmd/term@v1.2.3` pick the module version up
+from build metadata.
+
+## Checklist
+
+1. Start from a clean tree on `main`; `git status` must be empty.
+2. Run the gates:
+
+   ```sh
+   make fmt-check lint test test-race conformance
+   make fuzz-short
+   make vtdiff
+   ```
+
+3. Run `sh tests/feature-tour.sh` in a real window and the release items in
+   `docs/SMOKE.md` (including `vttest`).
+4. Re-record benchmarks if a hot path changed, and compare:
+
+   ```sh
+   make bench-record
+   make bench-compare BENCH_NEW=/tmp/term-new.txt
+   ```
+
+5. Update `CHANGELOG.md` with the release date and notable changes, then commit.
+6. Build the candidate explicitly and verify the identity:
+
+   ```sh
+   make build VERSION=v1.0.0-rc.1
+   ./bin/term -version
+   ```
+
+   For a reproducible timestamp set `SOURCE_DATE_EPOCH` (seconds since epoch);
+   `make build` converts it to UTC for the stamp.
+7. Create an annotated tag on the reviewed commit and verify it drives the
+   build:
+
+   ```sh
+   git tag -a v1.0.0-rc.1 -m 'term v1.0.0-rc.1'
+   make build
+   ./bin/term -version   # reports v1.0.0-rc.1
+   ```
+
+8. Push the commit and tag.
+
+## Packaging (macOS)
+
+```sh
+make package                    # unsigned universal dist/term.app + zip
+make sign CODESIGN_IDENTITY='Developer ID Application: Name (TEAMID)'
+make notarize NOTARY_PROFILE=term-notary
+```
+
+`make package` builds `darwin/arm64` and `darwin/amd64` with cgo, combines them
+with `lipo`, copies `icon/platform/terminal.icns` to `AppIcon.icns` and fills
+`packaging/Info.plist` with the bundle id, numeric version and build number.
+The result is `dist/term.app` and `dist/term-<version>-macos.zip`; no Apple key
+is needed for this step.
+
+`make sign` is opt-in and requires a Developer ID Application identity in the
+keychain. `make notarize` additionally requires a notarytool keychain profile
+created with:
+
+```sh
+xcrun notarytool store-credentials term-notary \
+  --apple-id you@example.com --team-id TEAMID --password app-specific-password
+```
+
+Without those credentials the targets fail with a message naming the missing
+variable; the unsigned `.app` remains usable for local testing. Use
+`CODESIGN_IDENTITY=-` for an ad-hoc signature without a Developer ID.
+
+Overrides: `BUNDLE_ID` (default `dev.kiltum.term`), `BUILD_NUMBER` (default
+`1`), `MACOS_MIN` (default `13.0`), `ARCHS` (default `arm64 amd64`) and
+`OUT_DIR` (default `dist`).
+
+## Reproducibility
+
+The Makefile passes `-trimpath` and pins the version, commit and build date.
+Packagers should also set `SOURCE_DATE_EPOCH` and record the Go toolchain
+version so a rebuild can be compared byte-for-byte where the platform toolchain
+allows it.

@@ -19,6 +19,8 @@ scrollback. Tabs, splits, search and copy mode are v2.
 | `make bench-record` | record `benchmarks/<goos>-<goarch>.txt` |
 | `make bench-compare BENCH_NEW=<file>` | benchstat diff against the baseline |
 | `term -version` | print release, commit, build time and toolchain |
+| `make package` | build universal unsigned `dist/term.app` and zip |
+| `make sign` / `make notarize` | optional Developer ID signing / notarization |
 | `make lint` | golangci-lint (v2 config) |
 | `make fmt` / `make fmt-check` | gofumpt + goimports check |
 | `make fuzz-short` | 30s parser fuzz run |
@@ -135,5 +137,6 @@ Run flags: `-e <command>`, `-config <path>`, `-font-size <sp>`;
 - @docs/TESTING.md — golden/fuzz/conformance workflow
 - @docs/SECURITY.md — OSC 52/8, images, paste policy
 - @docs/ROADMAP.md — milestones
+- @docs/RELEASING.md — versioning, tagging and packaging
 - @docs/SMOKE.md — interactive pre-release checklist
 - @docs/adr/ — recorded decisions

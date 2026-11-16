@@ -12,6 +12,16 @@ COMMIT ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo unknown)
 BUILD_DATE ?= $(shell if [ -n "$$SOURCE_DATE_EPOCH" ]; then date -u -r "$$SOURCE_DATE_EPOCH" '+%Y-%m-%dT%H:%M:%SZ' 2>/dev/null || date -u -d "@$$SOURCE_DATE_EPOCH" '+%Y-%m-%dT%H:%M:%SZ'; else date -u '+%Y-%m-%dT%H:%M:%SZ'; fi)
 VERSION_LDFLAGS := -X github.com/kiltum/term/internal/version.Version=$(VERSION) -X github.com/kiltum/term/internal/version.Commit=$(COMMIT) -X github.com/kiltum/term/internal/version.Date=$(BUILD_DATE)
 
+# macOS packaging. The bundle is unsigned by default; sign/notarize need an
+# Apple Developer identity and keychain profile.
+APP := dist/term.app
+BUNDLE_ID ?= dev.kiltum.term
+BUILD_NUMBER ?= 1
+MACOS_MIN ?= 13.0
+ARCHS ?= arm64 amd64
+CODESIGN_IDENTITY ?=
+NOTARY_PROFILE ?=
+
 # Locate tools installed by `make tools`, falling back to PATH.
 TOOLBIN := $(shell $(GO) env GOBIN)
 ifeq ($(TOOLBIN),)
@@ -33,12 +43,31 @@ BENCHSTAT_VERSION ?= v0.0.0-20261009192801-be2c69fb417e
 # vendored tuitest checkout under tests/ is not reformatted or linted here.
 PKGDIRS := $(shell $(GO) list -f '{{.Dir}}' ./...)
 
-.PHONY: all build run test test-race bench bench-record bench-compare vet lint fmt fmt-check fuzz-short fuzz-all conformance esctest2 vtdiff vtdiff-random hyperlink-demo tools clean
+.PHONY: all build run test test-race bench bench-record bench-compare vet lint fmt fmt-check fuzz-short fuzz-all conformance esctest2 vtdiff vtdiff-random hyperlink-demo package sign notarize tools clean
 
 all: fmt-check vet test build
 
 build:
 	$(GO) build -trimpath -ldflags "$(VERSION_LDFLAGS)" -o $(BINARY) ./cmd/term
+
+# Universal .app bundle plus dist/term-<version>-macos.zip. Unsigned; use sign
+# and notarize when a Developer ID identity and notary profile are configured.
+package:
+	VERSION="$(VERSION)" COMMIT="$(COMMIT)" BUILD_DATE="$(BUILD_DATE)" \
+	BUNDLE_ID="$(BUNDLE_ID)" BUILD_NUMBER="$(BUILD_NUMBER)" \
+	MACOS_MIN="$(MACOS_MIN)" ARCHS="$(ARCHS)" ./packaging/package-macos.sh
+
+sign: package
+	@test -n "$(CODESIGN_IDENTITY)" || { echo "set CODESIGN_IDENTITY='Developer ID Application: ...' (or '-' for ad-hoc)"; exit 1; }
+	codesign --force --options runtime $(if $(filter -,$(CODESIGN_IDENTITY)),,--timestamp) --sign "$(CODESIGN_IDENTITY)" "$(APP)"
+	codesign --verify --deep --strict --verbose=2 "$(APP)"
+
+notarize: sign
+	@test -n "$(NOTARY_PROFILE)" || { echo "set NOTARY_PROFILE to a notarytool keychain profile (xcrun notarytool store-credentials)"; exit 1; }
+	ditto -c -k --keepParent "$(APP)" dist/term-notarize.zip
+	xcrun notarytool submit dist/term-notarize.zip --keychain-profile "$(NOTARY_PROFILE)" --wait
+	xcrun stapler staple "$(APP)"
+	xcrun stapler validate "$(APP)"
 
 run:
 	$(GO) run ./cmd/term
@@ -129,4 +158,4 @@ tools:
 	$(GO) install golang.org/x/perf/cmd/benchstat@$(BENCHSTAT_VERSION)
 
 clean:
-	rm -rf bin
+	rm -rf bin dist

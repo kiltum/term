@@ -120,7 +120,10 @@ no known protocol gaps in the matrix.
   ligatures, tab bar, keybindings and policy settings
 - [ ] Theme auto-discovery and per-style font variants
 - [ ] Accessibility: VoiceOver, high contrast, reduced motion
-- [ ] Linux port; packaging and notarized releases
+- [x] macOS packaging: universal unsigned `.app`, `Info.plist`, icon and zip;
+  optional `make sign` / `make notarize`
+- [ ] Developer ID signing and notarization (requires an Apple Developer key)
+- [ ] Linux port and Linux packaging
 
 ## Performance budgets
 
