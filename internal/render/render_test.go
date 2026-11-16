@@ -5,6 +5,7 @@ import (
 	"image"
 	"image/color"
 	"os"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -1301,6 +1302,190 @@ func TestRendererPrunesScaledImages(t *testing.T) {
 	r.Draw(s, vt.Damage{Full: true}, View{})
 	if len(r.imageCache) != 0 || r.imageBytes != 0 {
 		t.Fatalf("removed placement still cached: entries=%d bytes=%d", len(r.imageCache), r.imageBytes)
+	}
+}
+
+// imageTestScreen is a minimal ScreenSource for renderer tests that need cells
+// the vt parser cannot produce directly, such as kitty Unicode placeholders.
+type imageTestScreen struct {
+	lines [][]vt.Cell
+}
+
+func (s *imageTestScreen) Size() (cols, rows int) { return len(s.lines[0]), len(s.lines) }
+
+func (s *imageTestScreen) ScrollbackLen() int { return 0 }
+
+func (s *imageTestScreen) Cursor() vt.Cursor { return vt.Cursor{} }
+
+func (s *imageTestScreen) DefaultColors() (fg, bg, cursor vt.Color) {
+	return vt.RGBColor(230, 230, 230), vt.RGBColor(0, 0, 0), vt.RGBColor(255, 255, 255)
+}
+
+func (s *imageTestScreen) ReverseVideo() bool { return false }
+
+func (s *imageTestScreen) PaletteColor(uint8) vt.Color { return vt.RGBColor(0, 0, 0) }
+
+func (s *imageTestScreen) ScrollbackRow(int) []vt.Cell { return nil }
+
+func (s *imageTestScreen) Row(y int) []vt.Cell {
+	if y < 0 || y >= len(s.lines) {
+		return nil
+	}
+	return s.lines[y]
+}
+
+func (s *imageTestScreen) CellText(c vt.Cell) string {
+	if c.Image != 0 {
+		return ""
+	}
+	if c.Rune == 0 {
+		return " "
+	}
+	return string(c.Rune)
+}
+
+// TestRendererVirtualImageCacheReused proves a placeholder-only view keeps its
+// scaled virtual canvas across frames and releases it when the placement is
+// deleted, instead of rescaling and reallocating the whole canvas every frame.
+func TestRendererVirtualImageCacheReused(t *testing.T) {
+	s := &imageTestScreen{lines: [][]vt.Cell{make([]vt.Cell, 4), make([]vt.Cell, 4)}}
+	for y := range s.lines {
+		for x := range s.lines[y] {
+			s.lines[y][x] = vt.Cell{Rune: ' ', Width: 1}
+		}
+	}
+	s.lines[0][0] = vt.Cell{Width: 1, Image: 42, Placement: 3, ImageRow: 0, ImageCol: 0}
+
+	r, err := New(16)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	cellW, cellH := r.CellSize()
+	r.Resize(4*cellW, 2*cellH)
+
+	src := image.NewNRGBA(image.Rect(0, 0, 8, 8))
+	for y := 0; y < 8; y++ {
+		for x := 0; x < 8; x++ {
+			src.SetNRGBA(x, y, color.NRGBA{R: 30, G: 200, B: 70, A: 255})
+		}
+	}
+	view := View{VirtualImages: []VirtualImage{{
+		ID: 42, PlacementID: 3, Src: src, Cols: 2, Rows: 1,
+	}}}
+	key := scaledImageKey{id: 42, placementID: 3, virtual: true, width: 2 * cellW, height: cellH}
+
+	r.Draw(s, vt.Damage{Full: true}, view)
+	elem, ok := r.imageCache[key]
+	if !ok {
+		t.Fatalf("virtual scaled image not cached; entries=%d", len(r.imageCache))
+	}
+	first := elem.Value.(*scaledImageEntry).img
+
+	r.Draw(s, vt.Damage{Full: true}, view)
+	elem, ok = r.imageCache[key]
+	if !ok {
+		t.Fatal("virtual scaled image was pruned while still in the view")
+	}
+	if got := elem.Value.(*scaledImageEntry).img; got != first {
+		t.Fatal("virtual scaled image was rescaled on the second frame")
+	}
+
+	// Deleting the virtual placement prunes its canvas even though the
+	// placeholder cell is still present in the grid.
+	r.Draw(s, vt.Damage{Full: true}, View{})
+	if len(r.imageCache) != 0 || r.imageBytes != 0 {
+		t.Fatalf("deleted virtual placement still cached: entries=%d bytes=%d", len(r.imageCache), r.imageBytes)
+	}
+}
+
+// TestRendererTransparentImageNoAlphaAccumulation proves a translucent image is
+// composited only on rows repainted this frame: partial frames on unrelated
+// rows must not re-blend it into pixels that are already final.
+func TestRendererTransparentImageNoAlphaAccumulation(t *testing.T) {
+	s := vt.New(6, 4)
+	s.Write([]byte("\x1b[?25l"))
+	r, cw, ch := testRenderer(t, s, 16)
+	defer r.Close()
+
+	src := image.NewNRGBA(image.Rect(0, 0, 2, 2))
+	for y := 0; y < 2; y++ {
+		for x := 0; x < 2; x++ {
+			src.SetNRGBA(x, y, color.NRGBA{R: 255, G: 0, B: 0, A: 96})
+		}
+	}
+	view := View{Images: []Image{{
+		ID: 1, Row: 0, Col: 0, Width: 2 * cw, Height: 2 * ch, Src: src,
+	}}}
+	r.Draw(s, vt.Damage{Full: true}, view)
+	beforeTop := r.Image().RGBAAt(cw/2, ch/2)
+	beforeBottom := r.Image().RGBAAt(cw/2, ch+ch/2)
+
+	// Repeated partial frames that repaint an unrelated row must leave the
+	// image rows byte-identical. With the old unconditional composite each
+	// frame would blend another 96/255 of red into them.
+	for i := 0; i < 8; i++ {
+		r.Draw(s, vt.Damage{Rows: []int{3}}, view)
+	}
+	if got := r.Image().RGBAAt(cw/2, ch/2); got != beforeTop {
+		t.Fatalf("undamaged image row changed: got %#v, want %#v", got, beforeTop)
+	}
+	if got := r.Image().RGBAAt(cw/2, ch+ch/2); got != beforeBottom {
+		t.Fatalf("undamaged image row changed: got %#v, want %#v", got, beforeBottom)
+	}
+
+	// Damaging a row under the image clears and repaints it. The same image
+	// band must be restored, not left as a background hole.
+	r.Draw(s, vt.Damage{Rows: []int{1}}, view)
+	if got := r.Image().RGBAAt(cw/2, ch+ch/2); got != beforeBottom {
+		t.Fatalf("image band was not restored on its damaged row: got %#v, want %#v", got, beforeBottom)
+	}
+	if got := r.Image().RGBAAt(cw/2, ch/2); got != beforeTop {
+		t.Fatalf("undamaged image row changed by another row's damage: got %#v, want %#v", got, beforeTop)
+	}
+}
+
+// TestRendererOversizedVirtualCell proves a virtual placement larger than
+// maxVirtualImagePixels is drawn one cell at a time from its source rather than
+// by allocating the full scaled canvas.
+func TestRendererOversizedVirtualCell(t *testing.T) {
+	r, err := New(16)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	cellW, cellH := r.CellSize()
+	r.Resize(cellW, cellH)
+
+	src := image.NewNRGBA(image.Rect(0, 0, 1, 1))
+	src.SetNRGBA(0, 0, color.NRGBA{R: 250, G: 40, B: 20, A: 255})
+	v := VirtualImage{ID: 9, Src: src, Cols: 1000, Rows: 500}
+	if int64(v.Cols)*int64(cellW)*int64(v.Rows)*int64(cellH) <= maxVirtualImagePixels {
+		t.Fatalf("test placement does not exceed the cap: %dx%d cells", v.Cols, v.Rows)
+	}
+
+	var before, after runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&before)
+	start := time.Now()
+	r.drawVirtualCell(v, 0, 0, image.Rect(0, 0, cellW, cellH))
+	elapsed := time.Since(start)
+	runtime.ReadMemStats(&after)
+	if elapsed > 2*time.Second {
+		t.Fatalf("oversized virtual cell took %v", elapsed)
+	}
+	if delta := after.TotalAlloc - before.TotalAlloc; delta > 32<<20 {
+		t.Fatalf("oversized virtual cell allocated %d bytes, want a cell-sized buffer", delta)
+	}
+	if len(r.imageCache) != 0 {
+		t.Fatalf("oversized virtual image was cached: entries=%d", len(r.imageCache))
+	}
+	if r.virtualScratch == nil || r.virtualScratch.Bounds().Dx() != cellW || r.virtualScratch.Bounds().Dy() != cellH {
+		t.Fatalf("scratch buffer = %v, want %dx%d", r.virtualScratch, cellW, cellH)
+	}
+	got := r.Image().RGBAAt(cellW/2, cellH/2)
+	if got.R < 240 || got.G > 60 || got.B > 40 || got.A != 255 {
+		t.Fatalf("virtual cell pixel = %#v, want the source color", got)
 	}
 }
 
