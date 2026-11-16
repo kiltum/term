@@ -68,8 +68,8 @@ missing. `CODESIGN_IDENTITY=-` performs an ad-hoc signature for local testing.
 
 ## Session state
 
-Window geometry and the last working directory are stored as machine-local
-state, separate from the config:
+The last working directory is stored as machine-local state, separate from the
+config:
 
 ```
 $XDG_STATE_HOME/term/state.json      # when XDG_STATE_HOME is absolute
@@ -77,11 +77,11 @@ $XDG_STATE_HOME/term/state.json      # when XDG_STATE_HOME is absolute
 ```
 
 The file is written atomically with private permissions and is safe to delete
-to reset the saved position, size and directory. A new tab, split or window
-starts in the focused pane's shell directory; the first window after launch
-uses the last saved directory unless `[shell] working-directory` overrides it.
-On macOS the last window frame is restored on the next launch and clamped to a
-visible screen if the monitor layout changed.
+to reset the saved directory. A new tab, split or window starts in the focused
+pane's shell directory; the first window after launch uses the last saved
+directory unless `[shell] working-directory` overrides it. Window placement is
+left to the window manager and the initial size comes from `[window]`, matching
+other terminal emulators; geometry is not persisted across launches.
 
 ## Configuration
 

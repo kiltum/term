@@ -62,9 +62,9 @@ Data flow:
 | `internal/keybind` | key-spec parsing, action vocabulary, defaults, lookup | vt, UI, Gio |
 | `internal/ui` | Gio window, event loop, key mapping, tabs/splits, image presentation, IME commit | `vt` internals |
 | `internal/config` | TOML schema, defaults, validation, themes | UI, `vt` |
-| `internal/state` | persisted window frame and last working directory | UI, `vt` |
+| `internal/state` | persisted last working directory | UI, `vt` |
 | `internal/version` | linker-stamped release, commit and build date | UI, `vt` |
-| `internal/platform` | cgo, macOS APIs, clipboard, notifications, process cwd, window frames | `vt` |
+| `internal/platform` | cgo, macOS APIs, clipboard, notifications, process cwd | `vt` |
 
 `internal/*` may import `vt`; `vt` never imports `internal/*`.
 
@@ -286,7 +286,11 @@ Pipeline per frame:
 2. **Draw backgrounds** for the row, resolving default, palette and RGB colors.
 3. **Draw glyphs** from a bounded LRU per-glyph mask cache, applying attributes
    and decorations.
-4. **Draw the cursor** using the DECSCUSR style.
+4. **Draw the cursor** using the DECSCUSR style. A pane that does not have
+   keyboard focus — an inactive split, or any pane of an unfocused window —
+   draws a hollow outline around the whole cell instead, so focus is visible
+   even when cursor blinking is off. The configured block/bar/underline style
+   belongs to the focused pane of the focused window.
 5. **Present** the resulting `image.RGBA` through Gio as one texture.
 
 Synchronized output (DECSET 2026) is enforced by the UI damage watcher: frames
@@ -484,12 +488,13 @@ affecting surrounding text.
   (Ctrl+O/I/D and similar) do not play the system alert next to the byte the
   terminal sends, an `applicationShouldHandleReopen:` hook that opens a window
   when the app is running with none visible, `setApplicationIconImage:` so the
-  running binary shows the embedded icon without an app bundle, the active
-  window frame used for state restore, and `proc_pidinfo` for a child shell's
-  working directory. All are cgo glue confined to `internal/platform`; the
-  terminal's own bell remains an `osascript` child. The icon package at the
-  repository root embeds `icon/png/terminal-512.png`; packaged builds use the
-  prepared `.icns`, `.ico` and hicolor assets under `icon/platform/`.
+  running binary shows the embedded icon without an app bundle, and
+  `proc_pidinfo` for a child shell's working directory. All are cgo glue
+  confined to `internal/platform`; the terminal's own bell remains an
+  `osascript` child. The icon package at the repository root embeds
+  `icon/png/terminal-512.png` on the macOS icon grid (824×824 artwork centered
+  on a 1024×1024 canvas); packaged builds use the prepared `.icns`, `.ico` and
+  hicolor assets under `icon/platform/`.
 
 - Encoding follows legacy xterm and honors application cursor keys. Modified
   keys use xterm modifier parameters; `modifyOtherKeys` levels 1/2 and the
@@ -583,15 +588,15 @@ affecting surrounding text.
   quit action (Cmd+Q) still exits. `-e` always exits when its command ends so a
   run-to-completion invocation cannot hang.
 - Session state: `$XDG_STATE_HOME/term/state.json` (or
-  `~/.local/state/term/state.json`) holds the last window frame and last
-  working directory. It is runtime state, not config: writes are atomic and
-  private, malformed state is ignored, and the file is safe to delete. New
-  tabs/splits inherit the focused pane's shell directory; the first window
-  uses the saved directory unless `[shell] working-directory` is set. The
-  platform layer reads the shell process cwd (macOS `proc_pidinfo`, Linux
-  `/proc/<pid>/cwd`) with OSC 7 as a fallback. On macOS the last window frame
-  is saved from the focused window and clamped to `NSScreen.visibleFrame` on
-  restore.
+  `~/.local/state/term/state.json`) holds the last working directory. It is
+  runtime state, not config: writes are atomic and private, malformed state is
+  ignored, and the file is safe to delete. New tabs/splits inherit the focused
+  pane's shell directory; the first window uses the saved directory unless
+  `[shell] working-directory` is set. The platform layer reads the shell
+  process cwd (macOS `proc_pidinfo`, Linux `/proc/<pid>/cwd`) with OSC 7 as a
+  fallback. Window placement is left to the OS and the initial size comes from
+  `[window]`, matching other terminal emulators; window geometry is not
+  persisted.
 - Shell: `[shell] program`, `args` and `working-directory`; an empty program
   uses `$SHELL`, then the account shell from the directory service (a Finder
   launch inherits no `SHELL`), and `-e` overrides the section. Arguments are

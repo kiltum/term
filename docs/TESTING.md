@@ -10,7 +10,7 @@
 | Fuzz | no panics/hangs, chunk-boundary independence, bounded replies/events | `vt` fuzz targets |
 | Conformance | parity with xterm/vttest expectations | `vt/testdata/golden/conformance/` |
 | Integration | PTY, signals, resize, child lifecycle | `internal/session/session_test.go` |
-| Renderer | pixel colors, glyph presence, viewport, cursor blink, inline-image compositing, OpenType ligature shaping | `internal/render/render_test.go`, `internal/render/ligature_test.go` |
+| Renderer | pixel colors, glyph presence, viewport, cursor blink and the unfocused hollow cursor, inline-image compositing, OpenType ligature shaping | `internal/render/render_test.go`, `internal/render/ligature_test.go` |
 | Input | key/escape and mouse encoding | `internal/input/*_test.go` |
 | Image viewer | GIF composition, fitting, placeholder output and core round-trip | `cmd/term/icat_test.go` |
 | Config | defaults, overrides, validation, theme application | `internal/config/config_test.go` |

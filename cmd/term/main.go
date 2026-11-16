@@ -101,15 +101,13 @@ func main() {
 	var currentCfg config.Config
 	var currentOpts ui.Options
 	var refreshWindowTemplate func(config.Config)
-	startWindow := func(execCmd string, execArgs []string, dir string, frame *platform.Frame) {
+	startWindow := func(execCmd string, execArgs []string, dir string) {
 		defer group.done()
 		settingsMu.Lock()
 		windowCfg, windowOpts := currentCfg, currentOpts
 		settingsMu.Unlock()
 		windowOpts.InitialWorkingDirectory = dir
-		windowOpts.InitialWindowFrame = frame
 		windowOpts.OnWorkingDirectory = runtime.setDirectory
-		windowOpts.OnWindowFrame = runtime.setWindowFrame
 		err := runWindow(windowCfg, windowOpts, *configPath, *fontSize, refreshWindowTemplate, execCmd, execArgs)
 		if !windowFailure(err, execCmd != "") {
 			if err != nil {
@@ -131,7 +129,7 @@ func main() {
 			dir = runtime.lastDirectory()
 		}
 		if group.add() {
-			go startWindow("", nil, dir, nil)
+			go startWindow("", nil, dir)
 		}
 	}
 	opts.Quit = func() {
@@ -142,7 +140,7 @@ func main() {
 	// no-op on platforms without a reopen notification.
 	platform.SetReopenHandler(func() {
 		if group.addIfIdle() {
-			go startWindow("", nil, runtime.lastDirectory(), nil)
+			go startWindow("", nil, runtime.lastDirectory())
 		}
 	})
 	refreshWindowTemplate = func(fresh config.Config) {
@@ -162,7 +160,7 @@ func main() {
 	settingsMu.Unlock()
 
 	group.add()
-	go startWindow(*execCmd, flag.Args(), runtime.lastDirectory(), runtime.initialFrame())
+	go startWindow(*execCmd, flag.Args(), runtime.lastDirectory())
 	go func() {
 		for {
 			group.waitZero()

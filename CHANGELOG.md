@@ -4,6 +4,26 @@ All notable changes are recorded here. The project follows
 [Semantic Versioning](https://semver.org/): `MAJOR.MINOR.PATCH`, with release
 candidates tagged `-rc.N`.
 
+## [Unreleased]
+
+### Changed
+
+- Window geometry is no longer saved or restored. New windows use
+  `[window] width`/`height` and the window manager chooses their position,
+  matching other terminal emulators. The last working directory is still
+  persisted and still seeds new sessions.
+- A pane without keyboard focus — an inactive split or any pane of an
+  unfocused window — now draws a hollow cursor around the cell. The configured
+  block/bar/underline style belongs to the focused pane of the focused window,
+  so focus is visible even when `[cursor] blink = false`.
+
+### Fixed
+
+- The Dock and app-switcher icon now uses the macOS icon grid (824×824 artwork
+  centered on a 1024×1024 canvas), so it renders at the same visual size as
+  other applications. `make icons` regenerates the PNG, `.icns`, `.ico` and
+  hicolor assets from the master artwork.
+
 ## [1.0.0-rc.4] - 2026-11-16
 
 ### Added

@@ -138,7 +138,7 @@ reference survives reflow and copy.
 ## Runtime state
 
 `$XDG_STATE_HOME/term/state.json` (or `~/.local/state/term/state.json`) holds
-only the last window frame and last working directory. It never contains
+only the last working directory. It never contains window geometry,
 environment variables, command lines, clipboard contents or shell history. The
 directory is created `0700`, the file is written atomically with mode `0600`,
 and malformed state is ignored. A directory reported through OSC 7 is accepted

@@ -13,8 +13,9 @@ import (
 
 // drawPane copies one pane's screen under its session lock and draws it
 // outside the lock. The caller has already sized the pane and its renderer.
-// active controls the cursor and blink invalidation; inactive panes repaint
-// only from damage.
+// active marks the focused pane of the active tab; only that pane, when the
+// window itself is focused, gets the configured blinking cursor. Every other
+// pane draws a hollow cursor so focus stays visible with blinking off.
 func (a *appState) drawPane(gtx layout.Context, p *paneState, active bool) []vt.Event {
 	if p.rnd == nil || p.sess == nil {
 		return nil
@@ -90,7 +91,8 @@ func (a *appState) drawPane(gtx layout.Context, p *paneState, active bool) []vt.
 		}
 
 		cur := sc.Cursor()
-		if active && cur.Blink && cur.Visible && a.focused && p.scrollOffset == 0 && !sc.Modes().SynchronizedOutput {
+		focusedCursor := active && a.focused
+		if focusedCursor && cur.Blink && cur.Visible && p.scrollOffset == 0 && !sc.Modes().SynchronizedOutput {
 			blinkOn = blinkPhase(gtx.Now)
 			gtx.Execute(op.InvalidateCmd{At: nextBlink(gtx.Now)})
 		}
@@ -100,7 +102,8 @@ func (a *appState) drawPane(gtx layout.Context, p *paneState, active bool) []vt.
 		snap = sc.FillRenderSnapshot(&p.snap, p.scrollOffset, viewRows)
 		drawView = render.View{
 			ScrollOffset:   p.scrollOffset,
-			CursorOn:       active && blinkOn,
+			CursorOn:       blinkOn,
+			CursorHollow:   !focusedCursor,
 			Selection:      selPtr,
 			SelectionColor: selectionNRGBA(a.opts.SelectionColor),
 			Search:         p.searchMatches,

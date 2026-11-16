@@ -27,10 +27,7 @@ func TestDirFollowsXDG(t *testing.T) {
 
 func TestSaveLoadRoundTrip(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "state.json")
-	in := State{
-		Window:        &Window{X: 10, Y: 20, Width: 1200, Height: 800},
-		LastDirectory: "/Users/example/project",
-	}
+	in := State{LastDirectory: "/Users/example/project"}
 	if err := Save(path, in); err != nil {
 		t.Fatal(err)
 	}
@@ -45,8 +42,23 @@ func TestSaveLoadRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if out.Version != Version || out.Window == nil || *out.Window != *in.Window || out.LastDirectory != in.LastDirectory {
+	if out.Version != Version || out.LastDirectory != in.LastDirectory {
 		t.Fatalf("round trip = %+v", out)
+	}
+}
+
+func TestLoadIgnoresLegacyWindow(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state.json")
+	legacy := `{"version":1,"window":{"x":10,"y":20,"width":1200,"height":800},"last_directory":"/tmp"}`
+	if err := os.WriteFile(path, []byte(legacy), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out.LastDirectory != "/tmp" {
+		t.Fatalf("last directory = %q, want /tmp", out.LastDirectory)
 	}
 }
 
@@ -73,7 +85,7 @@ func TestLoadMissingAndMalformed(t *testing.T) {
 
 func TestSaveSanitizesAndKeepsPrivateDir(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "nested", "state.json")
-	in := State{Window: &Window{Width: 0, Height: 10}, LastDirectory: "relative/path"}
+	in := State{LastDirectory: "relative/path"}
 	if err := Save(path, in); err != nil {
 		t.Fatal(err)
 	}
@@ -81,7 +93,7 @@ func TestSaveSanitizesAndKeepsPrivateDir(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if out.Window != nil || out.LastDirectory != "" {
+	if out.LastDirectory != "" {
 		t.Fatalf("sanitized state = %+v", out)
 	}
 	info, err := os.Stat(filepath.Dir(path))

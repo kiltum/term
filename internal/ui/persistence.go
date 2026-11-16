@@ -1,14 +1,11 @@
 package ui
 
 import (
-	"log/slog"
 	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
-
-	"gioui.org/layout"
 
 	"github.com/kiltum/term/internal/platform"
 	"github.com/kiltum/term/vt"
@@ -53,44 +50,6 @@ func (a *appState) trackDirectory(now time.Time) {
 	if a.opts.OnWorkingDirectory != nil {
 		a.opts.OnWorkingDirectory(dir)
 	}
-}
-
-// trackWindow restores the initial frame once and reports the focused window's
-// frame periodically. AppKit calls are marshalled to the window's native event
-// loop; the callback is intentionally invoked off the frame loop.
-func (a *appState) trackWindow(gtx layout.Context) {
-	now := gtx.Now
-	if a.framePending {
-		a.framePending = false
-		frame := *a.opts.InitialWindowFrame
-		a.lastFrameCheck = now
-		go a.win.Run(func() {
-			if err := platform.SetWindowFrame(frame); err != nil {
-				slogFrameError(err)
-			}
-		})
-	}
-	if !a.focused || a.opts.OnWindowFrame == nil {
-		return
-	}
-	if !a.lastFrameCheck.IsZero() && now.Sub(a.lastFrameCheck) < persistencePoll {
-		return
-	}
-	a.lastFrameCheck = now
-	w := a.win
-	cb := a.opts.OnWindowFrame
-	// Window.Run marshals to the native app thread. Do not call it from the
-	// frame handler itself: it waits for that same event loop.
-	go w.Run(func() {
-		frame, err := platform.WindowFrame()
-		if err == nil && frame.Valid() {
-			cb(frame)
-		}
-	})
-}
-
-func slogFrameError(err error) {
-	slog.Debug("restore window frame", "err", err)
 }
 
 // cwdFromOSC7 extracts an absolute path from OSC 7's file:// URI. The path may

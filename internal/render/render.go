@@ -117,6 +117,10 @@ type View struct {
 	ScrollOffset int
 	// CursorOn controls cursor blinking. It only applies at offset zero.
 	CursorOn bool
+	// CursorHollow draws the cursor as an outline around the whole cell instead
+	// of the configured style. The UI uses it for panes and windows that do not
+	// have keyboard focus, so focus remains visible when blinking is off.
+	CursorHollow bool
 	// Selection is an optional highlight in absolute document coordinates:
 	// row 0 is the oldest scrollback line, so it is independent of
 	// ScrollOffset. Pass nil for no selection. The range is expected to be
@@ -917,7 +921,7 @@ func (r *Renderer) Draw(s ScreenSource, d vt.Damage, view View) {
 
 	r.drawImages(view.Images, first, bounds)
 	if cursorDrawn {
-		r.drawCursor(s, cursorDef)
+		r.drawCursor(s, cursorDef, view.CursorHollow)
 		r.lastCursorY = cur.Y
 	} else {
 		r.lastCursorY = -1
@@ -1549,7 +1553,7 @@ func (r *Renderer) pruneScaledImages(images []Image) {
 	}
 }
 
-func (r *Renderer) drawCursor(s ScreenSource, def vt.Color) {
+func (r *Renderer) drawCursor(s ScreenSource, def vt.Color, hollow bool) {
 	cur := s.Cursor()
 	cols, rows := s.Size()
 	if !cur.Visible || cur.X < 0 || cur.X >= cols || cur.Y < 0 || cur.Y >= rows {
@@ -1573,6 +1577,24 @@ func (r *Renderer) drawCursor(s ScreenSource, def vt.Color) {
 	}
 	rect := image.Rect(x0, y0, x0+cw, y0+r.cellH)
 	c := resolve(s, def, vt.RGBColor(0xff, 0xff, 0xff))
+
+	if hollow {
+		// An unfocused cursor is an outline around the whole cell. A hollow
+		// bar or underline would be too small to read, so every style uses the
+		// same marker; the configured style belongs to the focused pane.
+		t := r.cellW / 12
+		if t < 1 {
+			t = 1
+		}
+		if t > 2 {
+			t = 2
+		}
+		if cw < 2*t || r.cellH < 2*t {
+			t = 1
+		}
+		strokeRect(r.img, rect, c, t)
+		return
+	}
 
 	switch cur.Style {
 	case vt.CursorBlock:
@@ -1626,6 +1648,24 @@ func fillRect(dst *image.RGBA, rect image.Rectangle, c color.NRGBA) {
 			i += 4
 		}
 	}
+}
+
+// strokeRect draws a t-pixel outline just inside rect.
+func strokeRect(dst *image.RGBA, rect image.Rectangle, c color.NRGBA, t int) {
+	b := rect.Intersect(dst.Bounds())
+	if t < 1 || b.Empty() {
+		return
+	}
+	if limit := min(b.Dx(), b.Dy()) / 2; t > limit {
+		t = limit
+	}
+	if t < 1 {
+		return
+	}
+	fillRect(dst, image.Rect(b.Min.X, b.Min.Y, b.Max.X, b.Min.Y+t), c)
+	fillRect(dst, image.Rect(b.Min.X, b.Max.Y-t, b.Max.X, b.Max.Y), c)
+	fillRect(dst, image.Rect(b.Min.X, b.Min.Y+t, b.Min.X+t, b.Max.Y-t), c)
+	fillRect(dst, image.Rect(b.Max.X-t, b.Min.Y+t, b.Max.X, b.Max.Y-t), c)
 }
 
 func blendRect(dst *image.RGBA, rect image.Rectangle, c color.NRGBA, alpha uint8) {

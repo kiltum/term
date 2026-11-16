@@ -546,6 +546,29 @@ func TestRendererCursorBlink(t *testing.T) {
 	}
 }
 
+func TestRendererHollowCursor(t *testing.T) {
+	s := vt.New(5, 2)
+	r, cw, ch := testRenderer(t, s, 16)
+	defer r.Close()
+
+	// The configured style must not matter: every unfocused cursor is a hollow
+	// outline around the whole cell.
+	for _, style := range []string{"1", "4", "6"} {
+		s.Write([]byte("\x1b[" + style + " q"))
+		r.Draw(s, vt.Damage{Full: true}, View{CursorOn: true, CursorHollow: true})
+		img := r.Image()
+		background := img.RGBAAt(cw/2, ch+ch/2)
+		border := img.RGBAAt(0, 0)
+		center := img.RGBAAt(cw/2, ch/2)
+		if border == background {
+			t.Fatalf("style %s: hollow cursor drew no outline", style)
+		}
+		if center != background {
+			t.Fatalf("style %s: hollow cursor filled the cell: %+v, background %+v", style, center, background)
+		}
+	}
+}
+
 func pixelRow(img *image.RGBA, y, cellW, cellH int) []byte {
 	rect := image.Rect(0, y*cellH, cellW, (y+1)*cellH)
 	out := make([]byte, 0, rect.Dx()*rect.Dy()*4)

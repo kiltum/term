@@ -120,8 +120,8 @@ no known protocol gaps in the matrix.
   ligatures, tab bar, keybindings and policy settings
 - [ ] Theme auto-discovery and per-style font variants
 - [ ] Accessibility: VoiceOver, high contrast, reduced motion
-- [x] Session state: restore the last macOS window frame, seed new sessions
-  from the last directory, and inherit the focused pane's shell cwd
+- [x] Session state: seed new sessions from the last directory, and inherit
+  the focused pane's shell cwd
 - [x] macOS packaging: universal unsigned `.app`, `Info.plist`, icon and zip;
   optional `make sign` / `make notarize`
 - [ ] Developer ID signing and notarization (requires an Apple Developer key)

@@ -5,12 +5,11 @@ import (
 	"sync"
 	"time"
 
-	"github.com/kiltum/term/internal/platform"
 	"github.com/kiltum/term/internal/state"
 )
 
-// runtimeState coalesces window geometry and working-directory updates into the
-// user state file. Writes happen off the UI thread, at most a few per second.
+// runtimeState coalesces working-directory updates into the user state file.
+// Writes happen off the UI thread, at most a few per second.
 type runtimeState struct {
 	mu    sync.Mutex
 	st    state.State
@@ -36,7 +35,7 @@ func loadRuntimeState() *runtimeState {
 
 func (r *runtimeState) saveLoop() {
 	for range r.dirty {
-		// Coalesce bursts (focus changes, move + resize) into one write.
+		// Coalesce bursts of directory changes into one write.
 		time.Sleep(250 * time.Millisecond)
 		r.mu.Lock()
 		st := r.st
@@ -77,18 +76,6 @@ func (r *runtimeState) lastDirectory() string {
 	return r.st.LastDirectory
 }
 
-func (r *runtimeState) initialFrame() *platform.Frame {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if r.st.Window == nil || !r.st.Window.Valid() {
-		return nil
-	}
-	return &platform.Frame{
-		X: r.st.Window.X, Y: r.st.Window.Y,
-		Width: r.st.Window.Width, Height: r.st.Window.Height,
-	}
-}
-
 func (r *runtimeState) setDirectory(dir string) {
 	if dir == "" {
 		return
@@ -99,23 +86,6 @@ func (r *runtimeState) setDirectory(dir string) {
 		return
 	}
 	r.st.LastDirectory = dir
-	r.mu.Unlock()
-	r.markDirty()
-}
-
-func (r *runtimeState) setWindowFrame(frame platform.Frame) {
-	if !frame.Valid() {
-		return
-	}
-	r.mu.Lock()
-	cur := r.st.Window
-	if cur != nil && cur.X == frame.X && cur.Y == frame.Y && cur.Width == frame.Width && cur.Height == frame.Height {
-		r.mu.Unlock()
-		return
-	}
-	r.st.Window = &state.Window{
-		X: frame.X, Y: frame.Y, Width: frame.Width, Height: frame.Height,
-	}
 	r.mu.Unlock()
 	r.markDirty()
 }

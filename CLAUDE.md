@@ -21,6 +21,7 @@ scrollback. Tabs, splits, search and copy mode are v2.
 | `term -version` | print release, commit, build time and toolchain |
 | `make package` | build universal unsigned `dist/term.app` and zip |
 | `make local` | package and install at `/Applications/term.app` |
+| `make icons` | regenerate the app-icon assets (needs ImageMagick) |
 | `make sign` / `make notarize` | optional Developer ID signing / notarization |
 | `make lint` | golangci-lint (v2 config) |
 | `make fmt` / `make fmt-check` | gofumpt + goimports check |
@@ -46,7 +47,7 @@ internal/render/   software frame renderer, glyph mask cache, damage repaint
 internal/input/    keyboard and mouse encoding
 internal/ui/       Gio window, event loop, key mapping, image presentation
 internal/config/   TOML config, themes, validation
-internal/state/    persisted window frame and last working directory
+internal/state/    persisted last working directory
 docs/              architecture, protocol matrix, testing, security, ADRs
 vt/testdata/       conformance fixtures and golden screens
 tests/esctest2/    third-party esctest2 checkout (not part of the module)
@@ -125,10 +126,12 @@ Run flags: `-e <command>`, `-config <path>`, `-font-size <sp>`;
 - X11 color specs (`rgbi:`, CIEXYZ, CIEuvY, CIExyY, CIELab, CIELuv, TekHVC)
   follow Xlib's Xcms math exactly, including gamut compression; do not
   "simplify" the tables or floating-point order.
-- Runtime state is not config: window geometry and the last working directory
-  live in `$XDG_STATE_HOME/term/state.json` (or `~/.local/state/term/state.json`).
-  New tabs/splits inherit the focused pane's process cwd; writes are atomic and
-  private. Never put machine state in the config file or dotfile-synced paths.
+- Runtime state is not config: the last working directory lives in
+  `$XDG_STATE_HOME/term/state.json` (or `~/.local/state/term/state.json`).
+  Window placement and initial size are left to the OS and `[window]` config,
+  not persisted state. New tabs/splits inherit the focused pane's process cwd;
+  writes are atomic and private. Never put machine state in the config file or
+  dotfile-synced paths.
 - Config is strict TOML and lives at `$XDG_CONFIG_HOME/term/config.toml` or
   `~/.config/term/config.toml` (the legacy Application Support path is a
   read-only fallback). Every new option needs a default, validation, a

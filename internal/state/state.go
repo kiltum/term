@@ -1,7 +1,11 @@
 // Package state stores per-user runtime state that should survive a restart:
-// the last window frame and the directory a new session should start in. It is
-// deliberately separate from config: state changes frequently, is machine
-// specific and must never be required for startup.
+// the directory a new session should start in. It is deliberately separate
+// from config: state changes frequently, is machine specific and must never be
+// required for startup.
+//
+// Window geometry is intentionally not persisted. The window manager decides
+// where a new window goes, and the initial size comes from the config, matching
+// the behavior of other terminal emulators.
 package state
 
 import (
@@ -12,26 +16,14 @@ import (
 	"path/filepath"
 )
 
-// Version is the on-disk schema version.
+// Version is the on-disk schema version. Version 1 files may still contain a
+// "window" object from builds that restored the last frame; it is ignored.
 const Version = 1
-
-// Window is the last main window frame in macOS screen points. Width and
-// Height are validated by the platform before they are applied.
-type Window struct {
-	X      int `json:"x"`
-	Y      int `json:"y"`
-	Width  int `json:"width"`
-	Height int `json:"height"`
-}
-
-// Valid reports whether the frame has usable dimensions.
-func (w Window) Valid() bool { return w.Width > 0 && w.Height > 0 }
 
 // State is the persisted runtime state.
 type State struct {
-	Version       int     `json:"version"`
-	Window        *Window `json:"window,omitempty"`
-	LastDirectory string  `json:"last_directory,omitempty"`
+	Version       int    `json:"version"`
+	LastDirectory string `json:"last_directory,omitempty"`
 }
 
 // Dir returns the per-user state directory. XDG_STATE_HOME is honored when it
@@ -76,9 +68,6 @@ func Load(path string) (State, error) {
 	if st.Version != Version {
 		return State{}, fmt.Errorf("state: unsupported version %d", st.Version)
 	}
-	if st.Window != nil && !st.Window.Valid() {
-		st.Window = nil
-	}
 	if st.LastDirectory != "" && !filepath.IsAbs(st.LastDirectory) {
 		st.LastDirectory = ""
 	}
@@ -92,9 +81,6 @@ func Save(path string, st State) error {
 		return errors.New("state: empty path")
 	}
 	st.Version = Version
-	if st.Window != nil && !st.Window.Valid() {
-		st.Window = nil
-	}
 	if st.LastDirectory != "" && !filepath.IsAbs(st.LastDirectory) {
 		st.LastDirectory = ""
 	}

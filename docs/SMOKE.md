@@ -65,17 +65,17 @@ in `vt`, `internal/*` and esctest2; this file is the interactive layer.
 
 ## Session state
 
-- [ ] After moving and resizing a window, quit and relaunch; the window returns
-      to the saved frame. A saved frame from a disconnected monitor is clamped
-      onto a visible screen.
+- [ ] Move and resize a window, quit and relaunch: the new window opens at
+      `[window] width`/`height` and the window manager chooses its position;
+      the previous geometry is not restored.
 - [ ] `cd` in one pane, then `Cmd+D` / `Cmd+Shift+D` or open a tab: the new
       pane starts in that directory. `Cmd+N` does the same for a new window.
 - [ ] Quit and relaunch: the first window starts in the last saved directory.
       `[shell] working-directory` overrides both the saved and inherited
       directory.
 - [ ] `$XDG_STATE_HOME/term/state.json` (or
-      `~/.local/state/term/state.json`) contains only `window` and
-      `last_directory`, is mode `0600`, and deleting it resets the behavior.
+      `~/.local/state/term/state.json`) contains only `last_directory`, is
+      mode `0600`, and deleting it resets the behavior.
 
 ## Mouse, focus and paste
 
@@ -102,6 +102,11 @@ in `vt`, `internal/*` and esctest2; this file is the interactive layer.
 - [ ] With `max-bytes` raised, paste a large payload into `cat > /tmp/paste-test`;
       the whole payload arrives and the UI stays responsive while it streams.
 - [ ] Focus in/out is reported when the application enables DECSET 1004.
+- [ ] With `[cursor] blink = false`, open two windows and a split: only the
+      focused pane of the focused window shows the configured block/bar/
+      underline cursor; every other pane and window shows a hollow cell
+      outline, so focus is obvious without blinking. Compare with `blink = true`
+      (the focused cursor blinks, the hollow ones never do).
 
 ## Clipboard, notifications and bell
 

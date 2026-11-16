@@ -43,7 +43,7 @@ BENCHSTAT_VERSION ?= v0.0.0-20261009192801-be2c69fb417e
 # vendored tuitest checkout under tests/ is not reformatted or linted here.
 PKGDIRS := $(shell $(GO) list -f '{{.Dir}}' ./...)
 
-.PHONY: all build run test test-race bench bench-record bench-compare vet lint fmt fmt-check fuzz-short fuzz-all conformance esctest2 vtdiff vtdiff-random hyperlink-demo package local sign notarize tools clean
+.PHONY: all build run test test-race bench bench-record bench-compare vet lint fmt fmt-check fuzz-short fuzz-all conformance esctest2 vtdiff vtdiff-random hyperlink-demo package local sign notarize icons tools clean
 
 all: fmt-check vet test build
 
@@ -56,6 +56,10 @@ package:
 	VERSION="$(VERSION)" COMMIT="$(COMMIT)" BUILD_DATE="$(BUILD_DATE)" \
 	BUNDLE_ID="$(BUNDLE_ID)" BUILD_NUMBER="$(BUILD_NUMBER)" \
 	MACOS_MIN="$(MACOS_MIN)" ARCHS="$(ARCHS)" ./packaging/package-macos.sh
+
+# Regenerate the app-icon assets on the macOS icon grid (needs ImageMagick).
+icons:
+	./icon/generate.sh
 
 # Build the bundle and install it for local use. Quit the running app first;
 # replacing a bundle under a live process leaves the old window on the old code.
