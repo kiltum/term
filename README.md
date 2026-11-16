@@ -8,8 +8,8 @@ A GPU-accelerated terminal emulator written in Go, targeting macOS first.
 > sixel and kitty animation/placeholders are implemented. Tabs and splits ship
 > with draggable ratios, directional focus and overflow scrolling. The headless
 > esctest2 baseline is 526 passed, 41 known xterm bugs, 0 failed, and vttest
-> screen features pass. Remaining before release: recorded benchmarks and
-> release packaging. See [docs/ROADMAP.md](docs/ROADMAP.md).
+> screen features pass. Recorded benchmarks live in `benchmarks/`. Remaining
+> before release: release packaging. See [docs/ROADMAP.md](docs/ROADMAP.md).
 
 ## Goals
 
@@ -38,6 +38,15 @@ make run                # login shell
 ./bin/term -config ./config.example.toml
 ./bin/term icat picture.png   # inline image viewer
 TERM_DEBUG=1 make run        # event-loop debug logging
+```
+
+`term -version` prints the release tag (or `dev`), source commit, build time and
+toolchain. `make build` stamps these automatically; packaging can override them
+for a reproducible artifact:
+
+```sh
+make build VERSION=v1.0.0 COMMIT=$(git rev-parse --short HEAD) \
+  BUILD_DATE=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 ```
 
 ## Configuration

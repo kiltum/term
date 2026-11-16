@@ -27,13 +27,9 @@ import (
 	"github.com/kiltum/term/internal/session"
 	"github.com/kiltum/term/internal/themes"
 	"github.com/kiltum/term/internal/ui"
+	"github.com/kiltum/term/internal/version"
 	"github.com/kiltum/term/vt"
 )
-
-// version is overridden at build time:
-//
-//	go build -ldflags "-X main.version=$(git describe --tags --always --dirty)"
-var version = "dev"
 
 func main() {
 	if len(os.Args) > 1 && os.Args[1] == "icat" {
@@ -52,7 +48,7 @@ func main() {
 	flag.Parse()
 
 	if *showVersion {
-		fmt.Printf("term %s\n", version)
+		fmt.Println(version.String())
 		return
 	}
 	if *listThemes {

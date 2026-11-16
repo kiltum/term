@@ -16,6 +16,9 @@ scrollback. Tabs, splits, search and copy mode are v2.
 | `make test` | unit + golden tests |
 | `make test-race` | suite under the race detector |
 | `make bench` | parser/renderer benchmarks |
+| `make bench-record` | record `benchmarks/<goos>-<goarch>.txt` |
+| `make bench-compare BENCH_NEW=<file>` | benchstat diff against the baseline |
+| `term -version` | print release, commit, build time and toolchain |
 | `make lint` | golangci-lint (v2 config) |
 | `make fmt` / `make fmt-check` | gofumpt + goimports check |
 | `make fuzz-short` | 30s parser fuzz run |

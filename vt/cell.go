@@ -249,6 +249,26 @@ func isSingleCluster(s string) bool {
 	return g.Str() == s
 }
 
+// singleClusterWidth reports whether s is exactly one grapheme cluster and, if
+// so, its cell width. It performs one segmentation pass, which is cheaper than
+// calling isSingleCluster followed by clusterWidth on a growing cluster.
+func singleClusterWidth(s string) (uint8, bool) {
+	if s == "" {
+		return 0, false
+	}
+	_, rest, w, _ := uniseg.FirstGraphemeClusterInString(s, -1)
+	if rest != "" {
+		return 0, false
+	}
+	if w < 0 {
+		return 0, true
+	}
+	if w > 2 {
+		w = 2
+	}
+	return uint8(w), true
+}
+
 // clusterWidth returns the number of cells a grapheme cluster occupies.
 func clusterWidth(s string) uint8 {
 	if s == "" {

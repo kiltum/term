@@ -62,6 +62,7 @@ Data flow:
 | `internal/keybind` | key-spec parsing, action vocabulary, defaults, lookup | vt, UI, Gio |
 | `internal/ui` | Gio window, event loop, key mapping, tabs/splits, image presentation, IME commit | `vt` internals |
 | `internal/config` | TOML schema, defaults, validation, themes | UI, `vt` |
+| `internal/version` | linker-stamped release, commit and build date | UI, `vt` |
 | `internal/platform` | cgo, macOS APIs, clipboard, notifications (as needed) | `vt` |
 
 `internal/*` may import `vt`; `vt` never imports `internal/*`.
@@ -652,6 +653,9 @@ affecting surrounding text.
 | Resize with reflow | < 50 ms for a full screen |
 | Full software repaint, 120×40 @ 28 px | < 15 ms (measured ~10 ms on M4) |
 | Damaged-row repaint | < 3 ms (measured ~1.6 ms for 5 rows on M4) |
+
+Recorded medians and the commands that produce them are in
+`benchmarks/README.md` and `benchmarks/<goos>-<goarch>.txt`.
 
 ## Dependency policy
 

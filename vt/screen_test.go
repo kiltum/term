@@ -1310,6 +1310,29 @@ func TestClusterWideningClearsWideContinuation(t *testing.T) {
 	}
 }
 
+func TestClusterWidthPresentationSelectors(t *testing.T) {
+	// VS16 promotes a text-default base to two columns; VS15 demotes an
+	// emoji-default base to one. The clustering fast path must not assume an
+	// extending rune leaves the width unchanged.
+	tm := newTerm(4, 1)
+	tm.write("☺️")
+	if c := tm.s.CellAt(0, 0); c.Width != 2 {
+		t.Fatalf("VS16 width = %d, want 2", c.Width)
+	}
+	if c := tm.s.Cursor(); c.X != 2 {
+		t.Fatalf("VS16 cursor x = %d, want 2", c.X)
+	}
+
+	tm = newTerm(4, 1)
+	tm.write("😀︎")
+	if c := tm.s.CellAt(0, 0); c.Width != 1 {
+		t.Fatalf("VS15 width = %d, want 1", c.Width)
+	}
+	if c := tm.s.Cursor(); c.X != 1 {
+		t.Fatalf("VS15 cursor x = %d, want 1", c.X)
+	}
+}
+
 func TestShellIntegrationAccessors(t *testing.T) {
 	tm := newTerm(5, 2)
 	tm.write("\x1b]133;A\x07\x1b]133;D;5\x07")

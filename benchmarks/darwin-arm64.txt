@@ -1,0 +1,153 @@
+# term benchmark baseline
+# recorded: 2026-11-16T11:24:19Z
+# host: Darwin 25.6.0 arm64
+# cpu: Apple M4
+# go: go version go1.27.4 darwin/arm64
+# count: 6
+# command: go test -run "^$" -bench . -benchmem -count=6 ./...
+# compare: benchstat benchmarks/darwin-arm64.txt <new.txt>
+
+PASS
+ok  	github.com/kiltum/term/cmd/term	0.492s
+PASS
+ok  	github.com/kiltum/term/icon	0.378s
+PASS
+ok  	github.com/kiltum/term/internal/config	0.408s
+PASS
+ok  	github.com/kiltum/term/internal/fonts	0.384s
+PASS
+ok  	github.com/kiltum/term/internal/input	0.369s
+PASS
+ok  	github.com/kiltum/term/internal/keybind	0.376s
+PASS
+ok  	github.com/kiltum/term/internal/platform	0.386s
+PASS
+ok  	github.com/kiltum/term/internal/policy	0.372s
+PASS
+ok  	github.com/kiltum/term/internal/pty	0.387s
+goos: darwin
+goarch: arm64
+pkg: github.com/kiltum/term/internal/render
+cpu: Apple M4
+BenchmarkDrawFull-10      	     114	  10393167 ns/op	     200 B/op	       0 allocs/op
+BenchmarkDrawFull-10      	     100	  10287927 ns/op	     228 B/op	       0 allocs/op
+BenchmarkDrawFull-10      	     100	  10308290 ns/op	     228 B/op	       0 allocs/op
+BenchmarkDrawFull-10      	     100	  10341478 ns/op	     228 B/op	       0 allocs/op
+BenchmarkDrawFull-10      	     100	  10280879 ns/op	     228 B/op	       0 allocs/op
+BenchmarkDrawFull-10      	     100	  10334803 ns/op	     228 B/op	       0 allocs/op
+BenchmarkDrawDamage-10    	     722	   1655192 ns/op	      80 B/op	       1 allocs/op
+BenchmarkDrawDamage-10    	     729	   1656672 ns/op	      80 B/op	       1 allocs/op
+BenchmarkDrawDamage-10    	     727	   1657053 ns/op	      80 B/op	       1 allocs/op
+BenchmarkDrawDamage-10    	     728	   1657076 ns/op	      80 B/op	       1 allocs/op
+BenchmarkDrawDamage-10    	     720	   1653044 ns/op	      80 B/op	       1 allocs/op
+BenchmarkDrawDamage-10    	     722	   1651958 ns/op	      80 B/op	       1 allocs/op
+PASS
+ok  	github.com/kiltum/term/internal/render	15.894s
+PASS
+ok  	github.com/kiltum/term/internal/search	0.404s
+PASS
+ok  	github.com/kiltum/term/internal/selection	0.386s
+PASS
+ok  	github.com/kiltum/term/internal/session	0.410s
+PASS
+ok  	github.com/kiltum/term/internal/themes	0.395s
+PASS
+ok  	github.com/kiltum/term/internal/ui	0.469s
+?   	github.com/kiltum/term/tests/esctest2run	[no test files]
+?   	github.com/kiltum/term/themes	[no test files]
+goos: darwin
+goarch: arm64
+pkg: github.com/kiltum/term/vt
+cpu: Apple M4
+BenchmarkParserASCII-10           	    1196	    995438 ns/op	  56.58 MB/s	       0 B/op	       0 allocs/op
+BenchmarkParserASCII-10           	    1166	   1026206 ns/op	  54.88 MB/s	       0 B/op	       0 allocs/op
+BenchmarkParserASCII-10           	    1177	   1033902 ns/op	  54.47 MB/s	       0 B/op	       0 allocs/op
+BenchmarkParserASCII-10           	    1155	    970457 ns/op	  58.03 MB/s	       0 B/op	       0 allocs/op
+BenchmarkParserASCII-10           	    1165	    996309 ns/op	  56.53 MB/s	       0 B/op	       0 allocs/op
+BenchmarkParserASCII-10           	    1230	    995277 ns/op	  56.59 MB/s	       0 B/op	       0 allocs/op
+BenchmarkParserSGR-10             	    1548	    743951 ns/op	  99.10 MB/s	       0 B/op	       0 allocs/op
+BenchmarkParserSGR-10             	    1615	    759446 ns/op	  97.08 MB/s	       0 B/op	       0 allocs/op
+BenchmarkParserSGR-10             	    1627	    719890 ns/op	 102.42 MB/s	       0 B/op	       0 allocs/op
+BenchmarkParserSGR-10             	    1644	    731882 ns/op	 100.74 MB/s	       0 B/op	       0 allocs/op
+BenchmarkParserSGR-10             	    1668	    723480 ns/op	 101.91 MB/s	       0 B/op	       0 allocs/op
+BenchmarkParserSGR-10             	    1666	    768003 ns/op	  96.00 MB/s	       0 B/op	       0 allocs/op
+BenchmarkParserOSC-10             	     872	   1321681 ns/op	  58.88 MB/s	 1441803 B/op	   12288 allocs/op
+BenchmarkParserOSC-10             	     913	   1314132 ns/op	  59.22 MB/s	 1441797 B/op	   12288 allocs/op
+BenchmarkParserOSC-10             	     913	   1313025 ns/op	  59.27 MB/s	 1441801 B/op	   12288 allocs/op
+BenchmarkParserOSC-10             	     903	   1321554 ns/op	  58.89 MB/s	 1441794 B/op	   12288 allocs/op
+BenchmarkParserOSC-10             	     898	   1322082 ns/op	  58.86 MB/s	 1441794 B/op	   12288 allocs/op
+BenchmarkParserOSC-10             	     909	   1323902 ns/op	  58.78 MB/s	 1441796 B/op	   12288 allocs/op
+BenchmarkParserUTF8-10            	     762	   1553373 ns/op	  29.66 MB/s	   40961 B/op	    5120 allocs/op
+BenchmarkParserUTF8-10            	     768	   1549313 ns/op	  29.74 MB/s	   40960 B/op	    5120 allocs/op
+BenchmarkParserUTF8-10            	     784	   1528591 ns/op	  30.15 MB/s	   40961 B/op	    5120 allocs/op
+BenchmarkParserUTF8-10            	     771	   1539212 ns/op	  29.94 MB/s	   40960 B/op	    5120 allocs/op
+BenchmarkParserUTF8-10            	     765	   1554596 ns/op	  29.64 MB/s	   40961 B/op	    5120 allocs/op
+BenchmarkParserUTF8-10            	     766	   1559835 ns/op	  29.54 MB/s	   40961 B/op	    5120 allocs/op
+BenchmarkParserControlHeavy-10    	      15	  73600156 ns/op	   1.17 MB/s	       7 B/op	       0 allocs/op
+BenchmarkParserControlHeavy-10    	      15	  69829428 ns/op	   1.23 MB/s	       7 B/op	       0 allocs/op
+BenchmarkParserControlHeavy-10    	      16	  67182190 ns/op	   1.28 MB/s	       7 B/op	       0 allocs/op
+BenchmarkParserControlHeavy-10    	      15	  68185178 ns/op	   1.26 MB/s	       7 B/op	       0 allocs/op
+BenchmarkParserControlHeavy-10    	      16	  66852971 ns/op	   1.29 MB/s	       7 B/op	       0 allocs/op
+BenchmarkParserControlHeavy-10    	      18	  67558755 ns/op	   1.27 MB/s	       6 B/op	       0 allocs/op
+BenchmarkInputEncode/legacy/modified-arrow-10         	12432140	        97.68 ns/op	      16 B/op	       2 allocs/op
+BenchmarkInputEncode/legacy/modified-arrow-10         	12324656	        97.98 ns/op	      16 B/op	       2 allocs/op
+BenchmarkInputEncode/legacy/modified-arrow-10         	12206400	        97.06 ns/op	      16 B/op	       2 allocs/op
+BenchmarkInputEncode/legacy/modified-arrow-10         	12272479	        96.99 ns/op	      16 B/op	       2 allocs/op
+BenchmarkInputEncode/legacy/modified-arrow-10         	12361755	        97.23 ns/op	      16 B/op	       2 allocs/op
+BenchmarkInputEncode/legacy/modified-arrow-10         	12478432	        97.57 ns/op	      16 B/op	       2 allocs/op
+BenchmarkInputEncode/legacy/control-letter-10         	96267307	        12.61 ns/op	       1 B/op	       1 allocs/op
+BenchmarkInputEncode/legacy/control-letter-10         	99875155	        12.36 ns/op	       1 B/op	       1 allocs/op
+BenchmarkInputEncode/legacy/control-letter-10         	97007252	        12.32 ns/op	       1 B/op	       1 allocs/op
+BenchmarkInputEncode/legacy/control-letter-10         	97067422	        12.39 ns/op	       1 B/op	       1 allocs/op
+BenchmarkInputEncode/legacy/control-letter-10         	96739732	        12.37 ns/op	       1 B/op	       1 allocs/op
+BenchmarkInputEncode/legacy/control-letter-10         	99440646	        12.10 ns/op	       1 B/op	       1 allocs/op
+BenchmarkInputEncode/modifyOtherKeys/ctrl-shift-a-10  	42446073	        27.84 ns/op	      16 B/op	       1 allocs/op
+BenchmarkInputEncode/modifyOtherKeys/ctrl-shift-a-10  	42205656	        27.85 ns/op	      16 B/op	       1 allocs/op
+BenchmarkInputEncode/modifyOtherKeys/ctrl-shift-a-10  	41178859	        28.31 ns/op	      16 B/op	       1 allocs/op
+BenchmarkInputEncode/modifyOtherKeys/ctrl-shift-a-10  	42087663	        28.61 ns/op	      16 B/op	       1 allocs/op
+BenchmarkInputEncode/modifyOtherKeys/ctrl-shift-a-10  	40954814	        28.56 ns/op	      16 B/op	       1 allocs/op
+BenchmarkInputEncode/modifyOtherKeys/ctrl-shift-a-10  	41548908	        28.60 ns/op	      16 B/op	       1 allocs/op
+BenchmarkInputEncode/kitty/disambiguate-10            	42136680	        28.45 ns/op	      24 B/op	       1 allocs/op
+BenchmarkInputEncode/kitty/disambiguate-10            	41989178	        28.62 ns/op	      24 B/op	       1 allocs/op
+BenchmarkInputEncode/kitty/disambiguate-10            	41987341	        28.81 ns/op	      24 B/op	       1 allocs/op
+BenchmarkInputEncode/kitty/disambiguate-10            	42626060	        28.39 ns/op	      24 B/op	       1 allocs/op
+BenchmarkInputEncode/kitty/disambiguate-10            	42115422	        28.10 ns/op	      24 B/op	       1 allocs/op
+BenchmarkInputEncode/kitty/disambiguate-10            	42490723	        28.13 ns/op	      24 B/op	       1 allocs/op
+BenchmarkInputEncode/kitty/release-10                 	26022066	        45.31 ns/op	      24 B/op	       1 allocs/op
+BenchmarkInputEncode/kitty/release-10                 	26367613	        45.16 ns/op	      24 B/op	       1 allocs/op
+BenchmarkInputEncode/kitty/release-10                 	26526639	        43.77 ns/op	      24 B/op	       1 allocs/op
+BenchmarkInputEncode/kitty/release-10                 	27109326	        43.83 ns/op	      24 B/op	       1 allocs/op
+BenchmarkInputEncode/kitty/release-10                 	26611299	        44.90 ns/op	      24 B/op	       1 allocs/op
+BenchmarkInputEncode/kitty/release-10                 	26430867	        43.78 ns/op	      24 B/op	       1 allocs/op
+BenchmarkInputEncode/paste/bracketed-10               	40437226	        29.87 ns/op	      32 B/op	       2 allocs/op
+BenchmarkInputEncode/paste/bracketed-10               	39945241	        29.81 ns/op	      32 B/op	       2 allocs/op
+BenchmarkInputEncode/paste/bracketed-10               	40068783	        29.86 ns/op	      32 B/op	       2 allocs/op
+BenchmarkInputEncode/paste/bracketed-10               	39912358	        30.15 ns/op	      32 B/op	       2 allocs/op
+BenchmarkInputEncode/paste/bracketed-10               	40014894	        30.07 ns/op	      32 B/op	       2 allocs/op
+BenchmarkInputEncode/paste/bracketed-10               	39977179	        30.13 ns/op	      32 B/op	       2 allocs/op
+BenchmarkReflow-10                                    	   17079	     70264 ns/op	   16945 B/op	       8 allocs/op
+BenchmarkReflow-10                                    	   17118	     69911 ns/op	   16945 B/op	       8 allocs/op
+BenchmarkReflow-10                                    	   17193	     70194 ns/op	   16945 B/op	       8 allocs/op
+BenchmarkReflow-10                                    	   17118	     70442 ns/op	   16945 B/op	       8 allocs/op
+BenchmarkReflow-10                                    	   17151	     70200 ns/op	   16944 B/op	       8 allocs/op
+BenchmarkReflow-10                                    	   17090	     70491 ns/op	   16945 B/op	       8 allocs/op
+BenchmarkSearchScrollback-10                          	     207	   5731037 ns/op	10633395 B/op	  180097 allocs/op
+BenchmarkSearchScrollback-10                          	     208	   5746569 ns/op	10633403 B/op	  180097 allocs/op
+BenchmarkSearchScrollback-10                          	     208	   5774357 ns/op	10633399 B/op	  180097 allocs/op
+BenchmarkSearchScrollback-10                          	     208	   5832506 ns/op	10633396 B/op	  180097 allocs/op
+BenchmarkSearchScrollback-10                          	     202	   5784166 ns/op	10633398 B/op	  180097 allocs/op
+BenchmarkSearchScrollback-10                          	     202	   5815641 ns/op	10633403 B/op	  180097 allocs/op
+BenchmarkImageProtocol-10                             	   37518	     32180 ns/op	   4.04 MB/s	  213097 B/op	      79 allocs/op
+BenchmarkImageProtocol-10                             	   37194	     32390 ns/op	   4.01 MB/s	  213097 B/op	      79 allocs/op
+BenchmarkImageProtocol-10                             	   37047	     32193 ns/op	   4.04 MB/s	  213097 B/op	      79 allocs/op
+BenchmarkImageProtocol-10                             	   36988	     32450 ns/op	   4.01 MB/s	  213097 B/op	      79 allocs/op
+BenchmarkImageProtocol-10                             	   36996	     32599 ns/op	   3.99 MB/s	  213097 B/op	      79 allocs/op
+BenchmarkImageProtocol-10                             	   36852	     32365 ns/op	   4.02 MB/s	  213097 B/op	      79 allocs/op
+BenchmarkImageCompositing-10                          	     145	   8273103 ns/op	     513 B/op	       2 allocs/op
+BenchmarkImageCompositing-10                          	     145	   8235008 ns/op	     513 B/op	       2 allocs/op
+BenchmarkImageCompositing-10                          	     145	   8242659 ns/op	     513 B/op	       2 allocs/op
+BenchmarkImageCompositing-10                          	     145	   8279422 ns/op	     513 B/op	       2 allocs/op
+BenchmarkImageCompositing-10                          	     145	   8246585 ns/op	     513 B/op	       2 allocs/op
+BenchmarkImageCompositing-10                          	     145	   8175151 ns/op	     513 B/op	       2 allocs/op
+PASS
+ok  	github.com/kiltum/term/vt	126.959s

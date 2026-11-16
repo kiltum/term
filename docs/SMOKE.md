@@ -17,6 +17,8 @@ in `vt`, `internal/*` and esctest2; this file is the interactive layer.
 ## Build and launch
 
 - [ ] `make fmt-check lint test` passes.
+- [ ] `./bin/term -version` prints `term <version> (commit …, built …, go… os/arch)`;
+      a tagged build shows the tag and an untagged build shows `dev`.
 - [ ] `make run` opens a window with a working shell prompt and the prepared
       terminal icon in the Dock and the app switcher.
 - [ ] `Cmd+Q` / `Cmd+W` closes cleanly; the child process group is gone.

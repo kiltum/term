@@ -151,8 +151,16 @@ each target. A crash corpus entry is a bug and must be committed with the fix.
   for `internal/input`.
 - `BenchmarkDrawFull` and `BenchmarkDrawDamage` for full-frame and damaged-row
   software rendering.
+- `BenchmarkParserControlHeavy` is a screen-clear/cursor-churn stress case, not
+  a throughput budget: its MB/s is intentionally low.
 - Include before/after numbers in any PR that touches a hot path. Thresholds are
   not yet enforced in CI; regressions are caught in review.
+
+Recorded baselines live in `benchmarks/<goos>-<goarch>.txt` and are produced by
+`make bench-record` (six runs per benchmark, plus a header with host, Go version
+and the exact command). `make bench-compare BENCH_NEW=<file>` uses the pinned
+`benchstat` from `make tools` to show the statistical diff. See
+`benchmarks/README.md` for the reference table and release budgets.
 
 ## esctest2 (headless)
 

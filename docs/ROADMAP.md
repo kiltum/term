@@ -9,7 +9,9 @@ Checklist items land with their `docs/PROTOCOL.md` row and tests.
 - [x] Architecture, testing, security docs and ADRs
 - [x] Pin tool versions (golangci-lint, gofumpt, goimports) in the Makefile and
   CI; no `@latest`
-- [ ] CI green on macOS and Linux
+- [x] CI green on macOS and Linux
+- [x] Build version stamping: `term -version` reports tag/commit/build
+  time/toolchain; `make build VERSION=...` supports reproducible overrides
 
 ## M1 — VT core (headless) — complete
 
@@ -91,7 +93,8 @@ manual step before M3 sign-off.
 - [x] OSC 8 hyperlink allowlist/sanitization, underline and confirmation-gated
   Command/Ctrl-click activation
 - [x] vttest manual run (2026-11-15; includes screen features, DECSCNM)
-- [ ] Recorded benchmark suite
+- [x] Recorded benchmark suite (`benchmarks/`, `make bench-record`;
+  reference baseline and budgets in `benchmarks/README.md`)
 
 **Exit:** v1 release candidate. A single pane with modern protocol support and
 no known protocol gaps in the matrix.

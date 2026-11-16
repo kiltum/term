@@ -1,0 +1,34 @@
+package version
+
+import (
+	"runtime"
+	"strings"
+	"testing"
+)
+
+func TestStringIncludesBuildIdentity(t *testing.T) {
+	oldVersion, oldCommit, oldDate := Version, Commit, Date
+	t.Cleanup(func() { Version, Commit, Date = oldVersion, oldCommit, oldDate })
+
+	Version, Commit, Date = "v1.2.3", "abc1234", "2026-11-16T12:00:00Z"
+	got := String()
+	for _, want := range []string{"term v1.2.3", "commit abc1234", "built 2026-11-16T12:00:00Z", runtime.Version(), runtime.GOOS + "/" + runtime.GOARCH} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("String() = %q, missing %q", got, want)
+		}
+	}
+}
+
+func TestStringDefaultsToDev(t *testing.T) {
+	oldVersion, oldCommit, oldDate := Version, Commit, Date
+	t.Cleanup(func() { Version, Commit, Date = oldVersion, oldCommit, oldDate })
+
+	Version, Commit, Date = "", "", ""
+	got := String()
+	if !strings.HasPrefix(got, "term dev (") {
+		t.Fatalf("String() = %q, want a dev identity", got)
+	}
+	if strings.Contains(got, "commit") || strings.Contains(got, "built") {
+		t.Fatalf("String() = %q, empty metadata should be omitted", got)
+	}
+}

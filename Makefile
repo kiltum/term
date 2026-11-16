@@ -4,6 +4,14 @@ BINARY := bin/term
 PKG := ./...
 GO ?= go
 
+# Build identity stamped into the binary. A tagged build reports the tag; an
+# untagged checkout reports dev. Packaging can override VERSION, COMMIT and
+# BUILD_DATE for reproducible artifacts.
+VERSION ?= $(shell git describe --tags --dirty 2>/dev/null || echo dev)
+COMMIT ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo unknown)
+BUILD_DATE ?= $(shell if [ -n "$$SOURCE_DATE_EPOCH" ]; then date -u -r "$$SOURCE_DATE_EPOCH" '+%Y-%m-%dT%H:%M:%SZ' 2>/dev/null || date -u -d "@$$SOURCE_DATE_EPOCH" '+%Y-%m-%dT%H:%M:%SZ'; else date -u '+%Y-%m-%dT%H:%M:%SZ'; fi)
+VERSION_LDFLAGS := -X github.com/kiltum/term/internal/version.Version=$(VERSION) -X github.com/kiltum/term/internal/version.Commit=$(COMMIT) -X github.com/kiltum/term/internal/version.Date=$(BUILD_DATE)
+
 # Locate tools installed by `make tools`, falling back to PATH.
 TOOLBIN := $(shell $(GO) env GOBIN)
 ifeq ($(TOOLBIN),)
@@ -12,23 +20,25 @@ endif
 GOLANGCI_LINT ?= $(shell command -v golangci-lint 2>/dev/null || echo $(TOOLBIN)/golangci-lint)
 GOFUMPT ?= $(shell command -v gofumpt 2>/dev/null || echo $(TOOLBIN)/gofumpt)
 GOIMPORTS ?= $(shell command -v goimports 2>/dev/null || echo $(TOOLBIN)/goimports)
+BENCHSTAT ?= $(shell command -v benchstat 2>/dev/null || echo $(TOOLBIN)/benchstat)
 
 # Tool versions are pinned here and mirrored in .github/workflows/ci.yml.
 # Keep them exact: `make tools` and CI must install the same binaries.
 GOLANGCI_LINT_VERSION ?= v2.15.0
 GOFUMPT_VERSION ?= v0.12.0
 GOIMPORTS_VERSION ?= v0.52.0
+BENCHSTAT_VERSION ?= v0.0.0-20261009192801-be2c69fb417e
 
 # Package directories of this module. go list skips nested modules, so the
 # vendored tuitest checkout under tests/ is not reformatted or linted here.
 PKGDIRS := $(shell $(GO) list -f '{{.Dir}}' ./...)
 
-.PHONY: all build run test test-race bench vet lint fmt fmt-check fuzz-short fuzz-all conformance esctest2 vtdiff vtdiff-random hyperlink-demo tools clean
+.PHONY: all build run test test-race bench bench-record bench-compare vet lint fmt fmt-check fuzz-short fuzz-all conformance esctest2 vtdiff vtdiff-random hyperlink-demo tools clean
 
 all: fmt-check vet test build
 
 build:
-	$(GO) build -trimpath -o $(BINARY) ./cmd/term
+	$(GO) build -trimpath -ldflags "$(VERSION_LDFLAGS)" -o $(BINARY) ./cmd/term
 
 run:
 	$(GO) run ./cmd/term
@@ -41,6 +51,21 @@ test-race:
 
 bench:
 	$(GO) test -run '^$$' -bench . -benchmem $(PKG)
+
+# Record a benchstat-compatible baseline for the current host. The file is
+# keyed by GOOS/GOARCH; commit it when the change is deliberate.
+BENCH_COUNT ?= 6
+BENCH_FILE ?= benchmarks/$(shell $(GO) env GOOS)-$(shell $(GO) env GOARCH).txt
+bench-record:
+	BENCH_COUNT=$(BENCH_COUNT) BENCH_FILE=$(BENCH_FILE) ./benchmarks/record.sh
+
+# Compare the recorded baseline with a fresh run (or another file):
+#   make bench-record BENCH_FILE=/tmp/new.txt
+#   benchstat $(BENCH_FILE) /tmp/new.txt
+bench-compare:
+	@test -n "$(BENCH_NEW)" || { echo "set BENCH_NEW=<new baseline file>"; exit 1; }
+	@test -x "$(BENCHSTAT)" || { echo "benchstat not found: run make tools"; exit 1; }
+	$(BENCHSTAT) $(BENCH_FILE) $(BENCH_NEW)
 
 vet:
 	$(GO) vet $(PKG)
@@ -101,6 +126,7 @@ tools:
 	$(GO) install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$(GOLANGCI_LINT_VERSION)
 	$(GO) install mvdan.cc/gofumpt@$(GOFUMPT_VERSION)
 	$(GO) install golang.org/x/tools/cmd/goimports@$(GOIMPORTS_VERSION)
+	$(GO) install golang.org/x/perf/cmd/benchstat@$(BENCHSTAT_VERSION)
 
 clean:
 	rm -rf bin

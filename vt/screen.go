@@ -1803,6 +1803,48 @@ func canExtendRune(r rune) bool {
 	return false
 }
 
+// alwaysExtends reports whether r is a grapheme Extend or ZWJ rune (UAX #29
+// rule GB9), which attaches to the preceding cluster without a segmentation
+// check. Spacing marks, regional indicators and Hangul jamo are excluded
+// because they can form or resize a cluster.
+func alwaysExtends(r rune) bool {
+	switch {
+	case unicode.IsMark(r):
+		return true
+	case r == 0x200c || r == 0x200d: // ZWNJ, ZWJ
+		return true
+	case r >= 0xfe00 && r <= 0xfe0f: // variation selectors
+		return true
+	case r >= 0xe0100 && r <= 0xe01ef: // variation selectors supplement
+		return true
+	case r >= 0x1f3fb && r <= 0x1f3ff: // emoji modifiers
+		return true
+	case r >= 0xe0020 && r <= 0xe007f: // emoji tag sequences
+		return true
+	}
+	return false
+}
+
+// stableWidthExtend reports whether attaching r keeps the cluster width. It is
+// a subset of alwaysExtends: variation selectors and emoji modifiers can switch
+// a cluster between text and emoji presentation (one or two columns), so they
+// still take the width pass.
+func stableWidthExtend(r rune) bool {
+	switch {
+	case r >= 0xfe00 && r <= 0xfe0f: // variation selectors switch presentation
+		return false
+	case r >= 0xe0100 && r <= 0xe01ef: // variation selectors supplement
+		return false
+	case unicode.Is(unicode.Mn, r), unicode.Is(unicode.Me, r):
+		return true
+	case r == 0x200c || r == 0x200d: // ZWNJ, ZWJ
+		return true
+	case r >= 0xe0020 && r <= 0xe007f: // emoji tag sequences
+		return true
+	}
+	return false
+}
+
 // clusterAtLimit reports whether appending r to base would exceed the
 // per-cluster caps. It runs before isSingleCluster, whose cost grows with the
 // candidate string, so a combining-mark flood cannot create O(n^2) work.
@@ -1830,10 +1872,25 @@ func (s *Screen) tryExtendCluster(r rune) bool {
 		return false
 	}
 	candidate := base + string(r)
-	if !isSingleCluster(candidate) {
-		return false
+	var newW uint8
+	if alwaysExtends(r) {
+		if stableWidthExtend(r) {
+			// Combining marks, ZWNJ/ZWJ and emoji tags attach without changing
+			// the cluster width (UAX #29 rule GB9), so no Unicode pass is
+			// needed. Variation selectors and emoji modifiers still take the
+			// width pass below because they can switch presentation.
+			newW = s.pending.width
+		} else {
+			newW = clusterWidth(candidate)
+		}
+	} else {
+		// One segmentation pass both validates the cluster and gives its width.
+		w, ok := singleClusterWidth(candidate)
+		if !ok {
+			return false
+		}
+		newW = w
 	}
-	newW := clusterWidth(candidate)
 	if newW == 0 {
 		newW = s.pending.width
 	}
