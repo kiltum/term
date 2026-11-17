@@ -8,6 +8,12 @@ candidates tagged `-rc.N`.
 
 ### Added
 
+- First-run configuration: launching `term` with no flags when no config
+  exists (neither the XDG/`~/.config` path nor the legacy Application Support
+  path) writes a commented default `config.toml` with mode `0600` in a `0700`
+  directory. The first window still runs the built-in defaults, but the user
+  has a complete, documented file to edit immediately. Creation failures are
+  logged and never block startup.
 - Window polish: `[window] padding` insets the terminal panes while the tab
   bar and background keep the full width; `[window] opacity` sets the macOS
   window alpha from 0.1 to 1; and `[background]` paints a PNG/JPEG/GIF behind

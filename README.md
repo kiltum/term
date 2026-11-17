@@ -88,12 +88,14 @@ other terminal emulators; geometry is not persisted across launches.
 
 ## Configuration
 
-The fastest starting point is the built-in dumper:
+On a first launch with no flags, `term` creates
+`$XDG_CONFIG_HOME/term/config.toml` (when that variable is absolute) or
+`~/.config/term/config.toml` with the commented defaults, so there is a
+complete file to edit immediately. If you already have a config and want to
+expand or regenerate it, the dumper is the same content:
 
 ```sh
-mkdir -p ~/.config/term
 ./bin/term -dump-config > ~/.config/term/config.toml
-# or $XDG_CONFIG_HOME/term/config.toml when XDG_CONFIG_HOME is set
 ```
 
 It prints every option with a comment. Values still at their default are
@@ -103,12 +105,11 @@ defaults you have not changed. Edit only what you need; unknown keys and
 invalid values fail startup with a clear message.
 [config.example.toml](config.example.toml) is a checked-in copy.
 
-The default path is `$XDG_CONFIG_HOME/term/config.toml` (when that variable is
-absolute) or `~/.config/term/config.toml`. A configuration left by an earlier
-release at `~/Library/Application Support/term/config.toml` is still read when
-the new path does not exist; move it to the new directory to make it the
-active file. Relative theme and font paths resolve against the config file's
-directory.
+A configuration left by an earlier release at
+`~/Library/Application Support/term/config.toml` is still read when the new
+path does not exist, and it suppresses first-run creation; move it to the new
+directory to make it the active file. Relative theme and font paths resolve
+against the config file's directory.
 
 Settings cover:
 

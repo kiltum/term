@@ -178,9 +178,12 @@ Run flags: `-e <command>`, `-config <path>`, `-font-size <sp>`;
   the run mask cannot silently use the regular face.
 - Config is strict TOML and lives at `$XDG_CONFIG_HOME/term/config.toml` or
   `~/.config/term/config.toml` (the legacy Application Support path is a
-  read-only fallback). Every new option needs a default, validation, a
-  commented line in `config.Dump`, and a dump→parse round-trip test. Relative
-  theme/font paths resolve against the config file's directory.
+  read-only fallback). A first launch with no flags and no existing config
+  (including the legacy path) writes `config.Dump(config.Default())` there
+  atomically (dir 0700, file 0600); creation failures are logged, not fatal.
+  Every new option needs a default, validation, a commented line in
+  `config.Dump`, and a dump→parse round-trip test. Relative theme/font paths
+  resolve against the config file's directory.
 - Custom fonts are cell-grid rendered: document that monospaced fonts are
   expected. `internal/fonts.Resolve` owns family lookup; the renderer only
   consumes parsed bytes.

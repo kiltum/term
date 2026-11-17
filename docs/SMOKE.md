@@ -16,6 +16,12 @@ in `vt`, `internal/*` and esctest2; this file is the interactive layer.
 
 ## Build and launch
 
+- [ ] On a clean machine or with `XDG_CONFIG_HOME` pointed at an empty
+      directory, run `./bin/term` with no flags: the first launch creates
+      `$XDG_CONFIG_HOME/term/config.toml` (or `~/.config/term/config.toml`)
+      with the commented defaults, mode `0600` in a `0700` directory, and the
+      terminal still opens normally. Re-running keeps any edits; launching
+      with `-config`, `-e` or `-font-size` does not create the file.
 - [ ] `make fmt-check lint test` passes.
 - [ ] `./bin/term -version` prints `term <version> (commit …, built …, go… os/arch)`;
       a tagged build shows the tag and an untagged build shows `dev`.

@@ -599,6 +599,14 @@ partial frames.
   defaults with strict unknown-field checking and validated. The pre-XDG
   `Application Support/term/config.toml` is read only when the new default is
   missing.
+- First launch with no command-line flags writes a commented default config to
+  the XDG/`~/.config` path when neither that file nor a legacy
+  Application Support config exists. The directory is created `0700`, the file
+  is written atomically with mode `0600`, and the content is exactly
+  `config.Dump(config.Default())`, so the first window runs with the same
+  defaults and the user has a complete starting file to edit. A creation
+  failure is logged and the built-in defaults still run. Explicit `-config`,
+  `-e`, `-font-size` or informational flags do not create or change files.
 - `term -dump-config` writes the effective configuration to stdout with a
   comment for every option. Values that still match their default are
   commented out and the active lines reproduce the current settings, so

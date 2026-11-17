@@ -62,6 +62,17 @@ func main() {
 		slog.SetDefault(slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelDebug})))
 	}
 
+	// A first launch with no flags gets an editable default config. Explicit
+	// -config, -e, -font-size and the informational flags leave the user's
+	// filesystem alone.
+	if flag.NFlag() == 0 {
+		if path, created, err := config.EnsureDefault(); err != nil {
+			slog.Warn("default config", "err", err)
+		} else if created {
+			slog.Info("created default config", "path", path)
+		}
+	}
+
 	cfg, err := config.Load(*configPath)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "term: %v\n", err)
