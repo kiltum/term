@@ -10,10 +10,9 @@ A GPU-accelerated terminal emulator written in Go, targeting macOS first.
 > esctest2 baseline is 526 passed, 41 known xterm bugs, 0 failed, and vttest
 > screen features pass. Recorded benchmarks live in `benchmarks/`, and `make
 > package` builds a universal unsigned macOS `.app`. macOS developer polish is
-> underway: window padding/opacity/background images and per-pane font zoom are
-> implemented, with per-style font families next. Developer ID
-> signing/notarization and Linux packaging are paused. See
-> [docs/ROADMAP.md](docs/ROADMAP.md).
+> implemented: window padding/opacity/background images, per-pane font zoom and
+> per-style font families. Developer ID signing/notarization and Linux
+> packaging are paused. See [docs/ROADMAP.md](docs/ROADMAP.md).
 
 ## Goals
 

@@ -42,6 +42,18 @@ func Dump(c Config) string {
 	value(&b, c.FontIndex != defaults.FontIndex, "font-index = %d", c.FontIndex)
 	b.WriteString("\n")
 
+	b.WriteString("# Installed font families for bold, italic and bold-italic text.\n")
+	b.WriteString("# Empty uses the primary family's matching face when available;\n")
+	b.WriteString("# otherwise styled text keeps the primary face (bold is synthesized,\n")
+	b.WriteString("# italic is left upright).\n")
+	value(&b, c.FontFamilyBold != defaults.FontFamilyBold,
+		"font-family-bold = %s", quote(c.FontFamilyBold))
+	value(&b, c.FontFamilyItalic != defaults.FontFamilyItalic,
+		"font-family-italic = %s", quote(c.FontFamilyItalic))
+	value(&b, c.FontFamilyBoldItalic != defaults.FontFamilyBoldItalic,
+		"font-family-bold-italic = %s", quote(c.FontFamilyBoldItalic))
+	b.WriteString("\n")
+
 	b.WriteString("# Use the platform's default fallback fonts for glyphs the primary\n")
 	b.WriteString("# font lacks (Menlo, STIX Two Math, Apple Symbols and Hiragino on\n")
 	b.WriteString("# macOS; DejaVu/Noto on Linux).\n")

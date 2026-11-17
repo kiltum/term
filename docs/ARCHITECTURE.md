@@ -613,7 +613,11 @@ partial frames.
   `font-ligatures = true` shapes printable ASCII runs for programming
   ligatures and `font-osc50 = true` lets applications change a pane family
   with OSC 50 (on by default; set `false` to disable). Empty family/file keeps
-  the embedded Go Mono.
+  the embedded Go Mono. `font-family-bold`, `font-family-italic` and
+  `font-family-bold-italic` select styled faces; empty values try the primary
+  family's matching face and otherwise keep the primary face (bold is
+  synthesized with a second pass and italic stays upright). A styled run uses
+  its own face, so ligature shaping applies to regular-style ASCII text.
 - Fallback: with `font-fallback = true` (the default) the renderer resolves a
   missing glyph against an ordered system chain (Menlo, STIX Two Math, Apple
   Symbols and Hiragino on macOS; DejaVu/Noto on Linux). `fallback-fonts` adds

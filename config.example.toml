@@ -12,6 +12,14 @@
 # Face index inside a font collection (.ttc/.otc).
 # font-index = 0
 
+# Installed font families for bold, italic and bold-italic text.
+# Empty uses the primary family's matching face when available;
+# otherwise styled text keeps the primary face (bold is synthesized,
+# italic is left upright).
+# font-family-bold = ""
+# font-family-italic = ""
+# font-family-bold-italic = ""
+
 # Use the platform's default fallback fonts for glyphs the primary
 # font lacks (Menlo, STIX Two Math, Apple Symbols and Hiragino on
 # macOS; DejaVu/Noto on Linux).

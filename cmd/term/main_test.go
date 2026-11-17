@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/kiltum/term/internal/config"
+	"github.com/kiltum/term/internal/fonts"
 	"github.com/kiltum/term/vt"
 )
 
@@ -446,5 +447,31 @@ func TestStartupWorkingDirInheritance(t *testing.T) {
 		if got != cwd {
 			t.Fatalf("missing inherited dir = %q, want %q or %q", got, home, cwd)
 		}
+	}
+}
+
+func TestResolveStyleFonts(t *testing.T) {
+	if _, err := os.Stat("/System/Library/Fonts/Menlo.ttc"); err != nil {
+		t.Skip("Menlo is not installed")
+	}
+	cfg := config.Default()
+	cfg.FontFamily = "Menlo"
+	res, err := resolveUISettings(cfg, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, face := range map[string]fonts.Face{
+		"bold":        res.fontBold,
+		"italic":      res.fontItalic,
+		"bold-italic": res.fontBoldItalic,
+	} {
+		if len(face.Data) == 0 {
+			t.Fatalf("%s face was not inferred from Menlo", name)
+		}
+	}
+
+	cfg.FontFamilyBold = "Definitely Not Installed"
+	if _, err := resolveUISettings(cfg, ""); err == nil {
+		t.Fatal("an unknown explicit style family was accepted")
 	}
 }

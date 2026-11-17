@@ -191,6 +191,13 @@ type Config struct {
 	FontFile string `toml:"font-file"`
 	// FontIndex selects a face inside a .ttc/.otc collection.
 	FontIndex int `toml:"font-index"`
+	// FontFamilyBold/FontFamilyItalic/FontFamilyBoldItalic select installed
+	// families for styled text. Empty tries the primary family's corresponding
+	// face; if that is missing, styled text uses the primary face (bold is
+	// synthesized with a second pass, italic is left upright).
+	FontFamilyBold       string `toml:"font-family-bold"`
+	FontFamilyItalic     string `toml:"font-family-italic"`
+	FontFamilyBoldItalic string `toml:"font-family-bold-italic"`
 	// FontFallback enables the platform's default fallback fonts for glyphs
 	// the primary font lacks.
 	FontFallback bool `toml:"font-fallback"`
@@ -723,6 +730,15 @@ func (c Config) Validate() error {
 	}
 	if strings.ContainsRune(c.EmojiFont, 0) {
 		return fmt.Errorf("config: emoji-font contains NUL")
+	}
+	for name, family := range map[string]string{
+		"font-family-bold":        c.FontFamilyBold,
+		"font-family-italic":      c.FontFamilyItalic,
+		"font-family-bold-italic": c.FontFamilyBoldItalic,
+	} {
+		if strings.ContainsRune(family, 0) {
+			return fmt.Errorf("config: %s contains NUL", name)
+		}
 	}
 	if math.IsNaN(c.LineHeight) || math.IsInf(c.LineHeight, 0) ||
 		c.LineHeight < 0.5 || c.LineHeight > 3 {

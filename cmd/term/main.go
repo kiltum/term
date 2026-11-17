@@ -220,10 +220,13 @@ func main() {
 // resolve identically: keybindings, primary font, tab-bar font, fallback chain
 // and the emoji font check.
 type resolvedUISettings struct {
-	bindings      []keybind.Binding
-	font          fonts.Face
-	tabFont       fonts.Face
-	fallbackFonts []render.FallbackFont
+	bindings       []keybind.Binding
+	font           fonts.Face
+	fontBold       fonts.Face
+	fontItalic     fonts.Face
+	fontBoldItalic fonts.Face
+	tabFont        fonts.Face
+	fallbackFonts  []render.FallbackFont
 }
 
 // resolveUISettings validates and resolves the settings shared by a fresh
@@ -239,6 +242,22 @@ func resolveUISettings(cfg config.Config, configPath string) (resolvedUISettings
 		return out, err
 	}
 	out.font, err = resolveFont(cfg, configPath)
+	if err != nil {
+		return out, err
+	}
+	autoStyle := cfg.FontFile == ""
+	out.fontBold, err = resolveStyleFont(cfg.FontFamilyBold, cfg.FontFamily, autoStyle,
+		fonts.StyleBold, "font-family-bold")
+	if err != nil {
+		return out, err
+	}
+	out.fontItalic, err = resolveStyleFont(cfg.FontFamilyItalic, cfg.FontFamily, autoStyle,
+		fonts.StyleItalic, "font-family-italic")
+	if err != nil {
+		return out, err
+	}
+	out.fontBoldItalic, err = resolveStyleFont(cfg.FontFamilyBoldItalic, cfg.FontFamily, autoStyle,
+		fonts.StyleBoldItalic, "font-family-bold-italic")
 	if err != nil {
 		return out, err
 	}
@@ -309,6 +328,9 @@ func buildUIOptions(cfg config.Config, configPath string) (ui.Options, error) {
 		SelectionWordChars:   cfg.Selection.WordChars,
 		FontData:             res.font.Data,
 		FontIndex:            res.font.Index,
+		FontBold:             styleFont(res.fontBold),
+		FontItalic:           styleFont(res.fontItalic),
+		FontBoldItalic:       styleFont(res.fontBoldItalic),
 		FallbackFonts:        res.fallbackFonts,
 		EmojiFont:            cfg.EmojiFont,
 		LineHeight:           cfg.LineHeight,
@@ -362,6 +384,9 @@ func buildReloadOptions(cfg config.Config, configPath string) (ui.ReloadOptions,
 		FontSize:             unit.Sp(cfg.FontSize),
 		FontData:             res.font.Data,
 		FontIndex:            res.font.Index,
+		FontBold:             styleFont(res.fontBold),
+		FontItalic:           styleFont(res.fontItalic),
+		FontBoldItalic:       styleFont(res.fontBoldItalic),
 		LineHeight:           cfg.LineHeight,
 		Ligatures:            cfg.FontLigatures,
 		FallbackFonts:        res.fallbackFonts,
@@ -590,6 +615,42 @@ func resolveFont(cfg config.Config, configPath string) (fonts.Face, error) {
 		return fonts.Face{}, fmt.Errorf("font: %w", err)
 	}
 	return face, nil
+}
+
+// resolveStyleFont resolves one styled face. An explicit family must provide
+// the requested subfamily; a style inferred from the primary family silently
+// keeps the primary face when the family has no such style.
+func resolveStyleFont(explicit, base string, auto bool, style fonts.Style, option string) (fonts.Face, error) {
+	if explicit != "" {
+		face, found, err := fonts.ResolveStyle(explicit, "", 0, style)
+		if err != nil {
+			return fonts.Face{}, fmt.Errorf("%s: %w", option, err)
+		}
+		if !found {
+			return fonts.Face{}, fmt.Errorf("%s: family %q has no %s face", option, explicit, style)
+		}
+		return face, nil
+	}
+	if !auto || base == "" {
+		return fonts.Face{}, nil
+	}
+	face, found, err := fonts.ResolveStyle(base, "", 0, style)
+	if err != nil {
+		return fonts.Face{}, fmt.Errorf("%s: %w", option, err)
+	}
+	if !found {
+		return fonts.Face{}, nil
+	}
+	return face, nil
+}
+
+// styleFont converts a resolved face into a renderer style face, leaving the
+// zero value for the embedded default.
+func styleFont(face fonts.Face) render.StyleFont {
+	if len(face.Data) == 0 {
+		return render.StyleFont{}
+	}
+	return render.StyleFont{Data: face.Data, Index: face.Index}
 }
 
 // resolveFontParts loads one family/file/index selection. Empty family and

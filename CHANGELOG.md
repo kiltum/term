@@ -20,6 +20,12 @@ candidates tagged `-rc.N`.
   its grid and PTY size follow, and a neighbouring split keeps its own font
   size. New tabs/splits inherit the focused pane's zoom while the configured
   `font-size` remains the shared base.
+- Per-style font families: `font-family-bold`, `font-family-italic` and
+  `font-family-bold-italic` select installed faces for styled text. Empty
+  values try the primary family's matching face and otherwise keep the primary
+  face (bold synthesized, italic upright). Styled cells use their own glyph
+  cache and fallback path; ligature shaping remains on regular-style ASCII
+  runs so a shaped mask cannot lose the style.
 
 ### Changed
 

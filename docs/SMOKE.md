@@ -325,6 +325,17 @@ in `vt`, `internal/*` and esctest2; this file is the interactive layer.
 - [ ] With Fira Code ligatures on, `ls -l` a directory whose longest name ends
       in a stem (`banner-styled.golden`, an archive ending in `.zip`): the
       final character is complete, not clipped at the run boundary.
+- [ ] With `font-family = "Menlo"` (or Fira Code), print
+      `printf '\e[1mBold\e[0m \e[3mItalic\e[0m \e[1;3mBold Italic\e[0m\n'`:
+      each run uses the family's real face. `font-family-bold`,
+      `font-family-italic` and `font-family-bold-italic` select a different
+      family per style; an explicit style family with no matching face fails
+      startup with a clear message, while a missing face in the primary family
+      falls back to synthesized bold or upright text.
+- [ ] With `font-family = "Fira Code"` and `font-ligatures = true`, regular
+      `-> => != ===` ligatures render; the same cells in bold or italic use the
+      styled face without ligature shaping, and the cursor/grid stay aligned.
+      Missing glyphs in a styled run still resolve through the fallback chain.
 - [ ] Paste `😀 🚀 ❤️ 🇺🇦 👨‍👩‍👧‍👦` with `font-family = "Fira Code"`:
       the emoji render in color, upright and in two cells; the window stays
       responsive while they rasterise. `emoji-font = "Noto Color Emoji"`

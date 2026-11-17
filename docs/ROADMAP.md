@@ -143,8 +143,11 @@ no known protocol gaps in the matrix.
 - [x] Per-pane font sizes: the zoom actions change only the focused pane, and
   its cell metrics, grid and PTY size follow. New tabs/splits inherit the
   focused pane's zoom; the configured `font-size` stays the shared base.
-- [ ] Per-style font families: regular, bold, italic and bold-italic faces,
-  with fallback and ligature interaction.
+- [x] Per-style font families: `font-family-bold`, `font-family-italic` and
+  `font-family-bold-italic` select installed faces; empty values try the
+  primary family's matching face and otherwise synthesize bold/keep the
+  primary face. Styled runs use their own faces, with fallback through the
+  chain and ligature shaping kept on regular-style ASCII runs.
 
 ## Paused
 

@@ -509,19 +509,30 @@ func (a *appState) ensureRenderer(p *paneState, px int) error {
 	}
 	fontData := a.opts.FontData
 	fontIndex := a.opts.FontIndex
+	boldFont := a.opts.FontBold
+	italicFont := a.opts.FontItalic
+	boldItalicFont := a.opts.FontBoldItalic
 	if p.fontSet {
 		fontData = p.fontData
 		fontIndex = p.fontIndex
+		// OSC 50 names a family, not its style faces. Keep synthesized bold
+		// and the primary face for italic after an application font change.
+		boldFont = render.StyleFont{}
+		italicFont = render.StyleFont{}
+		boldItalicFont = render.StyleFont{}
 	}
 	// Build the replacement before closing the current renderer: a failed
 	// rebuild must leave the pane drawable.
 	rnd, err := render.NewWithOptions(render.Options{
-		FontPx:        px,
-		FontData:      fontData,
-		FontIndex:     fontIndex,
-		FallbackFonts: a.opts.FallbackFonts,
-		ColorGlyph:    a.opts.ColorGlyph,
-		Ligatures:     a.opts.Ligatures,
+		FontPx:         px,
+		FontData:       fontData,
+		FontIndex:      fontIndex,
+		BoldFont:       boldFont,
+		ItalicFont:     italicFont,
+		BoldItalicFont: boldItalicFont,
+		FallbackFonts:  a.opts.FallbackFonts,
+		ColorGlyph:     a.opts.ColorGlyph,
+		Ligatures:      a.opts.Ligatures,
 		Invalidate: func() {
 			select {
 			case <-a.closed:

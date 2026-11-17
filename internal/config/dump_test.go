@@ -30,6 +30,9 @@ func TestDumpRoundTripCustom(t *testing.T) {
 	cfg.FontFamily = "Menlo"
 	cfg.FontFile = ""
 	cfg.FontIndex = 0
+	cfg.FontFamilyBold = "Menlo Bold"
+	cfg.FontFamilyItalic = "Menlo Italic"
+	cfg.FontFamilyBoldItalic = "Menlo Bold Italic"
 	cfg.FontSize = 18
 	cfg.FontFallback = false
 	cfg.FontLigatures = true

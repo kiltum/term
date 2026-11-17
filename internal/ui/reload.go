@@ -34,6 +34,10 @@ type ReloadOptions struct {
 	// FontData/FontIndex select the primary font. Nil keeps the embedded font.
 	FontData  []byte
 	FontIndex int
+	// FontBold/FontItalic/FontBoldItalic select style faces.
+	FontBold       render.StyleFont
+	FontItalic     render.StyleFont
+	FontBoldItalic render.StyleFont
 	// LineHeight multiplies the font's natural line height (0 or 1 = natural).
 	LineHeight float64
 	// Ligatures enables OpenType shaping for printable ASCII runs.
@@ -239,6 +243,9 @@ func (a *appState) applyReload(ro ReloadOptions) error {
 	}
 	a.opts.FontData = ro.FontData
 	a.opts.FontIndex = ro.FontIndex
+	a.opts.FontBold = ro.FontBold
+	a.opts.FontItalic = ro.FontItalic
+	a.opts.FontBoldItalic = ro.FontBoldItalic
 	a.opts.LineHeight = ro.LineHeight
 	a.opts.Ligatures = ro.Ligatures
 	a.opts.FallbackFonts = ro.FallbackFonts

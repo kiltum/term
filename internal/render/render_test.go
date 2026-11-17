@@ -12,6 +12,7 @@ import (
 
 	"golang.org/x/image/font/gofont/gomono"
 
+	"github.com/kiltum/term/internal/fonts"
 	"github.com/kiltum/term/internal/selection"
 	"github.com/kiltum/term/vt"
 )
@@ -80,6 +81,77 @@ func TestSnapshotMatchesLiveDraw(t *testing.T) {
 	}
 }
 
+// TestStyleFaceSelection proves bold/italic cells use their configured faces
+// instead of synthesizing every style from the primary face.
+func TestStyleFaceSelection(t *testing.T) {
+	if _, err := os.Stat("/System/Library/Fonts/Menlo.ttc"); err != nil {
+		t.Skip("Menlo is not installed")
+	}
+	regular, _, err := fonts.ResolveStyle("Menlo", "", 0, fonts.StyleRegular)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bold, _, err := fonts.ResolveStyle("Menlo", "", 0, fonts.StyleBold)
+	if err != nil {
+		t.Fatal(err)
+	}
+	italic, _, err := fonts.ResolveStyle("Menlo", "", 0, fonts.StyleItalic)
+	if err != nil {
+		t.Fatal(err)
+	}
+	boldItalic, _, err := fonts.ResolveStyle("Menlo", "", 0, fonts.StyleBoldItalic)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := NewWithOptions(Options{
+		FontPx:         16,
+		FontData:       regular.Data,
+		FontIndex:      regular.Index,
+		BoldFont:       StyleFont{Data: bold.Data, Index: bold.Index},
+		ItalicFont:     StyleFont{Data: italic.Data, Index: italic.Index},
+		BoldItalicFont: StyleFont{Data: boldItalic.Data, Index: boldItalic.Index},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+
+	plain := r.faceForStyle('A', false, false)
+	if plain.face != r.face || plain.syntheticBold {
+		t.Fatalf("plain choice = %+v, want the primary face", plain)
+	}
+	boldChoice := r.faceForStyle('A', true, false)
+	if boldChoice.face == r.face || boldChoice.syntheticBold {
+		t.Fatalf("bold choice = %+v, want a real bold face", boldChoice)
+	}
+	italicChoice := r.faceForStyle('A', false, true)
+	if italicChoice.face == r.face || italicChoice.syntheticBold {
+		t.Fatalf("italic choice = %+v, want a real italic face", italicChoice)
+	}
+	biChoice := r.faceForStyle('A', true, true)
+	if biChoice.face == r.face || biChoice.syntheticBold {
+		t.Fatalf("bold-italic choice = %+v, want a real bold-italic face", biChoice)
+	}
+}
+
+// TestLigaturesStayOnRegularRuns proves styled cells do not enter shaped runs,
+// where they would be drawn with the regular face.
+func TestLigaturesStayOnRegularRuns(t *testing.T) {
+	r, err := NewWithOptions(Options{FontPx: 16, Ligatures: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	if !r.ligatureCell(vt.Cell{Rune: '>', Width: 1}) {
+		t.Fatal("regular ASCII was excluded from ligature runs")
+	}
+	for _, attr := range []vt.Attr{vt.AttrBold, vt.AttrItalic} {
+		if r.ligatureCell(vt.Cell{Rune: '>', Width: 1, Attr: attr}) {
+			t.Fatalf("attr %v entered a ligature run", attr)
+		}
+	}
+}
+
 // TestGlyphCacheIsLRU proves the cache evicts one glyph at a time instead of
 // flushing wholesale, so cycling a large character set does not rasterise the
 // whole page again.
@@ -92,7 +164,7 @@ func TestGlyphCacheIsLRU(t *testing.T) {
 	r.Resize(r.cellW, r.cellH)
 	fg := color.NRGBA{R: 255, A: 255}
 	for i := 0; i < maxGlyphs+64; i++ {
-		r.drawGlyph(rune(0x1000+i), "", 1, image.Rect(0, 0, r.cellW, r.cellH), fg, 255, false)
+		r.drawGlyph(rune(0x1000+i), "", 1, image.Rect(0, 0, r.cellW, r.cellH), fg, 255, false, false)
 	}
 	if got := len(r.glyphs); got > maxGlyphs {
 		t.Fatalf("glyph cache grew to %d", got)

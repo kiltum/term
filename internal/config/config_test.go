@@ -280,8 +280,7 @@ func TestDefaultPathNonEmpty(t *testing.T) {
 	}
 }
 
-func TestFontIndexNeedsFile(t *testing.T) {
-	// An index without a file is meaningless.
+func TestFontIndexNeedsFile(t *testing.T) { // An index without a file is meaningless.
 	if _, err := Parse([]byte("font-index = 2\n")); err == nil {
 		t.Fatal("font-index without font-file was accepted")
 	}
@@ -296,6 +295,27 @@ func TestFontIndexNeedsFile(t *testing.T) {
 	}
 	if cfg.FontFamily != "Menlo" || cfg.FontFile != "/tmp/custom.ttf" || cfg.FontIndex != 2 {
 		t.Fatalf("font config = %+v", cfg)
+	}
+}
+
+func TestStyleFontFamilies(t *testing.T) {
+	cfg, err := Parse([]byte(`
+font-family = "Fira Code"
+font-family-bold = "Fira Code Bold"
+font-family-italic = "Fira Code Italic"
+font-family-bold-italic = "Fira Code Bold Italic"
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.FontFamilyBold != "Fira Code Bold" ||
+		cfg.FontFamilyItalic != "Fira Code Italic" ||
+		cfg.FontFamilyBoldItalic != "Fira Code Bold Italic" {
+		t.Fatalf("style families = %q/%q/%q",
+			cfg.FontFamilyBold, cfg.FontFamilyItalic, cfg.FontFamilyBoldItalic)
+	}
+	if _, err := Parse([]byte("font-family-bold = \"Bad\\u0000Family\"\n")); err == nil {
+		t.Fatal("a NUL in a style family was accepted")
 	}
 }
 

@@ -171,6 +171,11 @@ Run flags: `-e <command>`, `-config <path>`, `-font-size <sp>`;
   the shared base. The zoom actions and `Cmd+0` change only the focused pane,
   new tabs/splits inherit its delta, and a config reload keeps each pane's
   delta. Do not reintroduce a window-wide zoom field.
+- Per-style faces live in `render.Options.BoldFont`/`ItalicFont`/`BoldItalicFont`
+  and are resolved by `fonts.ResolveStyle`. A real style face suppresses the
+  synthetic bold second pass; a missing style glyph falls back to the regular
+  face with synthesized bold. Styled cells stay out of shaped ligature runs so
+  the run mask cannot silently use the regular face.
 - Config is strict TOML and lives at `$XDG_CONFIG_HOME/term/config.toml` or
   `~/.config/term/config.toml` (the legacy Application Support path is a
   read-only fallback). Every new option needs a default, validation, a

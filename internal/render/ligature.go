@@ -138,6 +138,11 @@ func (r *Renderer) ligatureCell(c vt.Cell) bool {
 	if c.Attr&vt.AttrConceal != 0 {
 		return false
 	}
+	// Styled runs use their own faces; shaping them through the regular face
+	// would lose the style, so they stay on the per-cell path.
+	if c.Attr&(vt.AttrBold|vt.AttrItalic) != 0 {
+		return false
+	}
 	return r.primaryCovers(c.Rune)
 }
 

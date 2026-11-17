@@ -130,6 +130,11 @@ type Renderer struct {
 	// font data alive and immutable for as long as the face is used.
 	font *opentype.Font
 	face font.Face
+	// boldFace/italicFace/boldItalicFace are optional style faces. A nil entry
+	// means the primary face is used (bold is synthesized by a second pass).
+	boldFace       *styleFace
+	italicFace     *styleFace
+	boldItalicFace *styleFace
 	// ascent is the baseline offset inside a cell. It includes the vertical
 	// centering shift added by Options.LineHeight.
 	ascent int
@@ -170,6 +175,9 @@ type Renderer struct {
 	fallbackFaces []font.Face
 	fallbackFonts []*opentype.Font
 	runeFace      map[rune]font.Face
+	// runeStyleFace caches the face (and whether bold must be synthesized)
+	// for styled first runes.
+	runeStyleFace map[faceKey]faceChoice
 	colorGlyph    func(text string, width, height int) (image.Image, bool)
 	invalidate    func()
 	colorMu       sync.Mutex
@@ -215,6 +223,14 @@ type FallbackFont struct {
 	Index int
 }
 
+// StyleFont selects one alternate face for bold, italic or bold-italic text.
+// Empty Data uses the primary face for that style; Index selects a face inside
+// a collection and must be zero for a single-face font.
+type StyleFont struct {
+	Data  []byte
+	Index int
+}
+
 // Options selects the font and cell metrics for a Renderer.
 type Options struct {
 	// FontPx is the font size in device pixels. Values below 6 clamp to 6.
@@ -248,8 +264,14 @@ type Options struct {
 	// Ligatures enables font shaping for printable ASCII runs so GSUB/GPOS
 	// substitutions (Fira Code, JetBrains Mono) draw as the font intends.
 	// Off by default; text outside ASCII, fallback glyphs, emoji and grapheme
-	// clusters keep the existing per-cell path.
+	// clusters keep the existing per-cell path. Bold and italic runs stay on
+	// the per-cell path so their style faces are used.
 	Ligatures bool
+	// BoldFont, ItalicFont and BoldItalicFont select alternate style faces.
+	// Empty data leaves the style to the primary face.
+	BoldFont       StyleFont
+	ItalicFont     StyleFont
+	BoldItalicFont StyleFont
 }
 
 // New creates a renderer using the embedded Go Mono font at fontPx device
@@ -353,31 +375,43 @@ func NewWithOptions(opts Options) (*Renderer, error) {
 		_ = face.Close()
 		return nil, err
 	}
+	boldFace, italicFace, boldItalicFace, err := parseStyleFaces(opts, fontPx)
+	if err != nil {
+		_ = face.Close()
+		for _, fb := range fallbackFaces {
+			_ = fb.Close()
+		}
+		return nil, err
+	}
 
 	r := &Renderer{
-		fontPx:        fontPx,
-		font:          f,
-		face:          face,
-		fallbackFaces: fallbackFaces,
-		fallbackFonts: fallbackFonts,
-		runeFace:      make(map[rune]font.Face),
-		colorGlyph:    opts.ColorGlyph,
-		invalidate:    opts.Invalidate,
-		colorGlyphs:   make(map[glyphKey]*image.RGBA),
-		colorMiss:     make(map[glyphKey]struct{}),
-		colorPending:  make(map[glyphKey]bool),
-		ascent:        ascent,
-		cellW:         cellW,
-		cellH:         cellH,
-		lastCursorY:   -1,
-		glyphs:        make(map[glyphKey]*image.Alpha),
-		glyphLRU:      list.New(),
-		glyphElems:    make(map[glyphKey]*list.Element),
-		uniforms:      make(map[color.NRGBA]*image.Uniform),
-		imageCache:    make(map[scaledImageKey]*list.Element),
-		imageLRU:      list.New(),
-		imageLimit:    maxScaledImageBytes,
-		lig:           lig,
+		fontPx:         fontPx,
+		font:           f,
+		face:           face,
+		boldFace:       boldFace,
+		italicFace:     italicFace,
+		boldItalicFace: boldItalicFace,
+		fallbackFaces:  fallbackFaces,
+		fallbackFonts:  fallbackFonts,
+		runeFace:       make(map[rune]font.Face),
+		runeStyleFace:  make(map[faceKey]faceChoice),
+		colorGlyph:     opts.ColorGlyph,
+		invalidate:     opts.Invalidate,
+		colorGlyphs:    make(map[glyphKey]*image.RGBA),
+		colorMiss:      make(map[glyphKey]struct{}),
+		colorPending:   make(map[glyphKey]bool),
+		ascent:         ascent,
+		cellW:          cellW,
+		cellH:          cellH,
+		lastCursorY:    -1,
+		glyphs:         make(map[glyphKey]*image.Alpha),
+		glyphLRU:       list.New(),
+		glyphElems:     make(map[glyphKey]*list.Element),
+		uniforms:       make(map[color.NRGBA]*image.Uniform),
+		imageCache:     make(map[scaledImageKey]*list.Element),
+		imageLRU:       list.New(),
+		imageLimit:     maxScaledImageBytes,
+		lig:            lig,
 	}
 	if r.colorGlyph != nil && r.invalidate != nil {
 		r.colorCh = make(chan colorJob, 64)
@@ -395,6 +429,12 @@ func (r *Renderer) Close() error {
 		err = r.face.Close()
 		r.face = nil
 	}
+	for _, sf := range []*styleFace{r.boldFace, r.italicFace, r.boldItalicFace} {
+		if sf != nil && sf.face != nil {
+			_ = sf.face.Close()
+		}
+	}
+	r.boldFace, r.italicFace, r.boldItalicFace = nil, nil, nil
 	for _, face := range r.fallbackFaces {
 		_ = face.Close()
 	}

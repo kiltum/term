@@ -151,6 +151,7 @@ func (r *Renderer) drawRow(y int, st *rowDraw) {
 				alpha = 140
 			}
 			bold := c.Attr&vt.AttrBold != 0
+			italic := c.Attr&vt.AttrItalic != 0
 			if covered {
 				if runStart >= 0 && r.lig != nil {
 					run := r.lig.runs[runStart]
@@ -163,7 +164,7 @@ func (r *Renderer) drawRow(y int, st *rowDraw) {
 					})
 				}
 			} else if !r.drawColorGlyph(ch, text, w, rect) {
-				r.drawGlyph(ch, text, w, rect, fg, alpha, bold)
+				r.drawGlyph(ch, text, w, rect, fg, alpha, bold, italic)
 			}
 		}
 

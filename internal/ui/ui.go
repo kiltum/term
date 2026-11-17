@@ -50,6 +50,11 @@ type Options struct {
 	// FontData selects a custom font; nil uses the embedded Go Mono.
 	FontData  []byte
 	FontIndex int
+	// FontBold/FontItalic/FontBoldItalic select style faces. Empty data uses
+	// the primary face for that style.
+	FontBold       render.StyleFont
+	FontItalic     render.StyleFont
+	FontBoldItalic render.StyleFont
 	// LineHeight multiplies the font's natural line height (0 or 1 = natural).
 	LineHeight float64
 	// Ligatures enables OpenType shaping for printable ASCII runs.

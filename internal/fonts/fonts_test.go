@@ -225,3 +225,52 @@ func TestResolveFamilyIgnoredWhenFileSet(t *testing.T) {
 		t.Fatalf("family = %q, want Go Mono", got)
 	}
 }
+
+func TestSubfamilyStyle(t *testing.T) {
+	cases := map[string]Style{
+		"":                StyleRegular,
+		"Regular":         StyleRegular,
+		"Bold":            StyleBold,
+		"SemiBold":        StyleBold,
+		"Italic":          StyleItalic,
+		"Oblique":         StyleItalic,
+		"Bold Italic":     StyleBoldItalic,
+		"BoldOblique":     StyleBoldItalic,
+		"Condensed Light": StyleRegular,
+	}
+	for sub, want := range cases {
+		if got := subfamilyStyle(sub); got != want {
+			t.Errorf("subfamilyStyle(%q) = %v, want %v", sub, got, want)
+		}
+	}
+}
+
+func TestResolveStyleMissingFaceIsNotAnError(t *testing.T) {
+	root := t.TempDir()
+	writeFont(t, root, "gomono.ttf") // Go Mono has only a regular face here.
+
+	if _, found, err := ResolveDirsStyle("Go Mono", StyleBold, []string{root}); err != nil || found {
+		t.Fatalf("bold Go Mono = found %v, err %v; want no face and no error", found, err)
+	}
+	if _, _, err := ResolveDirsStyle("Definitely Not Installed", StyleBold, []string{root}); err == nil {
+		t.Fatal("an unknown family was accepted")
+	}
+}
+
+func TestResolveStyleInstalledMenloFaces(t *testing.T) {
+	if _, err := os.Stat("/System/Library/Fonts/Menlo.ttc"); err != nil {
+		t.Skip("Menlo is not installed")
+	}
+	for _, style := range []Style{StyleBold, StyleItalic, StyleBoldItalic} {
+		face, found, err := ResolveStyle("Menlo", "", 0, style)
+		if err != nil {
+			t.Fatalf("%v: %v", style, err)
+		}
+		if !found {
+			t.Fatalf("%v: Menlo style face not found", style)
+		}
+		if face.Index < 0 || len(face.Data) == 0 {
+			t.Fatalf("%v: invalid face %+v", style, face)
+		}
+	}
+}

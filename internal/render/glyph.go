@@ -31,9 +31,118 @@ func loadFont() (*opentype.Font, error) {
 }
 
 type glyphKey struct {
-	text  string
-	r     rune
-	cells int
+	text   string
+	r      rune
+	cells  int
+	bold   bool
+	italic bool
+}
+
+// styleFace is one parsed alternate face for styled text.
+type styleFace struct {
+	font *opentype.Font
+	face font.Face
+}
+
+// faceKey identifies a styled first rune in the face cache.
+type faceKey struct {
+	ch     rune
+	bold   bool
+	italic bool
+}
+
+// faceChoice is the face serving a styled cell. syntheticBold is set when the
+// primary or fallback face is used for bold text and the second-pass
+// thickening should be applied.
+type faceChoice struct {
+	face          font.Face
+	syntheticBold bool
+}
+
+// parseStyleFaces parses the optional bold, italic and bold-italic faces. It
+// closes every face it created if a later style is malformed.
+func parseStyleFaces(opts Options, fontPx int) (bold, italic, boldItalic *styleFace, err error) {
+	var created []*styleFace
+	closeAll := func() {
+		for _, sf := range created {
+			if sf != nil && sf.face != nil {
+				_ = sf.face.Close()
+			}
+		}
+	}
+	parse := func(s StyleFont) (*styleFace, error) {
+		if len(s.Data) == 0 {
+			if s.Index != 0 {
+				return nil, fmt.Errorf("render: style font index %d out of range for an empty font", s.Index)
+			}
+			return nil, nil
+		}
+		f, err := parseFont(s.Data, s.Index)
+		if err != nil {
+			return nil, err
+		}
+		face, err := opentype.NewFace(f, &opentype.FaceOptions{
+			Size:    float64(fontPx),
+			DPI:     72,
+			Hinting: font.HintingFull,
+		})
+		if err != nil {
+			return nil, err
+		}
+		sf := &styleFace{font: f, face: face}
+		created = append(created, sf)
+		return sf, nil
+	}
+	if bold, err = parse(opts.BoldFont); err != nil {
+		closeAll()
+		return nil, nil, nil, err
+	}
+	if italic, err = parse(opts.ItalicFont); err != nil {
+		closeAll()
+		return nil, nil, nil, err
+	}
+	if boldItalic, err = parse(opts.BoldItalicFont); err != nil {
+		closeAll()
+		return nil, nil, nil, err
+	}
+	return bold, italic, boldItalic, nil
+}
+
+func (r *Renderer) drawGlyph(ch rune, text string, cells int, dst image.Rectangle, fg color.NRGBA, alpha uint8, bold, italic bool) {
+	key := glyphKey{text: text, r: ch, cells: cells, bold: bold, italic: italic}
+	mask, ok := r.glyphs[key]
+	if ok {
+		if elem := r.glyphElems[key]; elem != nil {
+			r.glyphLRU.MoveToFront(elem)
+		}
+	} else {
+		choice := faceChoice{face: r.face, syntheticBold: bold}
+		if probe := firstRune(ch, text); probe != 0 {
+			choice = r.faceForStyle(probe, bold, italic)
+		}
+		mask = r.rasterize(choice.face, text, ch, cells)
+		if len(r.glyphs) >= maxGlyphs {
+			if back := r.glyphLRU.Back(); back != nil {
+				old := back.Value.(glyphKey)
+				delete(r.glyphs, old)
+				delete(r.glyphElems, old)
+				r.glyphLRU.Remove(back)
+			}
+		}
+		r.glyphs[key] = mask
+		r.glyphElems[key] = r.glyphLRU.PushFront(key)
+	}
+
+	if alpha < 255 {
+		fg.A = uint8(uint16(fg.A) * uint16(alpha) / 255)
+	}
+	src := r.uniform(fg)
+	rect := image.Rect(dst.Min.X, dst.Min.Y, dst.Min.X+mask.Bounds().Dx(), dst.Min.Y+r.cellH)
+	draw.DrawMask(r.img, rect, src, image.Point{}, mask, image.Point{}, draw.Over)
+	if choice := r.faceForStyle(firstRune(ch, text), bold, italic); choice.syntheticBold {
+		boldRect := image.Rect(rect.Min.X+1, rect.Min.Y, rect.Max.X+1, rect.Max.Y)
+		draw.DrawMask(r.img, boldRect, src, image.Point{}, mask, image.Point{}, draw.Over)
+	}
 }
 
 // parseFallbackFonts parses the fallback chain at fontPx. It closes any faces
@@ -101,43 +210,6 @@ func parseFont(data []byte, index int) (*opentype.Font, error) {
 	return f, nil
 }
 
-func (r *Renderer) drawGlyph(ch rune, text string, cells int, dst image.Rectangle, fg color.NRGBA, alpha uint8, bold bool) {
-	key := glyphKey{text: text, r: ch, cells: cells}
-	mask, ok := r.glyphs[key]
-	if ok {
-		if elem := r.glyphElems[key]; elem != nil {
-			r.glyphLRU.MoveToFront(elem)
-		}
-	} else {
-		face := r.face
-		if probe := firstRune(ch, text); probe != 0 {
-			face = r.faceFor(probe)
-		}
-		mask = r.rasterize(face, text, ch, cells)
-		if len(r.glyphs) >= maxGlyphs {
-			if back := r.glyphLRU.Back(); back != nil {
-				old := back.Value.(glyphKey)
-				delete(r.glyphs, old)
-				delete(r.glyphElems, old)
-				r.glyphLRU.Remove(back)
-			}
-		}
-		r.glyphs[key] = mask
-		r.glyphElems[key] = r.glyphLRU.PushFront(key)
-	}
-
-	if alpha < 255 {
-		fg.A = uint8(uint16(fg.A) * uint16(alpha) / 255)
-	}
-	src := r.uniform(fg)
-	rect := image.Rect(dst.Min.X, dst.Min.Y, dst.Min.X+mask.Bounds().Dx(), dst.Min.Y+r.cellH)
-	draw.DrawMask(r.img, rect, src, image.Point{}, mask, image.Point{}, draw.Over)
-	if bold {
-		boldRect := image.Rect(rect.Min.X+1, rect.Min.Y, rect.Max.X+1, rect.Max.Y)
-		draw.DrawMask(r.img, boldRect, src, image.Point{}, mask, image.Point{}, draw.Over)
-	}
-}
-
 // covered reports whether the primary or a fallback monochrome font has a
 // glyph for ch.
 func (r *Renderer) covered(ch rune) bool {
@@ -186,6 +258,53 @@ func (r *Renderer) faceFor(ch rune) font.Face {
 	}
 	r.runeFace[ch] = face
 	return face
+}
+
+// faceForStyle returns the face and synthetic-bold decision for a styled
+// first rune. A real style face is used when it covers the rune; otherwise the
+// regular/fallback face is used and bold text keeps the second-pass
+// thickening.
+func (r *Renderer) faceForStyle(ch rune, bold, italic bool) faceChoice {
+	if !bold && !italic {
+		return faceChoice{face: r.face}
+	}
+	key := faceKey{ch: ch, bold: bold, italic: italic}
+	if choice, ok := r.runeStyleFace[key]; ok {
+		return choice
+	}
+	choice := faceChoice{face: r.face, syntheticBold: bold}
+	if sf := r.styleFaceFor(bold, italic); sf != nil && hasGlyph(sf.font, ch) {
+		realBold := sf == r.boldFace || sf == r.boldItalicFace
+		choice = faceChoice{face: sf.face, syntheticBold: bold && !realBold}
+	} else {
+		choice.face = r.faceFor(ch)
+	}
+	if len(r.runeStyleFace) >= maxGlyphs {
+		clear(r.runeStyleFace)
+	}
+	r.runeStyleFace[key] = choice
+	return choice
+}
+
+// styleFaceFor picks the closest configured style face. Bold-italic falls back
+// to bold, then italic, then the primary face.
+func (r *Renderer) styleFaceFor(bold, italic bool) *styleFace {
+	switch {
+	case bold && italic:
+		if r.boldItalicFace != nil {
+			return r.boldItalicFace
+		}
+		if r.boldFace != nil {
+			return r.boldFace
+		}
+		return r.italicFace
+	case bold:
+		return r.boldFace
+	case italic:
+		return r.italicFace
+	default:
+		return nil
+	}
 }
 
 // hasGlyph reports whether f has a real glyph for r. Glyph index zero is the
