@@ -1,10 +1,11 @@
 # Architecture — M6 headless core and clients
 
-> **Status: M6 foundation implemented; UI cutover pending.** The new
-> protocol, core workspace, transport, pane worker process, server and client
-> mirror exist and have headless integration tests. The default `term` UI still
-> runs the v1 in-process architecture until the client UI is cut over. The v1
-> implementation is preserved in
+> **Status: M6 foundation and first Gio client implemented.** The default
+> `term` launch now starts/attaches to the core, renders through the client
+> mirror and detaches on window close. Feature parity (selection/copy, mouse
+> reporting, search, clipboard/notification policy, images, reload) is still
+> moving onto the client path; `TERM_LEGACY_UI=1` keeps the v1 in-process window
+> available. The v1 implementation is preserved in
 > [archive/ARCHITECTURE-v1-in-process.md](archive/ARCHITECTURE-v1-in-process.md)
 > for parser, renderer, snapshot, image and configuration details that M6
 > reuses. This document is the review target for the rewrite; see

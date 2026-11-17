@@ -1,0 +1,496 @@
+package clientui
+
+import (
+	"fmt"
+	"image"
+	"image/color"
+	"image/draw"
+	"log/slog"
+	"slices"
+	"time"
+
+	"gioui.org/layout"
+	"gioui.org/op"
+	"gioui.org/op/paint"
+	"golang.org/x/image/font"
+	"golang.org/x/image/font/gofont/gomono"
+	"golang.org/x/image/font/opentype"
+	"golang.org/x/image/math/fixed"
+
+	"github.com/kiltum/term/internal/client"
+	"github.com/kiltum/term/internal/platform"
+	"github.com/kiltum/term/internal/protocol"
+	"github.com/kiltum/term/internal/render"
+	"github.com/kiltum/term/internal/ui"
+	"github.com/kiltum/term/vt"
+)
+
+const (
+	blinkHalf = 500 * time.Millisecond
+	// defaultTabBarHeight is the tab strip height in dp when more than one tab
+	// is open.
+	defaultTabBarHeight = 26
+	maxFontPx           = 400
+)
+
+// colorGlyphFunc rasterises one emoji cluster into a width x height image.
+type colorGlyphFunc func(text string, width, height int) (image.Image, bool)
+
+// makeColorGlyph wraps the platform rasteriser unless the caller supplied one.
+func makeColorGlyph(opts ui.Options) colorGlyphFunc {
+	if opts.ColorGlyph != nil {
+		return opts.ColorGlyph
+	}
+	family := opts.EmojiFont
+	return func(text string, width, height int) (image.Image, bool) {
+		return platform.ColorGlyph(text, width, height, family)
+	}
+}
+
+func rgbOf(c vt.Color) (uint8, uint8, uint8, bool) {
+	if c.Mode == vt.ColorRGB {
+		return c.R, c.G, c.B, true
+	}
+	return 0, 0, 0, false
+}
+
+func chromeBackground(c vt.Color) color.NRGBA {
+	if r, g, b, ok := rgbOf(c); ok {
+		return color.NRGBA{R: r, G: g, B: b, A: 255}
+	}
+	return color.NRGBA{R: 0x1a, G: 0x1a, B: 0x1a, A: 255}
+}
+
+func chromeForeground(c vt.Color) color.NRGBA {
+	if r, g, b, ok := rgbOf(c); ok {
+		return color.NRGBA{R: r, G: g, B: b, A: 255}
+	}
+	return color.NRGBA{R: 0xe5, G: 0xe5, B: 0xe5, A: 255}
+}
+
+func selectionNRGBA(c vt.Color) color.NRGBA {
+	if r, g, b, ok := rgbOf(c); ok {
+		return color.NRGBA{R: r, G: g, B: b, A: 255}
+	}
+	return color.NRGBA{}
+}
+
+// baseColors resolves the client-side base theme used to fill the parts of a
+// pane the core has not overridden.
+func baseColors(opts ui.Options) client.Colors {
+	bg := chromeBackground(opts.BackgroundColor)
+	fg := chromeForeground(opts.ForegroundColor)
+	return client.Colors{
+		BaseFG:      vt.RGBColor(fg.R, fg.G, fg.B),
+		BaseBG:      vt.RGBColor(bg.R, bg.G, bg.B),
+		BaseCursor:  vt.RGBColor(fg.R, fg.G, fg.B),
+		BasePalette: vt.DefaultPalette(),
+	}
+}
+
+// queryBaseline is the controller's answer to application color queries. It
+// mirrors baseColors: the configured foreground/background and the default
+// xterm palette.
+func queryBaseline(opts ui.Options) protocol.QueryBaseline {
+	bg := chromeBackground(opts.BackgroundColor)
+	fg := chromeForeground(opts.ForegroundColor)
+	palette := vt.DefaultPalette()
+	q := protocol.QueryBaseline{
+		Foreground: protocol.RGB{R: fg.R, G: fg.G, B: fg.B},
+		Background: protocol.RGB{R: bg.R, G: bg.G, B: bg.B},
+		Cursor:     protocol.RGB{R: fg.R, G: fg.G, B: fg.B},
+	}
+	for i := range palette {
+		c := palette[i]
+		q.Palette[i] = protocol.RGB{R: c.R, G: c.G, B: c.B}
+	}
+	return q
+}
+
+func blend(a, b color.NRGBA, t float64) color.NRGBA {
+	mix := func(x, y uint8) uint8 {
+		return uint8(float64(x)*(1-t) + float64(y)*t + 0.5)
+	}
+	return color.NRGBA{R: mix(a.R, b.R), G: mix(a.G, b.G), B: mix(a.B, b.B), A: 255}
+}
+
+// paneFontPx resolves the focused pane's device-pixel font size. The
+// configured size is shared; fontZoom is per pane.
+func paneFontPx(gtx layout.Context, opts ui.Options, p *paneState) int {
+	zoom := 0
+	if p != nil {
+		zoom = p.fontZoom
+	}
+	px := gtx.Sp(opts.FontSize) + zoom
+	if px < 6 {
+		px = 6
+	}
+	if px > maxFontPx {
+		px = maxFontPx
+	}
+	return px
+}
+
+// ensureRenderer creates or recreates p's renderer for px device pixels. A
+// failed rebuild keeps the previous renderer; a failure with no renderer is a
+// startup error.
+func (st *clientState) ensureRenderer(p *paneState, px int) error {
+	if p.rnd != nil && p.renderPx == px {
+		return nil
+	}
+	rnd, err := render.NewWithOptions(render.Options{
+		FontPx:         px,
+		FontData:       st.opts.FontData,
+		FontIndex:      st.opts.FontIndex,
+		BoldFont:       st.opts.FontBold,
+		ItalicFont:     st.opts.FontItalic,
+		BoldItalicFont: st.opts.FontBoldItalic,
+		FallbackFonts:  st.opts.FallbackFonts,
+		ColorGlyph:     st.colorGlyph,
+		Ligatures:      st.opts.Ligatures,
+		Invalidate:     st.invalidate,
+		LineHeight:     st.opts.LineHeight,
+	})
+	if err != nil {
+		if p.rnd == nil {
+			return err
+		}
+		slog.Warn("clientui: renderer rebuild failed; keeping previous", "err", err, "font_px", px)
+		p.renderPx = px
+		p.viewportDirty = true
+		return nil
+	}
+	old := p.rnd
+	p.rnd = rnd
+	p.renderPx = px
+	p.viewportDirty = true
+	if old != nil {
+		_ = old.Close()
+	}
+	return nil
+}
+
+// invalidate wakes the Gio window from a background goroutine. It is safe after
+// the window has closed.
+func (st *clientState) invalidate() {
+	select {
+	case <-st.done:
+		return
+	default:
+	}
+	if st.win != nil {
+		st.win.Invalidate()
+	}
+}
+
+// draw paints the content background, the active tab's panes and the tab bar.
+func (st *clientState) draw(gtx layout.Context) {
+	paint.Fill(gtx.Ops, chromeBackground(st.opts.BackgroundColor))
+	tab := st.activeTabState()
+	if tab == nil {
+		return
+	}
+	for _, p := range tab.panes() {
+		st.drawPane(gtx, p, st.focused && p == tab.active)
+	}
+	st.paintTabBar(gtx)
+}
+
+// drawPane draws one pane's renderer image at its layout rectangle.
+func (st *clientState) drawPane(gtx layout.Context, p *paneState, focused bool) {
+	if p.rnd == nil || p.mirror == nil || p.rect.Empty() {
+		// A pane with no drawable rectangle still receives damage; fold it into
+		// a full repaint so it cannot grow without bound.
+		p.coalesceDamage()
+		return
+	}
+	d := p.takeDamage()
+	cur := p.mirror.Cursor()
+	blinkOn := true
+	if focused && cur.Blink && cur.Visible && p.scrollOffset == 0 && !p.mirror.Modes().SynchronizedOutput {
+		blinkOn = blinkPhase(gtx.Now)
+		gtx.Execute(op.InvalidateCmd{At: nextBlink(gtx.Now)})
+	}
+	view := render.View{
+		ScrollOffset:   p.scrollOffset,
+		CursorOn:       blinkOn,
+		CursorHollow:   !focused,
+		SelectionColor: st.selectionColor,
+	}
+	p.rnd.Draw(p.mirror, d, view)
+	off := op.Offset(p.rect.Min).Push(gtx.Ops)
+	paint.NewImageOp(p.rnd.Image()).Add(gtx.Ops)
+	paint.PaintOp{}.Add(gtx.Ops)
+	off.Pop()
+}
+
+func blinkPhase(now time.Time) bool {
+	return (now.UnixNano()/int64(blinkHalf))%2 == 0
+}
+
+func nextBlink(now time.Time) time.Time {
+	n := now.UnixNano()/int64(blinkHalf) + 1
+	return time.Unix(0, n*int64(blinkHalf))
+}
+
+// --- tab bar ---------------------------------------------------------------
+
+type tabBarCache struct {
+	img      *image.RGBA
+	width    int
+	height   int
+	active   int
+	fontPx   int
+	bg       color.NRGBA
+	fg       color.NRGBA
+	activeBG color.NRGBA
+	accent   color.NRGBA
+	labels   []string
+	valid    bool
+}
+
+// tabFaceCache keeps the parsed tab-label font alive alongside its face.
+type tabFaceCache struct {
+	face font.Face
+	font *opentype.Font
+	px   int
+}
+
+func (st *clientState) closeTabFace() {
+	if st.tabFace.face != nil {
+		_ = st.tabFace.face.Close()
+	}
+	st.tabFace = tabFaceCache{}
+}
+
+// ensureTabFace parses the configured tab-bar font at px device pixels. A nil
+// face means tabs render without labels but the strip chrome still draws.
+func (st *clientState) ensureTabFace(px int) font.Face {
+	if st.tabFace.face != nil && st.tabFace.px == px {
+		return st.tabFace.face
+	}
+	st.closeTabFace()
+	data := st.opts.TabBar.FontData
+	var (
+		f   *opentype.Font
+		err error
+	)
+	if len(data) == 0 {
+		f, err = opentype.Parse(gomono.TTF)
+	} else {
+		var coll *opentype.Collection
+		coll, err = opentype.ParseCollection(data)
+		if err == nil {
+			idx := st.opts.TabBar.FontIndex
+			if idx < 0 || idx >= coll.NumFonts() {
+				err = fmt.Errorf("tab bar font index %d out of range (%d face(s))", idx, coll.NumFonts())
+			} else {
+				f, err = coll.Font(idx)
+			}
+		}
+	}
+	if err != nil {
+		slog.Warn("clientui: tab bar font", "err", err)
+		return nil
+	}
+	face, err := opentype.NewFace(f, &opentype.FaceOptions{
+		Size:    float64(px),
+		DPI:     72,
+		Hinting: font.HintingFull,
+	})
+	if err != nil {
+		slog.Warn("clientui: tab bar font face", "err", err)
+		return nil
+	}
+	st.tabFace = tabFaceCache{face: face, font: f, px: px}
+	return face
+}
+
+func (st *clientState) tabBarFontPx(gtx layout.Context) int {
+	if size := st.opts.TabBar.FontSize; size > 0 {
+		return max(6, gtx.Sp(size))
+	}
+	return max(9, int(float64(st.tabBarH)*0.55))
+}
+
+type tabStyle struct {
+	bg       color.NRGBA
+	fg       color.NRGBA
+	activeBG color.NRGBA
+	accent   color.NRGBA
+	fontPx   int
+}
+
+func (st *clientState) tabStyle() tabStyle {
+	bg := chromeBackground(st.opts.BackgroundColor)
+	if c := st.opts.TabBar.Background; c.Mode == vt.ColorRGB {
+		bg = color.NRGBA{R: c.R, G: c.G, B: c.B, A: 255}
+	}
+	fg := chromeForeground(st.opts.ForegroundColor)
+	if c := st.opts.TabBar.Foreground; c.Mode == vt.ColorRGB {
+		fg = color.NRGBA{R: c.R, G: c.G, B: c.B, A: 255}
+	}
+	activeBG := blend(bg, color.NRGBA{R: 0xff, G: 0xff, B: 0xff, A: 255}, 0.10)
+	if c := st.opts.TabBar.ActiveBackground; c.Mode == vt.ColorRGB {
+		activeBG = color.NRGBA{R: c.R, G: c.G, B: c.B, A: 255}
+	}
+	accent := color.NRGBA{R: 0x3b, G: 0x82, B: 0xf6, A: 255}
+	if c := st.opts.SelectionColor; c.Mode == vt.ColorRGB {
+		accent = color.NRGBA{R: c.R, G: c.G, B: c.B, A: 255}
+	}
+	if c := st.opts.TabBar.Accent; c.Mode == vt.ColorRGB {
+		accent = color.NRGBA{R: c.R, G: c.G, B: c.B, A: 255}
+	}
+	return tabStyle{bg: bg, fg: fg, activeBG: activeBG, accent: accent}
+}
+
+func tabLabels(tabs []*tabState) []string {
+	labels := make([]string, len(tabs))
+	for i, t := range tabs {
+		if t.active != nil {
+			if title := t.active.mirror.Title(); title != "" {
+				labels[i] = title
+				continue
+			}
+		}
+		labels[i] = "Terminal"
+	}
+	return labels
+}
+
+// tabWidth returns the device-pixel width of one tab. Tabs share the window
+// width until they would exceed the height-derived cap, then keep a legible
+// minimum.
+func tabWidth(width, height, count int) int {
+	if count <= 0 {
+		return 0
+	}
+	tabW := width / count
+	if capW := height * 9; tabW > capW {
+		tabW = capW
+	}
+	if tabW < 24 {
+		tabW = 24
+	}
+	return tabW
+}
+
+func (st *clientState) tabAt(x, width int) int {
+	n := len(st.tabs)
+	if n == 0 || width <= 0 || x < 0 {
+		return -1
+	}
+	tabW := tabWidth(width, st.tabBarH, n)
+	if tabW <= 0 {
+		return -1
+	}
+	idx := x / tabW
+	if idx >= n {
+		return -1
+	}
+	return idx
+}
+
+// paintTabBar composites the strip at the top of the window. This cut does not
+// scroll the strip horizontally; tabs beyond the bar width are clipped.
+func (st *clientState) paintTabBar(gtx layout.Context) {
+	width := gtx.Constraints.Max.X
+	if st.tabBarH <= 0 || width <= 0 || len(st.tabs) <= 1 {
+		return
+	}
+	labels := tabLabels(st.tabs)
+	style := st.tabStyle()
+	style.fontPx = st.tabBarFontPx(gtx)
+	cache := &st.tabBar
+	needs := !cache.valid || cache.width != width || cache.height != st.tabBarH ||
+		cache.active != st.activeTab || cache.fontPx != style.fontPx ||
+		cache.bg != style.bg || cache.fg != style.fg ||
+		cache.activeBG != style.activeBG || cache.accent != style.accent ||
+		!slices.Equal(cache.labels, labels)
+	if needs {
+		face := st.ensureTabFace(style.fontPx)
+		cache.img = renderTabBar(width, st.tabBarH, labels, st.activeTab, face, style)
+		cache.width, cache.height = width, st.tabBarH
+		cache.active, cache.fontPx = st.activeTab, style.fontPx
+		cache.bg, cache.fg = style.bg, style.fg
+		cache.activeBG, cache.accent = style.activeBG, style.accent
+		cache.labels = slices.Clone(labels)
+		cache.valid = true
+	}
+	paint.NewImageOp(cache.img).Add(gtx.Ops)
+	paint.PaintOp{}.Add(gtx.Ops)
+}
+
+// renderTabBar draws a simple strip: one equal-width cell per tab, an accent
+// bar under the active tab and a left-aligned label.
+func renderTabBar(width, height int, labels []string, active int, face font.Face, style tabStyle) *image.RGBA {
+	if width < 1 {
+		width = 1
+	}
+	if height < 1 {
+		height = 1
+	}
+	img := image.NewRGBA(image.Rect(0, 0, width, height))
+	inactive := blend(style.bg, color.NRGBA{R: 0xff, G: 0xff, B: 0xff, A: 255}, 0.035)
+	draw.Draw(img, img.Bounds(), image.NewUniform(inactive), image.Point{}, draw.Src)
+	if len(labels) == 0 {
+		return img
+	}
+	tabW := tabWidth(width, height, len(labels))
+	if tabW <= 0 {
+		return img
+	}
+	pad := max(6, height/4)
+	bounds := img.Bounds()
+	paintRect := func(r image.Rectangle, c color.NRGBA) {
+		if r = r.Intersect(bounds); !r.Empty() {
+			draw.Draw(img, r, image.NewUniform(c), image.Point{}, draw.Src)
+		}
+	}
+	for i, label := range labels {
+		x := i * tabW
+		if x >= width {
+			break
+		}
+		end := min(x+tabW, width)
+		if end <= 0 {
+			continue
+		}
+		if i == active {
+			paintRect(image.Rect(x, 0, end, height), style.activeBG)
+			bar := max(2, height/13)
+			paintRect(image.Rect(x, height-bar, end, height), style.accent)
+		}
+		if i > 0 {
+			paintRect(image.Rect(x, 0, x+1, height), style.bg)
+		}
+		if face == nil {
+			continue
+		}
+		labelColor := style.fg
+		if i != active {
+			labelColor = blend(style.fg, style.bg, 0.35)
+		}
+		drawer := font.Drawer{Dst: img, Src: image.NewUniform(labelColor), Face: face}
+		maxW := end - x - 2*pad
+		text := label
+		for len(text) > 0 && drawer.MeasureString(text).Round() > maxW {
+			r := []rune(text)
+			if len(r) <= 1 {
+				text = ""
+				break
+			}
+			text = string(r[:len(r)-1])
+		}
+		if text == "" {
+			continue
+		}
+		m := face.Metrics()
+		ascent := m.Ascent.Ceil()
+		descent := m.Descent.Ceil()
+		baseline := (height-(ascent+descent))/2 + ascent
+		drawer.Dot = fixed.P(x+pad, baseline)
+		drawer.DrawString(text)
+	}
+	return img
+}

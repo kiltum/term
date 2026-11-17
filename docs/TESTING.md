@@ -368,6 +368,8 @@ independently; they are not wired into `cmd/term` yet.
 - `internal/server` — local core listener, workspace dispatch, worker
   supervision and process spawn.
 - `internal/workerproc` — hidden worker-process loop and frame/event pump.
+- `internal/clientui` — first Gio client: core attach, topology/layout,
+  snapshots/damage, input, tab strip, scrollback fetching and detach semantics.
 - `cmd/term __core` / `__worker` — hidden local roles used by the new
   architecture; the default window path is still v1.
 - `vt` now tracks application-set palette/default colors, cursor style and

@@ -174,9 +174,14 @@ The v1 implementation is preserved in
   pane/worker streams), pure core workspace, per-pane worker process, core
   server, client mirror and hidden `__core`/`__worker` roles. Headless
   core→worker→client tests receive real shell output.
-- [ ] Gio client cutover: attach the window/input/renderer to a core session;
-  detach/reattach, tabs/splits, resize and policy effects; keep the old path
-  available until parity.
+- [x] First Gio client: default launch starts/attaches to the core, renders
+  snapshots/damage with its own fonts, handles input, tabs/splits, resize,
+  scrollback fetching, title/bell and detaches without killing sessions.
+  `TERM_LEGACY_UI=1` keeps the v1 path.
+- [ ] Client parity: selection/copy, clipboard paste, mouse reporting,
+  scrollback search, notification/OSC 52 policy, inline images/sixel, OSC 22/50,
+  background images, synchronized-output batching, config reload, extra windows
+  and the macOS physical-key chord monitor.
 - [ ] Core lifecycle: per-user socket, detached spawn, stale-socket recovery,
   version handshake, auto-exit when no sessions remain.
 - [ ] Workspace model: sessions, tabs, split tree, ratios, active pane,

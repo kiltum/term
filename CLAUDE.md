@@ -11,10 +11,11 @@ items are future.
 
 ## M6 architecture redesign (design phase)
 
-The code still implements the v1 in-process model. The accepted target is a
-headless per-user core, one worker process per pane and UI clients that render a
-session with their own fonts, theme and policy. **Read the design before
-touching session/UI ownership:**
+The default launch now uses the M6 core/worker/Gio-client path; the v1
+in-process window remains behind `TERM_LEGACY_UI=1` while client parity lands.
+The accepted target is a headless per-user core, one worker process per pane and
+UI clients that render a session with their own fonts, theme and policy. **Read
+the design before touching session/UI ownership:**
 
 - @docs/ARCHITECTURE.md — target architecture (status: design, not implemented)
 - @docs/design/CORE-PROTOCOL.md — TERM-IPC/1 wire contract

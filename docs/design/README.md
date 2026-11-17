@@ -1,9 +1,11 @@
 # M6 design documents
 
-Status: **foundation implemented; UI cutover pending.** The transport,
-protocol, core workspace, pane worker process, server and client mirror are in
-the tree with headless tests. The default UI still runs the v1 in-process
-architecture. These documents remain the target contract.
+Status: **foundation and first Gio client implemented.** The default `term`
+launch now uses the core/worker/client path. The first client supports attach,
+detach/reattach, tabs/splits, rendering, input, resize, scrollback fetching,
+bell/title and font zoom; selection/copy, mouse reporting, search, clipboard
+policy, notifications, images and reload are the next parity slice.
+`TERM_LEGACY_UI=1` keeps the v1 in-process window available.
 
 | Document | Purpose | Status |
 |---|---|---|

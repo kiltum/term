@@ -11,10 +11,13 @@ A GPU-accelerated terminal emulator written in Go, targeting macOS first.
 > screen features pass. Recorded benchmarks live in `benchmarks/`, and `make
 > package` builds a universal unsigned macOS `.app`. macOS developer polish is
 > implemented: window padding/opacity/background images, per-pane font zoom and
-> per-style font families. The next major work is **M6**: a headless per-user
-> core with isolated pane workers and UI clients that render sessions with
-> their own fonts and policy. It is in design; the current tree remains the v1
-> in-process implementation. Developer ID signing/notarization and Linux
+> per-style font families. **M6 is now the default path**: `term` starts or
+> attaches to a headless per-user core, runs each pane in a worker process and
+> renders through a new Gio client whose window can close without killing the
+> session. The client is at first parity slice (terminal, tabs/splits, input,
+> resize, scrollback); selection/copy, mouse reporting, search, policy effects,
+> images and reload are still moving over. `TERM_LEGACY_UI=1` keeps the v1
+> in-process window available. Developer ID signing/notarization and Linux
 > packaging are paused. See [docs/ROADMAP.md](docs/ROADMAP.md).
 
 ## Goals

@@ -1,0 +1,573 @@
+package clientui
+
+import (
+	"image"
+	"io"
+	"reflect"
+	"testing"
+
+	"gioui.org/io/key"
+	"gioui.org/layout"
+
+	"github.com/kiltum/term/internal/client"
+	"github.com/kiltum/term/internal/input"
+	"github.com/kiltum/term/internal/keybind"
+	"github.com/kiltum/term/internal/protocol"
+	"github.com/kiltum/term/internal/ui"
+	"github.com/kiltum/term/vt"
+)
+
+type fakeConn struct {
+	sent []protocol.Message
+}
+
+func (f *fakeConn) Send(m protocol.Message) error {
+	f.sent = append(f.sent, m)
+	return nil
+}
+
+func (f *fakeConn) Read() (protocol.Message, error) { return nil, io.EOF }
+func (f *fakeConn) Close() error                    { return nil }
+
+func sampleTabs() []protocol.TabTopology {
+	return []protocol.TabTopology{
+		{
+			TabID: 10,
+			Root: protocol.TopologyNode{
+				NodeID:    1,
+				Direction: protocol.SplitRight,
+				Ratio:     5000,
+				Children:  []protocol.TopologyNode{{PaneID: 100}, {PaneID: 101}},
+			},
+			ActivePane: 101,
+		},
+		{
+			TabID:      20,
+			Root:       protocol.TopologyNode{PaneID: 200},
+			ActivePane: 200,
+		},
+	}
+}
+
+func TestApplyTopologyPreservesPanes(t *testing.T) {
+	st := newClientState(&fakeConn{}, ui.Options{})
+	st.applyTopology(sampleTabs(), 10)
+
+	if len(st.tabs) != 2 {
+		t.Fatalf("tabs = %d, want 2", len(st.tabs))
+	}
+	if st.activeTab != 0 {
+		t.Fatalf("activeTab = %d, want 0", st.activeTab)
+	}
+	if got := st.tabs[0].active; got == nil || got.id != 101 {
+		t.Fatalf("tab 0 active = %+v, want pane 101", got)
+	}
+	if len(st.panes) != 3 {
+		t.Fatalf("panes = %d, want 3", len(st.panes))
+	}
+	p100 := st.panes[100]
+	if p100 == nil {
+		t.Fatal("pane 100 missing")
+	}
+
+	// A topology update that keeps pane ids must reuse the same mirrors and
+	// renderers rather than rebuilding them.
+	st.applyTopology(sampleTabs(), 20)
+	if st.activeTab != 1 {
+		t.Fatalf("activeTab = %d, want 1", st.activeTab)
+	}
+	if st.panes[100] != p100 {
+		t.Fatal("pane 100 was rebuilt on topology update")
+	}
+	if got := st.tabs[0].active; got == nil || got.id != 101 {
+		t.Fatalf("tab 0 active = %+v, want pane 101", got)
+	}
+
+	// Dropping the second tab drops its pane.
+	st.applyTopology(sampleTabs()[:1], 10)
+	if len(st.panes) != 2 {
+		t.Fatalf("panes after removal = %d, want 2", len(st.panes))
+	}
+	if _, ok := st.panes[200]; ok {
+		t.Fatal("removed pane 200 still present")
+	}
+}
+
+func TestApplyTopologyFoldsExtraChildren(t *testing.T) {
+	st := newClientState(&fakeConn{}, ui.Options{})
+	tabs := []protocol.TabTopology{{
+		TabID: 1,
+		Root: protocol.TopologyNode{
+			NodeID:    1,
+			Direction: protocol.SplitDown,
+			Ratio:     3333,
+			Children: []protocol.TopologyNode{
+				{PaneID: 1}, {PaneID: 2}, {PaneID: 3},
+			},
+		},
+		ActivePane: 1,
+	}}
+	st.applyTopology(tabs, 1)
+	if got := len(st.tabs[0].panes()); got != 3 {
+		t.Fatalf("panes = %d, want 3", got)
+	}
+	if got := len(st.panes); got != 3 {
+		t.Fatalf("pane map = %d, want 3", got)
+	}
+}
+
+func TestApplyTopologyFallsBackWhenActiveTabUnknown(t *testing.T) {
+	st := newClientState(&fakeConn{}, ui.Options{})
+	st.applyTopology(sampleTabs(), 999)
+	if st.activeTab != 0 {
+		t.Fatalf("activeTab = %d, want 0", st.activeTab)
+	}
+}
+
+func TestLayoutSplitsByRatioWithGap(t *testing.T) {
+	st := newClientState(&fakeConn{}, ui.Options{})
+	st.applyTopology(sampleTabs()[:1], 10)
+	tab := st.tabs[0]
+	tab.layout(image.Rect(0, 0, 101, 50), 1)
+
+	first := tab.root.first.pane
+	second := tab.root.second.pane
+	if want := image.Rect(0, 0, 51, 50); first.rect != want {
+		t.Fatalf("first rect = %v, want %v", first.rect, want)
+	}
+	if want := image.Rect(52, 0, 101, 50); second.rect != want {
+		t.Fatalf("second rect = %v, want %v", second.rect, want)
+	}
+	if want := image.Rect(51, 0, 52, 50); tab.root.divider != want {
+		t.Fatalf("divider = %v, want %v", tab.root.divider, want)
+	}
+}
+
+func TestLayoutVerticalSplit(t *testing.T) {
+	st := newClientState(&fakeConn{}, ui.Options{})
+	tabs := []protocol.TabTopology{{
+		TabID: 1,
+		Root: protocol.TopologyNode{
+			NodeID:    2,
+			Direction: protocol.SplitDown,
+			Ratio:     2500,
+			Children:  []protocol.TopologyNode{{PaneID: 1}, {PaneID: 2}},
+		},
+		ActivePane: 1,
+	}}
+	st.applyTopology(tabs, 1)
+	st.tabs[0].layout(image.Rect(0, 0, 40, 101), 1)
+
+	first := st.tabs[0].root.first.pane
+	second := st.tabs[0].root.second.pane
+	if want := image.Rect(0, 0, 40, 25); first.rect != want {
+		t.Fatalf("first rect = %v, want %v", first.rect, want)
+	}
+	if want := image.Rect(0, 26, 40, 101); second.rect != want {
+		t.Fatalf("second rect = %v, want %v", second.rect, want)
+	}
+}
+
+func TestDirectionalFocus(t *testing.T) {
+	st := newClientState(&fakeConn{}, ui.Options{})
+	st.applyTopology(sampleTabs()[:1], 10)
+	tab := st.tabs[0]
+	tab.layout(image.Rect(0, 0, 101, 50), 1)
+
+	left := tab.root.first.pane
+	right := tab.root.second.pane
+	if got := tab.neighbourPane(left, 1, 0); got != right {
+		t.Fatalf("right neighbour = %+v, want %+v", got, right)
+	}
+	if got := tab.neighbourPane(right, -1, 0); got != left {
+		t.Fatalf("left neighbour = %+v, want %+v", got, left)
+	}
+	if got := tab.neighbourPane(left, 0, 1); got != nil {
+		t.Fatalf("down neighbour = %+v, want nil", got)
+	}
+}
+
+func TestRouteKeyCtrlD(t *testing.T) {
+	ev, ok, textKey := routeKey(key.Event{
+		Name:      key.Name("D"),
+		Modifiers: key.ModCtrl,
+		State:     key.Press,
+	}, vt.Modes{})
+	if !ok {
+		t.Fatal("Ctrl+D not routed")
+	}
+	if textKey {
+		t.Fatal("Ctrl+D reported as a text key")
+	}
+	if ev.Key != input.KeyRune || ev.Rune != 'd' || ev.Mods != input.Ctrl {
+		t.Fatalf("event = %+v, want rune d with Ctrl", ev)
+	}
+	if got := string(input.EncodeEvent(ev, vt.Modes{})); got != "\x04" {
+		t.Fatalf("encoded = %q, want 0x04", got)
+	}
+}
+
+func TestRouteKeyKittyReportAllKeys(t *testing.T) {
+	modes := vt.Modes{KittyKeyboardFlags: input.KittyReportAllKeys}
+	ev, ok, textKey := routeKey(key.Event{Name: key.Name("A"), State: key.Press}, modes)
+	if !ok || !textKey {
+		t.Fatalf("plain A routed=%v textKey=%v, want both true", ok, textKey)
+	}
+	if got := string(input.EncodeEvent(ev, modes)); got != "\x1b[97u" {
+		t.Fatalf("encoded = %q, want CSI 97 u", got)
+	}
+}
+
+func TestRouteKeyIgnoresPlainText(t *testing.T) {
+	if _, ok, _ := routeKey(key.Event{Name: key.Name("A"), State: key.Press}, vt.Modes{}); ok {
+		t.Fatal("plain text should travel through EditEvent, not routeKey")
+	}
+}
+
+func TestBindingSpecAndLookupDefaults(t *testing.T) {
+	bindings, err := keybind.ParseTable(keybind.Defaults())
+	if err != nil {
+		t.Fatal(err)
+	}
+	name, mods, ok := bindingSpec(key.Event{
+		Name:      key.NameRightArrow,
+		Modifiers: key.ModCommand | key.ModShift,
+	})
+	if !ok || name != "right" || mods != keybind.ModSuper|keybind.ModShift {
+		t.Fatalf("spec = %q %v %v", name, mods, ok)
+	}
+	action, found := keybind.Lookup(bindings, name, mods)
+	if !found || action != keybind.ActionNextTab {
+		t.Fatalf("action = %q found=%v, want next-tab", action, found)
+	}
+}
+
+func TestStateLookupBinding(t *testing.T) {
+	st := newClientState(&fakeConn{}, ui.Options{})
+	action, ok := st.lookupBinding(key.Event{Name: key.Name("T"), Modifiers: key.ModCommand})
+	if !ok || action != keybind.ActionNewTab {
+		t.Fatalf("action = %q ok=%v, want new-tab", action, ok)
+	}
+}
+
+func TestRunActionSendsTopologyCommands(t *testing.T) {
+	fake := &fakeConn{}
+	st := newClientState(fake, ui.Options{})
+	st.session = 42
+	st.applyTopology(sampleTabs()[:1], 10)
+	gtx := layout.Context{}
+
+	st.runAction(gtx, keybind.ActionNewTab)
+	st.runAction(gtx, keybind.ActionSplitDown)
+	st.runAction(gtx, keybind.ActionClosePane)
+
+	if len(fake.sent) != 3 {
+		t.Fatalf("sent = %d messages, want 3", len(fake.sent))
+	}
+	create, ok := fake.sent[0].(*protocol.CreateTab)
+	if !ok || create.SessionID != 42 {
+		t.Fatalf("first message = %#v, want CreateTab(42)", fake.sent[0])
+	}
+	split, ok := fake.sent[1].(*protocol.SplitPane)
+	if !ok || split.PaneID != 101 || split.Direction != protocol.SplitDown {
+		t.Fatalf("second message = %#v, want SplitPane(101, down)", fake.sent[1])
+	}
+	closePane, ok := fake.sent[2].(*protocol.ClosePane)
+	if !ok || closePane.PaneID != 101 {
+		t.Fatalf("third message = %#v, want ClosePane(101)", fake.sent[2])
+	}
+}
+
+func TestRunActionTabAndPaneFocus(t *testing.T) {
+	fake := &fakeConn{}
+	st := newClientState(fake, ui.Options{})
+	st.applyTopology(sampleTabs(), 10)
+	gtx := layout.Context{}
+
+	st.runAction(gtx, keybind.ActionNextTab)
+	if got, ok := fake.sent[0].(*protocol.SetActiveTab); !ok || got.TabID != 20 {
+		t.Fatalf("next-tab sent %#v, want active tab 20", fake.sent[0])
+	}
+
+	fake.sent = nil
+	st.runAction(gtx, keybind.ActionFocusRight)
+	// The active pane is 101 (right); there is no pane further right.
+	if len(fake.sent) != 0 {
+		t.Fatalf("focus-right sent %#v, want no message", fake.sent)
+	}
+
+	st.runAction(gtx, keybind.ActionNextPane)
+	if len(fake.sent) != 1 {
+		t.Fatalf("next-pane sent %d messages, want 1", len(fake.sent))
+	}
+	if got, ok := fake.sent[0].(*protocol.SetActivePane); !ok || got.PaneID != 100 {
+		t.Fatalf("next-pane sent %#v, want active pane 100", fake.sent[0])
+	}
+}
+
+func TestScrollPaneClampsAndRequestsHistory(t *testing.T) {
+	fake := &fakeConn{}
+	st := newClientState(fake, ui.Options{})
+	st.applyTopology(sampleTabs()[:1], 10)
+	p := st.activePane()
+	p.mirror.SetScrollback(100)
+	p.rows = 24
+
+	st.scrollPane(p, 10)
+	if p.scrollOffset != 10 {
+		t.Fatalf("scrollOffset = %d, want 10", p.scrollOffset)
+	}
+	if !p.viewportDirty {
+		t.Fatal("viewport not marked dirty")
+	}
+	if len(fake.sent) != 1 {
+		t.Fatalf("sent %d messages, want one scroll request", len(fake.sent))
+	}
+	req, ok := fake.sent[0].(*protocol.PaneScrollRequest)
+	if !ok || req.PaneID != p.id || req.FirstDocRow != 90 || req.MaxRows != 24 {
+		t.Fatalf("request = %#v", fake.sent[0])
+	}
+
+	// Re-requesting while the same row is outstanding must not spam requests.
+	fake.sent = nil
+	st.ensureHistory(p)
+	if len(fake.sent) != 0 {
+		t.Fatalf("duplicate scroll request: %#v", fake.sent)
+	}
+
+	// Scrolling to a new page asks for the new first row.
+	st.scrollPane(p, 1)
+	if len(fake.sent) != 1 {
+		t.Fatalf("new page sent %d messages, want 1", len(fake.sent))
+	}
+	if req, ok := fake.sent[0].(*protocol.PaneScrollRequest); !ok || req.FirstDocRow != 89 {
+		t.Fatalf("new page request = %#v, want first row 89", fake.sent[0])
+	}
+
+	st.scrollPane(p, 1000)
+	if p.scrollOffset != 100 {
+		t.Fatalf("clamped offset = %d, want 100", p.scrollOffset)
+	}
+	st.scrollPane(p, -1000)
+	if p.scrollOffset != 0 {
+		t.Fatalf("bottom offset = %d, want 0", p.scrollOffset)
+	}
+}
+
+func sampleSnapshot(generation uint64, cols, rows int) protocol.PaneSnapshot {
+	rowsData := make([]protocol.CellRow, rows)
+	for y := 0; y < rows; y++ {
+		cells := make([]vt.Cell, cols)
+		for x := range cells {
+			cells[x] = vt.Cell{Rune: 'a', Width: 1}
+		}
+		rowsData[y] = protocol.CellRow{Index: uint16(y), Cells: cells}
+	}
+	return protocol.PaneSnapshot{
+		Generation: generation,
+		State:      protocol.PaneState{Cols: uint16(cols), Rows: uint16(rows)},
+		Rows:       rowsData,
+	}
+}
+
+func TestMirrorDamageAccumulation(t *testing.T) {
+	p := newPaneState(7, client.Colors{BasePalette: vt.DefaultPalette()})
+	snap := sampleSnapshot(3, 2, 2)
+	p.applyFull(snap)
+
+	if !p.damage.Full {
+		t.Fatal("full snapshot did not request a full repaint")
+	}
+	if got, _ := p.mirror.Size(); got != 2 {
+		t.Fatalf("mirror cols = %d, want 2", got)
+	}
+	p.takeDamage()
+
+	damage := protocol.PaneDamage{
+		Generation: 3,
+		State:      snap.State,
+		Rows: []protocol.CellRow{{
+			Index: 1,
+			Cells: []vt.Cell{{Rune: 'z', Width: 1}},
+		}},
+	}
+	p.applyDamage(damage)
+	if p.damage.Full {
+		t.Fatal("row damage escalated to a full repaint")
+	}
+	if !reflect.DeepEqual(p.damage.Rows, []int{1}) {
+		t.Fatalf("damage rows = %v, want [1]", p.damage.Rows)
+	}
+	if got := p.mirror.Row(1); len(got) == 0 || got[0].Rune != 'z' {
+		t.Fatalf("mirror row 1 = %v, want updated cell", got)
+	}
+
+	// The same damaged row is recorded once.
+	p.applyDamage(damage)
+	if !reflect.DeepEqual(p.damage.Rows, []int{1}) {
+		t.Fatalf("duplicate damage rows = %v, want [1]", p.damage.Rows)
+	}
+
+	// A stale generation is ignored.
+	p.takeDamage()
+	stale := damage
+	stale.Generation = 2
+	p.applyDamage(stale)
+	if len(p.damage.Rows) != 0 || p.damage.Full {
+		t.Fatalf("stale damage applied: %+v", p.damage)
+	}
+}
+
+func TestStateUpdateForcesFullRepaint(t *testing.T) {
+	p := newPaneState(1, client.Colors{BasePalette: vt.DefaultPalette()})
+	p.applyFull(sampleSnapshot(1, 2, 2))
+	p.takeDamage()
+
+	p.applyState(protocol.PaneState{Cols: 2, Rows: 2, Title: "hello"})
+	if !p.damage.Full {
+		t.Fatal("state update did not force a full repaint")
+	}
+	if got := p.mirror.Title(); got != "hello" {
+		t.Fatalf("title = %q, want hello", got)
+	}
+}
+
+func TestTakeDamageMapsScrollOffset(t *testing.T) {
+	p := newPaneState(1, client.Colors{BasePalette: vt.DefaultPalette()})
+	p.mirror.SetScrollback(10)
+	p.scrollOffset = 4
+	p.damage.Rows = []int{0, 2}
+
+	d := p.takeDamage()
+	if !reflect.DeepEqual(d.Rows, []int{4, 6}) {
+		t.Fatalf("mapped rows = %v, want [4 6]", d.Rows)
+	}
+	if p.damage.Full || len(p.damage.Rows) != 0 {
+		t.Fatalf("damage not cleared: %+v", p.damage)
+	}
+}
+
+func TestCoalesceDamage(t *testing.T) {
+	p := newPaneState(1, client.Colors{})
+	p.damage.Rows = []int{1, 2}
+	p.coalesceDamage()
+	if !p.damage.Full || len(p.damage.Rows) != 0 {
+		t.Fatalf("coalesced damage = %+v, want full", p.damage)
+	}
+}
+
+func TestHandleMessagesApplyToPaneMirrors(t *testing.T) {
+	st := newClientState(&fakeConn{}, ui.Options{})
+	st.session = 1
+	st.applyTopology(sampleTabs()[:1], 10)
+	p := st.panes[100]
+	if p == nil {
+		t.Fatal("pane 100 missing")
+	}
+
+	snap := sampleSnapshot(4, 2, 2)
+	snap.State.Scrollback = 1
+	st.handleMessage(&protocol.PaneFull{PaneID: 100, Snapshot: snap})
+	if !p.damage.Full {
+		t.Fatal("PANE_FULL did not request a repaint")
+	}
+	if got, _ := p.mirror.Size(); got != 2 {
+		t.Fatalf("mirror size = %d, want 2", got)
+	}
+	p.takeDamage()
+
+	st.handleMessage(&protocol.PaneDamageUpdate{
+		PaneID: 100,
+		Damage: protocol.PaneDamage{
+			Generation: 4,
+			State:      snap.State,
+			Rows: []protocol.CellRow{{
+				Index: 0,
+				Cells: []vt.Cell{{Rune: 'q', Width: 1}},
+			}},
+		},
+	})
+	if !reflect.DeepEqual(p.damage.Rows, []int{0}) {
+		t.Fatalf("damage rows = %v, want [0]", p.damage.Rows)
+	}
+
+	st.handleMessage(&protocol.PaneStateUpdate{
+		PaneID:     100,
+		Generation: 4,
+		State:      protocol.PaneState{Cols: 2, Rows: 2, Scrollback: 1, Title: "state-title"},
+	})
+	if got := p.mirror.Title(); got != "state-title" {
+		t.Fatalf("title = %q, want state-title", got)
+	}
+
+	st.handleMessage(&protocol.PaneRows{
+		PaneID: 100,
+		History: protocol.PaneHistory{
+			FirstDocRow: 0,
+			Rows: []protocol.CellRow{{
+				Index: 0,
+				Cells: []vt.Cell{{Rune: 'h', Width: 1}},
+			}},
+		},
+	})
+	if got := p.mirror.ScrollbackRow(0); len(got) == 0 || got[0].Rune != 'h' {
+		t.Fatalf("history row = %v, want h", got)
+	}
+	if !p.viewportDirty {
+		t.Fatal("history did not mark the viewport dirty")
+	}
+
+	st.handleMessage(&protocol.Event{
+		PaneID: 100,
+		Event:  protocol.PaneEvent{Kind: protocol.EventTitle, Text: "osc-title"},
+	})
+	if got := p.mirror.Title(); got != "osc-title" {
+		t.Fatalf("event title = %q, want osc-title", got)
+	}
+
+	st.handleMessage(&protocol.SessionClosed{SessionID: 1, Reason: "done"})
+	if !st.processMessages() {
+		t.Fatal("session close did not request window close")
+	}
+}
+
+func TestQueryBaselineUsesUIColorsAndDefaultPalette(t *testing.T) {
+	opts := normalizeOptions(ui.Options{
+		ForegroundColor: vt.RGBColor(4, 5, 6),
+		BackgroundColor: vt.RGBColor(1, 2, 3),
+	})
+	q := queryBaseline(opts)
+	if q.Foreground != (protocol.RGB{R: 4, G: 5, B: 6}) {
+		t.Fatalf("foreground = %+v", q.Foreground)
+	}
+	if q.Background != (protocol.RGB{R: 1, G: 2, B: 3}) {
+		t.Fatalf("background = %+v", q.Background)
+	}
+	if q.Cursor != q.Foreground {
+		t.Fatalf("cursor = %+v, want foreground", q.Cursor)
+	}
+	pal := vt.DefaultPalette()
+	if got, want := q.Palette[1], (protocol.RGB{R: pal[1].R, G: pal[1].G, B: pal[1].B}); got != want {
+		t.Fatalf("palette[1] = %+v, want %+v", got, want)
+	}
+}
+
+func TestQueryBaselineDefaults(t *testing.T) {
+	q := queryBaseline(ui.Options{})
+	if q.Background == (protocol.RGB{}) {
+		t.Fatal("default background is all zero")
+	}
+	if q.Foreground == q.Background {
+		t.Fatal("default foreground and background are identical")
+	}
+}
+
+func TestNormalizeOptions(t *testing.T) {
+	o := normalizeOptions(ui.Options{Opacity: 2})
+	if o.Title != "term" || o.FontSize <= 0 || o.Width <= 0 || o.Height <= 0 {
+		t.Fatalf("normalized = %+v", o)
+	}
+	if o.Opacity != 1 {
+		t.Fatalf("opacity = %v, want 1", o.Opacity)
+	}
+}

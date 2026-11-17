@@ -19,9 +19,11 @@ import (
 	"gioui.org/unit"
 
 	"github.com/kiltum/term/icon"
+	"github.com/kiltum/term/internal/clientui"
 	"github.com/kiltum/term/internal/config"
 	"github.com/kiltum/term/internal/fonts"
 	"github.com/kiltum/term/internal/keybind"
+	"github.com/kiltum/term/internal/launch"
 	"github.com/kiltum/term/internal/platform"
 	"github.com/kiltum/term/internal/protocol"
 	"github.com/kiltum/term/internal/render"
@@ -118,6 +120,22 @@ func main() {
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "term: %v\n", err)
 		os.Exit(1)
+	}
+
+	// The default path is the new core/client architecture. -e and the
+	// TERM_LEGACY_UI escape hatch keep the v1 in-process window available
+	// while the client reaches feature parity.
+	if *execCmd == "" && os.Getenv("TERM_LEGACY_UI") == "" {
+		corePath, err := launch.EnsureCore(*configPath)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "term: %v\n", err)
+			os.Exit(1)
+		}
+		if err := clientui.Run(clientui.Options{CorePath: corePath, UI: opts}); err != nil {
+			fmt.Fprintf(os.Stderr, "term: %v\n", err)
+			os.Exit(1)
+		}
+		return
 	}
 
 	var (

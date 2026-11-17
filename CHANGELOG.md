@@ -35,6 +35,15 @@ candidates tagged `-rc.N`.
 
 ### Changed
 
+- `term` now launches the new core/client architecture by default: a detached
+  per-user core owns sessions, each pane runs in a worker process, and the Gio
+  client attaches with its own font/theme/policy. Closing the window detaches
+  without killing shells; relaunching reattaches. The first client cut supports
+  terminal rendering, input, tabs/splits, resize, scrollback fetching, title and
+  bell, with selection/copy, mouse reporting, search, clipboard/notification
+  policy, images and reload still pending. `TERM_LEGACY_UI=1` keeps the v1
+  in-process window available.
+
 - The M6 headless architecture now has implemented foundations: local
   transport, TERM-IPC/1 protocol with feature negotiation and pane snapshots,
   pure workspace topology, per-pane worker processes, core server, client
