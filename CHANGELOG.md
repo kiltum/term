@@ -6,6 +6,17 @@ candidates tagged `-rc.N`.
 
 ## [Unreleased]
 
+### Added
+
+- Window polish: `[window] padding` insets the terminal panes while the tab
+  bar and background keep the full width; `[window] opacity` sets the macOS
+  window alpha from 0.1 to 1; and `[background]` paints a PNG/JPEG/GIF behind
+  all panes with `fit = "cover"|"contain"|"stretch"|"tile"` and its own
+  `opacity`. The image is shared across splits and shows through padding;
+  default-background cells render transparent over it while explicit colors,
+  selections, search highlights, inline images and the cursor stay visible.
+  Padding, opacity and the background image apply live on config reload.
+
 ### Changed
 
 - Window geometry is no longer saved or restored. New windows use

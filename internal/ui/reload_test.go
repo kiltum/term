@@ -2,6 +2,7 @@ package ui
 
 import (
 	"errors"
+	"image/color"
 	"testing"
 
 	"gioui.org/layout"
@@ -74,6 +75,9 @@ func TestReloadAppliesSettings(t *testing.T) {
 			BackgroundColor:      bg,
 			ForegroundColor:      fg,
 			TabBar:               TabBarOptions{FontSize: 11, Accent: fg},
+			Padding:              9,
+			Opacity:              0.8,
+			Background:           &Background{Src: solid(1, 1, color.RGBA{R: 255, A: 255}), Fit: "tile", Opacity: 0.5},
 		}, nil
 	}
 
@@ -93,6 +97,11 @@ func TestReloadAppliesSettings(t *testing.T) {
 	}
 	if a.opts.BackgroundColor != bg || a.opts.ForegroundColor != fg || a.opts.TabBar.FontSize != 11 {
 		t.Fatalf("chrome settings not applied: %+v", a.opts)
+	}
+	if a.opts.Padding != 9 || a.opts.Opacity != 0.8 || a.opts.Background == nil ||
+		a.opts.Background.Fit != "tile" || a.opts.Background.ID == 0 || !a.opacityPending {
+		t.Fatalf("window polish settings not applied: padding=%v opacity=%v bg=%+v pending=%v",
+			a.opts.Padding, a.opts.Opacity, a.opts.Background, a.opacityPending)
 	}
 	if a.opts.SessionLabel != "term-test" || a.maxPaste != 4096 {
 		t.Fatalf("session label/paste cap = %q/%d", a.opts.SessionLabel, a.maxPaste)

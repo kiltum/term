@@ -29,8 +29,48 @@ func TestDefault(t *testing.T) {
 	if !cfg.Window.QuitOnLastClose {
 		t.Fatal("quit-on-last-close should default to true")
 	}
+	if cfg.Window.Padding != 0 || cfg.Window.Opacity != 1 {
+		t.Fatalf("window padding/opacity defaults = %d/%g", cfg.Window.Padding, cfg.Window.Opacity)
+	}
+	if cfg.Background.Fit != "cover" || cfg.Background.Opacity != 1 {
+		t.Fatalf("background defaults = %+v", cfg.Background)
+	}
 	if err := cfg.Validate(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestParseWindowPaddingOpacityAndBackground(t *testing.T) {
+	dir := t.TempDir()
+	imagePath := filepath.Join(dir, "wallpaper.png")
+	if err := os.WriteFile(imagePath, []byte("not decoded here"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := parse([]byte(`
+[window]
+padding = 12
+opacity = 0.85
+
+[background]
+image = "wallpaper.png"
+fit = "contain"
+opacity = 0.5
+`), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Window.Padding != 12 || cfg.Window.Opacity != 0.85 {
+		t.Fatalf("window = %+v", cfg.Window)
+	}
+	if cfg.Background.Image != imagePath || cfg.Background.Fit != "contain" || cfg.Background.Opacity != 0.5 {
+		t.Fatalf("background = %+v", cfg.Background)
+	}
+	if err := cfg.Validate(); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := parse([]byte("[background]\nfit = \"zoom\"\n"), ""); err == nil {
+		t.Fatal("an unknown background fit was accepted")
 	}
 }
 

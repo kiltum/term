@@ -417,13 +417,30 @@ func (a *appState) tabAt(x, width int) int {
 	return idx
 }
 
-// fillContent paints the window background and the pane-divider color behind
-// the terminal grids. Panes cover everything except the gaps between splits.
+// fillContent paints the window background, the optional background image and
+// the pane-divider color behind the terminal grids. The image covers the whole
+// content rectangle, including padding; dividers are painted only in the gaps
+// between split panes so padding is not tinted.
 func (a *appState) fillContent(gtx layout.Context, content image.Rectangle) {
 	bg := chromeBackground(a.opts.BackgroundColor)
 	paint.Fill(gtx.Ops, bg)
+	a.paintBackground(gtx, content)
 	divider := blend(bg, chromeForeground(a.opts.ForegroundColor), 0.18)
-	stack := clip.Rect(content).Push(gtx.Ops)
-	paint.Fill(gtx.Ops, divider)
-	stack.Pop()
+	if tab := a.activeTabState(); tab != nil {
+		a.paintDividers(gtx, tab.root, divider)
+	}
+}
+
+// paintDividers fills the gap rectangles recorded by the split layout.
+func (a *appState) paintDividers(gtx layout.Context, n *paneNode, c color.NRGBA) {
+	if n == nil {
+		return
+	}
+	if !n.divider.Empty() {
+		stack := clip.Rect(n.divider).Push(gtx.Ops)
+		paint.Fill(gtx.Ops, c)
+		stack.Pop()
+	}
+	a.paintDividers(gtx, n.first, c)
+	a.paintDividers(gtx, n.second, c)
 }

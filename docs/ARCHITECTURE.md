@@ -310,6 +310,19 @@ attribute (so a reversed cell in reverse-video mode looks normal), and uses the
 default foreground as the row background. Changing the mode marks the screen
 fully damaged.
 
+Window padding is a layout inset: the tab bar and background image keep the
+full width while the split tree is laid out inside the padded content. The
+optional background image is scaled to the content rectangle with `cover`,
+`contain`, `stretch` or `tile`, premultiplied by its opacity and cached by
+image identity and size. When it is active the UI sets
+`View.TransparentBackground`; the renderer clears default-background cells to
+transparent so the image shows through, while explicit cell backgrounds,
+selection/search tints, inline images, glyphs and the cursor are drawn
+normally. The pane images therefore composite over one shared window image,
+including across splits and under the padding. Window opacity is applied
+through the platform layer on the first frame and after a reload, because it is
+an AppKit window property.
+
 The renderer is a concrete software renderer, not a backend interface:
 
 ```go
@@ -620,10 +633,20 @@ partial frames.
   `active-background` and `accent`; empty values follow the theme and
   selection accent. `term -dump-config` emits both sections.
 - Window: `[window] title`, `width` and `height` (device-independent pixels).
-  `quit-on-last-close = true` exits the process when the last window closes;
-  with `false` the app stays running, a Dock click reopens a window, and the
-  quit action (Cmd+Q) still exits. `-e` always exits when its command ends so a
-  run-to-completion invocation cannot hang.
+  `padding` insets the terminal panes from the window edges while the tab bar
+  and background image keep the full width; `opacity` sets the macOS window
+  alpha from 0.1 to 1. `quit-on-last-close = true` exits the process when the
+  last window closes; with `false` the app stays running, a Dock click reopens
+  a window, and the quit action (Cmd+Q) still exits. `-e` always exits when its
+  command ends so a run-to-completion invocation cannot hang.
+- Background image: `[background] image` names a PNG, JPEG or GIF (the first
+  frame; relative paths resolve against the config directory), `fit` is
+  `cover` (default), `contain`, `stretch` or `tile`, and `opacity` blends it
+  from 0 to 1. The UI
+  paints the scaled image once per content size behind every pane, so splits
+  share one image and padding shows it. When an image is active, pane renderers
+  leave default-background cells transparent while explicit backgrounds,
+  selections, search highlights and the cursor stay visible.
 - Session state: `$XDG_STATE_HOME/term/state.json` (or
   `~/.local/state/term/state.json`) holds the last working directory. It is
   runtime state, not config: writes are atomic and private, malformed state is
@@ -710,9 +733,8 @@ partial frames.
   untouched. Existing children are never restarted; shell/env changes affect
   only panes opened after the reload, while theme, scrollback, fonts, ligatures
   and UI settings apply live. Initial geometry, quit-on-last-close and the icon
-  remain startup settings. Padding, opacity and background images, per-style
-  font families and per-pane font sizes are the macOS polish milestone (M5);
-  keybinding profiles remain future work.
+  remain startup settings. Per-style font families and per-pane font sizes are
+  the remaining macOS polish work (M5); keybinding profiles remain future work.
 - `internal/config` uses `vt.ParseColor` and `vt.DefaultScrollback`, which the
   layering allows. The coupling means a `vt` color-parser API change is also a
   config change; record it in the ADR before stabilising `vt`.

@@ -142,6 +142,15 @@ type Options struct {
 	// TabBar overrides tab strip typography and colors. Zero values inherit
 	// the terminal font/theme.
 	TabBar TabBarOptions
+	// Padding insets the terminal panes from the window edges in
+	// device-independent points. The tab bar keeps the full window width.
+	Padding unit.Dp
+	// Opacity sets the macOS window opacity, 0.1 to 1. Zero means fully
+	// opaque.
+	Opacity float32
+	// Background is an optional image painted behind all panes. Nil uses the
+	// theme background.
+	Background *Background
 }
 
 // TabBarOptions configures the tab strip. It is independent of the terminal
@@ -231,6 +240,17 @@ type appState struct {
 	notifLimiter *policy.RateLimiter
 	fontLimiter  *policy.RateLimiter
 
+	// bgCache is the scaled window background image for bgKey.
+	bgCache *image.RGBA
+	bgKey   bgCacheKey
+	// bgGeneration invalidates bgCache when a reload supplies a different
+	// image with the same dimensions.
+	bgGeneration uint64
+	// opacityPending applies the configured window opacity on the next frame,
+	// when the Gio window exists and SetWindowOpacity can run on the AppKit
+	// main thread.
+	opacityPending bool
+
 	// Confirmation dialogs run off the event loop; at most one is open.
 	confirmCh   chan confirmResult
 	confirmBusy bool
@@ -318,6 +338,12 @@ func Run(sess *session.Session, opts Options) error {
 	if opts.ColorGlyph == nil {
 		opts.ColorGlyph = colorGlyphCallback(nil, opts.EmojiFont)
 	}
+	if opts.Opacity <= 0 {
+		opts.Opacity = 1
+	}
+	if opts.Opacity > 1 {
+		opts.Opacity = 1
+	}
 
 	w := new(app.Window)
 	if !registerWindow(w) {
@@ -370,6 +396,7 @@ func Run(sess *session.Session, opts Options) error {
 		reloadCh:       make(chan struct{}, 1),
 		closed:         make(chan struct{}),
 		keyChords:      make(chan platform.KeyChord, 16),
+		opacityPending: true,
 	}
 	a.tabs = []*tabState{newTabState(a.paneState)}
 	a.publishChordBindings()
@@ -473,6 +500,16 @@ func Run(sess *session.Session, opts Options) error {
 			default:
 			}
 
+			if a.opacityPending {
+				a.opacityPending = false
+				alpha := float64(a.opts.Opacity)
+				go w.Run(func() {
+					if err := platform.SetWindowOpacity(alpha); err != nil {
+						slog.Debug("window opacity", "err", err)
+					}
+				})
+			}
+
 			// A focused tag is required for key.EditEvent and for the platform
 			// to consider command keys (Return, Tab, arrows) handled.
 			event.Op(gtx.Ops, a.tag)
@@ -506,6 +543,10 @@ func Run(sess *session.Session, opts Options) error {
 			a.clampTabOffset(size.X)
 			a.revealActiveTab(size.X)
 			content := image.Rect(0, a.tabBarH, size.X, size.Y)
+			fullContent := content
+			if pad := gtx.Dp(a.opts.Padding); pad > 0 {
+				content = content.Inset(pad)
+			}
 			if content.Dx() < 1 {
 				content.Max.X = content.Min.X + 1
 			}
@@ -644,8 +685,9 @@ func Run(sess *session.Session, opts Options) error {
 			}
 
 			// Theme the chrome before the pane images are composited; pane gaps
-			// and the tab bar show this color.
-			a.fillContent(gtx, content)
+			// and the tab bar show this color. The background image covers the
+			// full content rectangle, including the padding inset.
+			a.fillContent(gtx, fullContent)
 			// OSC 22 is a property of each pane's terminal. Clip its cursor
 			// shape to that pane so a split cannot inherit a neighbour's shape.
 			if tab != nil {

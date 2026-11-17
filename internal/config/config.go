@@ -64,10 +64,25 @@ type Window struct {
 	Title  string `toml:"title"`
 	Width  int    `toml:"width"`
 	Height int    `toml:"height"`
+	// Padding is the device-independent inset around the terminal grid.
+	Padding int `toml:"padding"`
+	// Opacity is the macOS window opacity, 0.1 to 1.0.
+	Opacity float64 `toml:"opacity"`
 	// QuitOnLastClose exits the process when the last window closes. When
 	// false the app keeps running and a Dock click reopens a window; the quit
 	// action (Cmd+Q) still exits.
 	QuitOnLastClose bool `toml:"quit-on-last-close"`
+}
+
+// Background controls the window background image.
+type Background struct {
+	// Image is a PNG/JPEG/GIF path, resolved against the config directory.
+	// Animated GIFs use their first frame.
+	Image string `toml:"image"`
+	// Fit is "cover" (default), "contain", "stretch" or "tile".
+	Fit string `toml:"fit"`
+	// Opacity is the image opacity, 0.0 to 1.0.
+	Opacity float64 `toml:"opacity"`
 }
 
 // TabBar controls the tab strip's typography. Font family/file/index and size
@@ -201,10 +216,11 @@ type Config struct {
 	// application does not receive mouse reports.
 	ScrollMultiplier float64 `toml:"scroll-multiplier"`
 
-	Window Window            `toml:"window"`
-	TabBar TabBar            `toml:"tabbar"`
-	Shell  Shell             `toml:"shell"`
-	Env    map[string]string `toml:"env"`
+	Window     Window            `toml:"window"`
+	Background Background        `toml:"background"`
+	TabBar     TabBar            `toml:"tabbar"`
+	Shell      Shell             `toml:"shell"`
+	Env        map[string]string `toml:"env"`
 	// Keybindings is the resolved key-spec -> action table. In TOML the
 	// [keybindings] section is action-first: paste = "cmd+v", or an array of
 	// key specs per action. Each action replaces its previous bindings; "none"
@@ -244,8 +260,11 @@ func Default() Config {
 			Title:           "term",
 			Width:           DefaultWindowWidth,
 			Height:          DefaultWindowHeight,
+			Padding:         0,
+			Opacity:         1,
 			QuitOnLastClose: true,
 		},
+		Background:  Background{Fit: "cover", Opacity: 1},
 		Shell:       Shell{Args: []string{}},
 		Env:         map[string]string{},
 		Keybindings: defaultKeybindings(),
@@ -359,6 +378,9 @@ func parse(data []byte, baseDir string) (Config, error) {
 	}
 	if err := applyKeybindings(&cfg, data); err != nil {
 		return Config{}, err
+	}
+	if cfg.Background.Image != "" && !filepath.IsAbs(cfg.Background.Image) && baseDir != "" {
+		cfg.Background.Image = filepath.Join(baseDir, cfg.Background.Image)
 	}
 	if err := applyTheme(&cfg, data, baseDir); err != nil {
 		return Config{}, err
@@ -715,6 +737,30 @@ func (c Config) Validate() error {
 	}
 	if c.Window.Width < 100 || c.Window.Width > 10000 || c.Window.Height < 100 || c.Window.Height > 10000 {
 		return fmt.Errorf("config: window width/height must be between 100 and 10000, got %dx%d", c.Window.Width, c.Window.Height)
+	}
+	if c.Window.Padding < 0 || c.Window.Padding > 500 {
+		return fmt.Errorf("config: window.padding must be between 0 and 500, got %d", c.Window.Padding)
+	}
+	if math.IsNaN(c.Window.Opacity) || math.IsInf(c.Window.Opacity, 0) ||
+		c.Window.Opacity < 0.1 || c.Window.Opacity > 1 {
+		return fmt.Errorf("config: window.opacity must be a finite number between 0.1 and 1, got %g", c.Window.Opacity)
+	}
+	switch c.Background.Fit {
+	case "cover", "contain", "stretch", "tile":
+	default:
+		return fmt.Errorf("config: background.fit must be cover, contain, stretch or tile, got %q", c.Background.Fit)
+	}
+	if math.IsNaN(c.Background.Opacity) || math.IsInf(c.Background.Opacity, 0) ||
+		c.Background.Opacity < 0 || c.Background.Opacity > 1 {
+		return fmt.Errorf("config: background.opacity must be a finite number between 0 and 1, got %g", c.Background.Opacity)
+	}
+	if c.Background.Image != "" {
+		if strings.ContainsRune(c.Background.Image, 0) {
+			return fmt.Errorf("config: background.image contains NUL")
+		}
+		if _, err := os.Stat(c.Background.Image); err != nil {
+			return fmt.Errorf("config: background.image %q: %w", c.Background.Image, err)
+		}
 	}
 	if c.Paste.MaxBytes < 1024 || c.Paste.MaxBytes > maxConfigPasteBytes {
 		return fmt.Errorf("config: paste.max-bytes must be between 1024 and %d, got %d",

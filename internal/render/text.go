@@ -22,6 +22,7 @@ type rowDraw struct {
 	bgDef        vt.Color
 	fgDef        vt.Color
 	reverse      bool
+	transparent  bool
 	virtualExact map[VirtualKey]*VirtualImage
 	virtualAny   map[uint32]*VirtualImage
 	sel          selection.Range
@@ -35,7 +36,11 @@ type rowDraw struct {
 // decorations and virtual placeholder slices.
 func (r *Renderer) drawRow(y int, st *rowDraw) {
 	y0 := y * r.cellH
-	fillRect(r.img, image.Rect(0, y0, st.bounds.Dx(), y0+r.cellH), st.bgDefault)
+	rowBG := st.bgDefault
+	if st.transparent {
+		rowBG = color.NRGBA{}
+	}
+	fillRect(r.img, image.Rect(0, y0, st.bounds.Dx(), y0+r.cellH), rowBG)
 	if y >= st.screenRows {
 		return
 	}
@@ -98,19 +103,36 @@ func (r *Renderer) drawRow(y int, st *rowDraw) {
 		if (c.Attr&vt.AttrReverse != 0) != st.reverse {
 			fg, cellBG = cellBG, fg
 		}
-		if st.hasSel && rangeContainsCell(st.sel, index, x, w) {
-			cellBG = blendColorAlpha(cellBG, st.selAccent, selectionAlpha)
-		}
-		// The focused match wins over ordinary matches and is drawn after
-		// the selection blend, so it stays visible inside a selection.
-		if rangesContainCell(st.currentHits[index], index, x, w) {
-			cellBG = blendColorAlpha(cellBG, searchCurrentAccent, searchCurrentAlpha)
-		} else if rangesContainCell(st.searchHits[index], index, x, w) {
-			cellBG = blendColorAlpha(cellBG, searchAccent, searchAlpha)
-		}
+		selected := st.hasSel && rangeContainsCell(st.sel, index, x, w)
+		current := rangesContainCell(st.currentHits[index], index, x, w)
+		search := !current && rangesContainCell(st.searchHits[index], index, x, w)
 
 		rect := image.Rect(x*r.cellW, y0, (x+w)*r.cellW, y0+r.cellH)
-		fillRect(r.img, rect, cellBG)
+		if st.transparent && cellBG == st.bgDefault {
+			// The window background image shows through a default cell. Tint
+			// it for selection/search instead of covering it with the theme
+			// background.
+			if selected {
+				blendRect(r.img, rect, st.selAccent, selectionAlpha)
+			}
+			// The focused match wins over ordinary matches and is drawn after
+			// the selection blend, so it stays visible inside a selection.
+			if current {
+				blendRect(r.img, rect, searchCurrentAccent, searchCurrentAlpha)
+			} else if search {
+				blendRect(r.img, rect, searchAccent, searchAlpha)
+			}
+		} else {
+			if selected {
+				cellBG = blendColorAlpha(cellBG, st.selAccent, selectionAlpha)
+			}
+			if current {
+				cellBG = blendColorAlpha(cellBG, searchCurrentAccent, searchCurrentAlpha)
+			} else if search {
+				cellBG = blendColorAlpha(cellBG, searchAccent, searchAlpha)
+			}
+			fillRect(r.img, rect, cellBG)
+		}
 
 		var text string
 		var ch rune

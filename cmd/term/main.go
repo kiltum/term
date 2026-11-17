@@ -284,12 +284,19 @@ func buildUIOptions(cfg config.Config, configPath string) (ui.Options, error) {
 	if err != nil {
 		return ui.Options{}, err
 	}
+	background, err := loadBackground(cfg.Background)
+	if err != nil {
+		return ui.Options{}, err
+	}
 	return ui.Options{
 		Title:                cfg.Window.Title,
 		AppIcon:              icon.PNG,
 		FontSize:             unit.Sp(cfg.FontSize),
 		Width:                unit.Dp(cfg.Window.Width),
 		Height:               unit.Dp(cfg.Window.Height),
+		Padding:              unit.Dp(cfg.Window.Padding),
+		Opacity:              float32(cfg.Window.Opacity),
+		Background:           background,
 		ClipboardOSC52:       cfg.Clipboard.OSC52,
 		NotificationsEnabled: cfg.Notifications.Enabled,
 		BellSound:            cfg.Bell.Sound,
@@ -346,6 +353,10 @@ func buildReloadOptions(cfg config.Config, configPath string) (ui.ReloadOptions,
 	if err := theme.Apply(vt.New(80, 24)); err != nil {
 		return ui.ReloadOptions{}, err
 	}
+	background, err := loadBackground(cfg.Background)
+	if err != nil {
+		return ui.ReloadOptions{}, err
+	}
 	return ui.ReloadOptions{
 		Title:                cfg.Window.Title,
 		FontSize:             unit.Sp(cfg.FontSize),
@@ -373,6 +384,9 @@ func buildReloadOptions(cfg config.Config, configPath string) (ui.ReloadOptions,
 		Keybindings:          res.bindings,
 		BackgroundColor:      mustColor(theme.Background),
 		ForegroundColor:      mustColor(theme.Foreground),
+		Padding:              unit.Dp(cfg.Window.Padding),
+		Opacity:              float32(cfg.Window.Opacity),
+		Background:           background,
 		TabBar: ui.TabBarOptions{
 			FontData:         res.tabFont.Data,
 			FontIndex:        res.tabFont.Index,

@@ -71,6 +71,11 @@ type View struct {
 	// built-in accent; a non-zero alpha selects this color while retaining the
 	// fixed translucent blend.
 	SelectionColor color.NRGBA
+	// TransparentBackground leaves cells that use the default background
+	// transparent instead of painting the theme background. The UI uses it
+	// when a window background image is shown behind the panes; explicit cell
+	// backgrounds, glyphs, selections and the cursor stay opaque.
+	TransparentBackground bool
 	// Images are inline image placements. Row is in absolute document
 	// coordinates (row 0 is the oldest retained scrollback line). Images are
 	// drawn over cell contents, below the cursor.
@@ -626,6 +631,7 @@ func (r *Renderer) Draw(s ScreenSource, d vt.Damage, view View) {
 		bgDef:        bgDef,
 		fgDef:        fgDef,
 		reverse:      reverse,
+		transparent:  view.TransparentBackground,
 		virtualExact: virtualExact,
 		virtualAny:   virtualAny,
 		sel:          sel,

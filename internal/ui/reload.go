@@ -90,6 +90,12 @@ type ReloadOptions struct {
 	ForegroundColor vt.Color
 	// TabBar overrides tab strip typography and colors.
 	TabBar TabBarOptions
+	// Padding insets the terminal panes in device-independent points.
+	Padding unit.Dp
+	// Opacity is the window opacity, 0.1 to 1. Zero means fully opaque.
+	Opacity float32
+	// Background replaces the window background image. Nil removes it.
+	Background *Background
 
 	// ApplyScreen installs screen-level settings on one pane's screen. It is
 	// called under the session lock and must not perform blocking I/O. Nil
@@ -258,6 +264,21 @@ func (a *appState) applyReload(ro ReloadOptions) error {
 	a.opts.BackgroundColor = ro.BackgroundColor
 	a.opts.ForegroundColor = ro.ForegroundColor
 	a.opts.TabBar = ro.TabBar
+	a.opts.Padding = ro.Padding
+	if ro.Opacity <= 0 {
+		ro.Opacity = 1
+	}
+	a.opts.Opacity = min(ro.Opacity, 1)
+	a.opacityPending = true
+	a.bgGeneration++
+	if ro.Background != nil {
+		bg := *ro.Background
+		bg.ID = a.bgGeneration
+		a.opts.Background = &bg
+	} else {
+		a.opts.Background = nil
+	}
+	a.bgCache = nil
 	if ro.Scrollback != nil {
 		a.opts.Scrollback = *ro.Scrollback
 	}

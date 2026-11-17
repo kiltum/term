@@ -65,6 +65,30 @@ in `vt`, `internal/*` and esctest2; this file is the interactive layer.
 - [ ] While scrolled back, run a command that prints; the viewport stays
       anchored instead of jumping.
 
+## Window polish
+
+- [ ] `[window] padding = 12` leaves a uniform inset around the terminal grid;
+      the tab bar and background stay full width and resizing keeps the inset.
+      Padding 0 restores the edge-to-edge grid.
+- [ ] `[window] opacity = 0.8` makes the window translucent; 1 restores it.
+      The value applies on startup and after `cmd+alt+r` or a watched config
+      save without restarting the shells.
+- [ ] `[background] image = "wall.png"` shows the image behind the shell. With
+      `fit = "cover"` it fills the content, `"contain"` letterboxes, `"stretch"`
+      distorts to fill and `"tile"` repeats at natural size.
+      `background.opacity = 0.5` blends it with the theme background.
+- [ ] With a background image, default-background cells show the image while
+      text stays readable; an explicit cell background (for example
+      `printf '\e[41mred\e[0m'`) remains opaque. Selection and search
+      highlights are visible over the image, and the cursor still shows.
+- [ ] In a split, both panes share one background image, the pane gap keeps a
+      visible divider, and padding shows the image rather than a flat border.
+- [ ] Inline images (`term icat`, kitty, sixel) composite over the background.
+- [ ] Saving a different background image or fit applies live; saving an
+      unreadable/invalid image logs a warning and keeps the previous one.
+- [ ] A missing background image at startup fails with a clear message; an
+      invalid fit or an opacity outside its range also fails validation.
+
 ## Session state
 
 - [ ] Move and resize a window, quit and relaunch: the new window opens at

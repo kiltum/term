@@ -97,6 +97,9 @@ func fillRect(dst *image.RGBA, rect image.Rectangle, c color.NRGBA) {
 	}
 }
 
+// blendRect composites c over dst with the given alpha. Pixels are
+// premultiplied RGBA, so a translucent tint over a transparent (background
+// image) cell produces a translucent result instead of keeping alpha zero.
 func blendRect(dst *image.RGBA, rect image.Rectangle, c color.NRGBA, alpha uint8) {
 	rect = rect.Intersect(dst.Bounds())
 	if rect.Empty() {
@@ -110,6 +113,7 @@ func blendRect(dst *image.RGBA, rect image.Rectangle, c color.NRGBA, alpha uint8
 			dst.Pix[i] = uint8((uint32(c.R)*a + uint32(dst.Pix[i])*inv) / 255)
 			dst.Pix[i+1] = uint8((uint32(c.G)*a + uint32(dst.Pix[i+1])*inv) / 255)
 			dst.Pix[i+2] = uint8((uint32(c.B)*a + uint32(dst.Pix[i+2])*inv) / 255)
+			dst.Pix[i+3] = uint8(a + uint32(dst.Pix[i+3])*inv/255)
 			i += 4
 		}
 	}

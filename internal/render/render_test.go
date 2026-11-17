@@ -28,6 +28,39 @@ func testRenderer(t *testing.T, s *vt.Screen, fontPx int) (*Renderer, int, int) 
 	return r, cw, ch
 }
 
+// TestTransparentDefaultCells proves a window background image can show through
+// default-background cells while explicit backgrounds and highlights stay
+// visible.
+func TestTransparentDefaultCells(t *testing.T) {
+	s := vt.New(3, 1)
+	s.Write([]byte("\x1b[41mX\x1b[0m "))
+	r, cw, ch := testRenderer(t, s, 16)
+	defer r.Close()
+
+	view := View{TransparentBackground: true, CursorOn: false}
+	r.Draw(s, vt.Damage{Full: true}, view)
+	// Cell 0 has an explicit red background.
+	if got := r.Image().RGBAAt(cw/2, ch/2); got.A != 255 || got.R <= got.G {
+		t.Fatalf("explicit background = %+v, want opaque red", got)
+	}
+	// Cell 2 is an untouched default cell: transparent for the window image.
+	if got := r.Image().RGBAAt(2*cw+cw/2, ch/2); got.A != 0 {
+		t.Fatalf("default cell alpha = %d, want 0", got.A)
+	}
+
+	// A selection tint over a default cell remains visible.
+	sel := selection.Range{
+		Anchor: selection.Point{Row: 0, Col: 2},
+		Focus:  selection.Point{Row: 0, Col: 2},
+	}
+	view.Selection = &sel
+	view.ScrollOffset = 0
+	r.Draw(s, vt.Damage{Full: true}, view)
+	if got := r.Image().RGBAAt(2*cw+cw/2, ch/2); got.A == 0 {
+		t.Fatal("selection over a transparent cell is invisible")
+	}
+}
+
 // TestSnapshotMatchesLiveDraw proves a RenderSnapshot draws the same frame as
 // the live screen, so the UI can release the session lock before compositing.
 func TestSnapshotMatchesLiveDraw(t *testing.T) {

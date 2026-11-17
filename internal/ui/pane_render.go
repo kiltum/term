@@ -101,15 +101,16 @@ func (a *appState) drawPane(gtx layout.Context, p *paneState, active bool) []vt.
 		// Copy the visible window under the lock, then draw outside it.
 		snap = sc.FillRenderSnapshot(&p.snap, p.scrollOffset, viewRows)
 		drawView = render.View{
-			ScrollOffset:   p.scrollOffset,
-			CursorOn:       blinkOn,
-			CursorHollow:   !focusedCursor,
-			Selection:      selPtr,
-			SelectionColor: selectionNRGBA(a.opts.SelectionColor),
-			Search:         p.searchMatches,
-			SearchCurrent:  searchCurrent,
-			Images:         images,
-			VirtualImages:  virtual,
+			ScrollOffset:          p.scrollOffset,
+			CursorOn:              blinkOn,
+			CursorHollow:          !focusedCursor,
+			Selection:             selPtr,
+			SelectionColor:        selectionNRGBA(a.opts.SelectionColor),
+			Search:                p.searchMatches,
+			SearchCurrent:         searchCurrent,
+			Images:                images,
+			VirtualImages:         virtual,
+			TransparentBackground: a.opts.Background != nil,
 		}
 	})
 	if snap != nil {

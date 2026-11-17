@@ -50,9 +50,23 @@
 # Initial window size in device-independent pixels.
 # width = 900
 # height = 600
+# Padding around the terminal grid, in device-independent points.
+# padding = 0
+# Window opacity, 0.1 to 1.
+# opacity = 1.0
 # Exit when the last window closes. When false the app stays running
 # and a Dock click opens a new window; the quit action still exits.
 # quit-on-last-close = true
+
+[background]
+# Window background image (PNG, JPEG, or the first frame of a
+# GIF), relative to this file.
+# image = ""
+# How the image fills the window: "cover", "contain", "stretch"
+# or "tile".
+# fit = "cover"
+# Background image opacity, 0 to 1.
+# opacity = 1.0
 
 [tabbar]
 # Tab strip font family. Empty inherits the terminal font family.

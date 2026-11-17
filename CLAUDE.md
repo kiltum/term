@@ -160,6 +160,13 @@ Run flags: `-e <command>`, `-config <path>`, `-font-size <sp>`;
   not persisted state. New tabs/splits inherit the focused pane's process cwd;
   writes are atomic and private. Never put machine state in the config file or
   dotfile-synced paths.
+- Window padding is a layout inset, not part of the renderer. The optional
+  `[background]` image is scaled once per content size and painted behind all
+  panes; with it active the UI sets `render.View.TransparentBackground` so
+  default-background cells show the image. Explicit cell backgrounds,
+  selection/search tints, inline images, glyphs and the cursor stay opaque.
+  Window opacity is an AppKit property applied through `platform.SetWindowOpacity`
+  after the first frame and after reload, never from inside a frame.
 - Config is strict TOML and lives at `$XDG_CONFIG_HOME/term/config.toml` or
   `~/.config/term/config.toml` (the legacy Application Support path is a
   read-only fallback). Every new option needs a default, validation, a

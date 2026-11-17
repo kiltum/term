@@ -136,8 +136,10 @@ no known protocol gaps in the matrix.
 
 ## M5 — macOS developer polish (next)
 
-- [ ] Padding, opacity and background images. Window padding and image
-  compositing live in the UI/renderer; opacity is a macOS window property.
+- [x] Padding, opacity and background images. `[window] padding` insets the
+  panes, `[window] opacity` sets the macOS window alpha, and `[background]`
+  paints a cover/contain/stretch/tile image behind every pane with its own
+  opacity.
 - [ ] Per-pane font sizes, with the pane's cell metrics and PTY size following
   the change.
 - [ ] Per-style font families: regular, bold, italic and bold-italic faces,
