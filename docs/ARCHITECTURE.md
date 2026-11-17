@@ -521,6 +521,12 @@ partial frames.
   on a 1024×1024 canvas); packaged builds use the prepared `.icns`, `.ico` and
   hicolor assets under `icon/platform/`.
 
+- macOS Command+Option printable chords: AppKit calls neither `insertText:`
+  nor `doCommandBySelector:` for these, so Gio drops the key event before the
+  window sees it. `internal/platform` installs a local `NSEvent` monitor on the
+  AppKit main thread and forwards the base key plus modifiers to the normal
+  keybinding table (`[keybindings]`), so `cmd+alt+r`, `cmd+alt+w` and similar
+  bindings work. Arrow/function-key chords keep the normal Gio path.
 - Encoding follows legacy xterm and honors application cursor keys. Modified
   keys use xterm modifier parameters; `modifyOtherKeys` levels 1/2 and the
   kitty keyboard protocol flags 1/2/4/8/16 are encoded in `internal/input`.
@@ -677,7 +683,12 @@ partial frames.
 - Config reload is live: `cmd+alt+r` or SIGHUP re-reads the file, validates and
   resolves everything first, then applies the theme/palette/scrollback/cursor
   to each screen under its lock and replaces window settings, keybindings,
-  tab-bar style and renderer inputs. The command layer pre-validates the theme
+  tab-bar style and renderer inputs. With `[reload] watch = true` (the default)
+  a goroutine also polls the config path and requests the same reload after a
+  settled file change; a missing, unreadable or invalid file leaves the old
+  settings live and is not retried until the file changes again. Setting
+  `watch = false` stops applying automatic changes without restarting. The
+  command layer pre-validates the theme
   against a scratch `vt.Screen`; the returned `ApplyScreen` applies the fallible
   theme first, then the non-failing scrollback and cursor setters. A
   caller-supplied `ApplyScreen` failure returns before any window-level option

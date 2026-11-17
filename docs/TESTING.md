@@ -60,6 +60,13 @@
   `TestBuildReloadOptionsRejectsInvalidTheme`, `TestWindowFailure`,
   `TestWindowGroupLifecycle` and `TestWindowGroupWaitWorkWakesOnReopen` in
   `cmd/term/main_test.go`.
+- Live config watching: `TestWatchConfigFileReloadsOnChange` and
+  `TestWatchConfigFileHonorsWatchSetting` in `cmd/term/watch_test.go`;
+  `TestReloadWatch` in `internal/config/config_test.go`.
+- macOS Command+Option chords: `TestPlatformCommandKeyUsesBindings` and
+  `TestProcessEventsReloadChord` in `internal/ui/events_extra_test.go`;
+  `TestBuildReloadOptionsSelectionTracksConfig` in `cmd/term/main_test.go`
+  covers `[theme] selection` across a reload.
 - Config example drift: `TestExampleConfigMatchesDefaults` in
   `internal/config/example_test.go`.
 - Session kitty polling: `TestKittyIcatIntegration` in

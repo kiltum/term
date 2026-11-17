@@ -294,6 +294,51 @@ func TestBuildReloadOptionsRejectsInvalidTheme(t *testing.T) {
 	}
 }
 
+// TestBuildReloadOptionsSelectionTracksConfig covers the reload path for
+// [theme] selection: an explicit override wins, and commenting it out falls
+// back to the selected theme's selection color.
+func TestBuildReloadOptionsSelectionTracksConfig(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.toml")
+	write := func(body string) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	explicit := "[theme]\nname = \"Homebrew\"\nselection = \"#ff0000\"\n"
+	write(explicit)
+	cfg, err := config.Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ro, err := buildReloadOptions(cfg, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	red := vt.RGBColor(0xff, 0, 0)
+	if ro.SelectionColor != red {
+		t.Fatalf("explicit reload selection = %+v, want %+v", ro.SelectionColor, red)
+	}
+
+	// Commenting the override out must reload the theme's own selection.
+	write("[theme]\nname = \"Homebrew\"\n# selection = \"#ff0000\"\n")
+	cfg, err = config.Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ro, err = buildReloadOptions(cfg, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := cfg.Theme.SelectionColor()
+	if ro.SelectionColor != want {
+		t.Fatalf("reloaded selection = %+v, want theme selection %+v", ro.SelectionColor, want)
+	}
+	if want == red {
+		t.Fatal("test theme did not provide a distinct fallback selection")
+	}
+}
+
 func TestBuildOptionsRejectsBadKeybinding(t *testing.T) {
 	cfg := config.Default()
 	cfg.Keybindings = map[string]any{"cmd+x": "explode"}

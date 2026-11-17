@@ -297,6 +297,22 @@ func TestThemeSelectionColor(t *testing.T) {
 	}
 }
 
+func TestReloadWatch(t *testing.T) {
+	if !Default().Reload.Watch {
+		t.Fatal("reload watching should default on")
+	}
+	cfg, err := Parse([]byte("[reload]\nwatch = false\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Reload.Watch {
+		t.Fatal("[reload] watch = false was ignored")
+	}
+	if dump := Dump(cfg); !strings.Contains(dump, "[reload]") || !strings.Contains(dump, "watch = false") {
+		t.Fatalf("dump does not expose reload watch:\n%s", dump)
+	}
+}
+
 func TestParseTabBar(t *testing.T) {
 	cfg, err := Parse([]byte(`
 [tabbar]

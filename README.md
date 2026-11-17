@@ -133,9 +133,12 @@ Settings cover:
   runs so Fira Code/JetBrains Mono ligatures render. `font-osc50` controls
   application-driven OSC 50 font changes and defaults to `true`; set it to
   `false` to disable them.
-- **Live reload** — `cmd+alt+r` or `SIGHUP` re-reads the config file and
-  reapplies theme, fonts, ligatures, tab-bar settings, keybindings and policy
-  without restarting. An invalid file leaves the running settings untouched.
+- **Live reload** — `[reload] watch = true` (the default) applies a settled
+  `config.toml` change without a keypress; `cmd+alt+r` or `SIGHUP` forces one.
+  The reload reapplies theme, fonts, ligatures, tab-bar settings, keybindings
+  and policy without restarting. An invalid or unreadable file leaves the
+  running settings untouched and is not retried until the file changes again;
+  set `watch = false` to disable automatic reloads.
 - **Keybindings** — `[keybindings]` is written action first, for example
   `paste = "cmd+v"`, `new-tab = "cmd+t"`, `split-right = "cmd+d"` or
   `font-increase = ["cmd+equal", "cmd+shift+plus"]`; `"none"` unbinds an

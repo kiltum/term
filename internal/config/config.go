@@ -160,6 +160,14 @@ type Search struct {
 	Case string `toml:"case"`
 }
 
+// Reload controls automatic configuration reloading.
+type Reload struct {
+	// Watch re-reads config.toml when it changes on disk and applies the
+	// validated result to every window. A read or validation failure leaves the
+	// old configuration live.
+	Watch bool `toml:"watch"`
+}
+
 // Config is the resolved user configuration.
 type Config struct {
 	// FontFamily is an installed font family name; empty uses built-in Go Mono.
@@ -210,6 +218,7 @@ type Config struct {
 	Paste         Paste          `toml:"paste"`
 	Selection     Selection      `toml:"selection"`
 	Search        Search         `toml:"search"`
+	Reload        Reload         `toml:"reload"`
 }
 
 var defaultPalette = [16]string{
@@ -257,6 +266,7 @@ func Default() Config {
 		Paste:         Paste{Warn: true, MaxBytes: DefaultPasteMaxBytes},
 		Selection:     Selection{},
 		Search:        Search{Case: "smart"},
+		Reload:        Reload{Watch: true},
 	}
 }
 

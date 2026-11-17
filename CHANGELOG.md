@@ -33,6 +33,10 @@ candidates tagged `-rc.N`.
   `term -dump-config` in tests. The fuzz matrix includes `FuzzParseContent` and
   `FuzzParseBplist`, and the Linux CI lane also vets and tests
   `internal/version`.
+- Configuration is watched by default (`[reload] watch = true`): a settled
+  `config.toml` save is applied to every window without a keypress. An invalid
+  or unreadable file leaves the old configuration live and is not retried until
+  the file changes again; `watch = false` disables the feature.
 
 ### Fixed
 
@@ -68,6 +72,11 @@ candidates tagged `-rc.N`.
   final glyph's ink past the run's cell span, so Fira Code filenames ending in
   a stem (`banner-styled.golden`, an archive ending in `.zip`) no longer lose
   the last character at the run boundary.
+- macOS Command+Option printable chords (`cmd+alt+r` reload, `cmd+alt+w`
+  close-window, and user bindings) now reach the keybinding table. AppKit calls
+  neither `insertText:` nor `doCommandBySelector:` for these, so Gio previously
+  dropped them; a platform `NSEvent` monitor forwards the base key and
+  modifiers instead.
 
 ## [1.0.0-rc.4] - 2026-11-16
 

@@ -155,6 +155,11 @@
 # uppercase letter), "sensitive" or "insensitive".
 # case = "smart"
 
+[reload]
+# Watch config.toml for changes and apply them automatically. A
+# read or validation failure leaves the old configuration live.
+# watch = true
+
 [keybindings]
 # Window-local shortcuts, written action first. Values are key specs such
 # as "cmd+c", "ctrl+shift+left" or "f5", or an array of key specs.

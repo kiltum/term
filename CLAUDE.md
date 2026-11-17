@@ -109,6 +109,13 @@ Run flags: `-e <command>`, `-config <path>`, `-font-size <sp>`;
   damage, do not drop it.
 - macOS: plain and Option-composed characters arrive through `key.EditEvent`;
   do not re-send printable `key.Event`s. Alt+special keys still carry ModAlt.
+- macOS Command+Option printable chords (`cmd+alt+r`, `cmd+alt+w`) are dropped
+  by AppKit/Gio before normal key routing. `internal/platform` installs an
+  `NSEvent` monitor and forwards the base key/modifiers to the keybinding
+  table; add these bindings normally, not through a second shortcut table.
+- `[reload] watch = true` (default) polls config.toml and applies settled
+  changes. A failed parse/validation leaves the old config live and is not
+  retried until the file changes again; `watch = false` disables it.
 - Gio routes `key.EditEvent` and focused key events only to a tag registered
   with `event.Op`, `key.InputHintOp` and `key.FocusCmd`. Register the
   `key.FocusFilter` during the same frame (`gtx.Event`) or `Router.Frame`

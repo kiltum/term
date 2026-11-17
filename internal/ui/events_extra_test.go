@@ -11,6 +11,7 @@ import (
 
 	terminput "github.com/kiltum/term/internal/input"
 	"github.com/kiltum/term/internal/keybind"
+	"github.com/kiltum/term/internal/platform"
 	"github.com/kiltum/term/internal/selection"
 	"github.com/kiltum/term/vt"
 )
@@ -169,6 +170,63 @@ func TestProcessEventsBindingConsumption(t *testing.T) {
 	a.processEvents(gtx, filters)
 	if a.fontZoom != 0 {
 		t.Fatalf("fontZoom = %d after the bound chord, want 0", a.fontZoom)
+	}
+}
+
+// TestProcessEventsReloadChord drives the real Cmd+Option+R chord through the
+// same router/filter path Run uses; the reload action must fire.
+func TestProcessEventsReloadChord(t *testing.T) {
+	bindings, err := keybind.ParseTable(keybind.Defaults())
+	if err != nil {
+		t.Fatal(err)
+	}
+	tag := new(int)
+	gtx, filters, router := eventRouter(t, tag)
+	a := testApp()
+	a.tag = tag
+	a.bindings = bindings
+	called := 0
+	a.opts.Reload = func() (ReloadOptions, error) {
+		called++
+		return ReloadOptions{}, nil
+	}
+	router.Queue(key.Event{Name: "R", State: key.Press, Modifiers: key.ModCommand | key.ModAlt})
+	a.processEvents(gtx, filters)
+	if called != 1 {
+		t.Fatalf("cmd+option+r reload calls = %d, want 1", called)
+	}
+}
+
+// TestPlatformCommandKeyUsesBindings covers the path AppKit/Gio drop: the
+// monitor forwards the base key and modifiers through the normal binding table.
+func TestPlatformCommandKeyUsesBindings(t *testing.T) {
+	bindings, err := keybind.ParseTable(map[string]string{"cmd+alt+r": "reload-config"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := testApp()
+	a.bindings = bindings
+	a.commandKeys = make(chan platform.CommandKey, 1)
+	a.closed = make(chan struct{})
+	called := 0
+	a.opts.Reload = func() (ReloadOptions, error) {
+		called++
+		return ReloadOptions{}, nil
+	}
+	commandKeyTarget.Store(a)
+	t.Cleanup(func() { commandKeyTarget.Store(nil) })
+
+	dispatchCommandKey(platform.CommandKey{Name: "r", Super: true, Alt: true})
+	a.pollCommandKeys(layout.Context{})
+	if called != 1 {
+		t.Fatalf("platform cmd+alt+r reload calls = %d, want 1", called)
+	}
+
+	// An unbound chord must do nothing.
+	dispatchCommandKey(platform.CommandKey{Name: "x", Super: true, Alt: true})
+	a.pollCommandKeys(layout.Context{})
+	if called != 1 {
+		t.Fatalf("unbound platform chord changed reload calls to %d", called)
 	}
 }
 

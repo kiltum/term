@@ -244,6 +244,11 @@ type appState struct {
 	// closed is closed when the window's event loop exits, so background
 	// dialogs and effects stop touching appState afterwards.
 	closed chan struct{}
+	// commandKeys carries Command+Option printable chords intercepted by the
+	// platform monitor. AppKit/Gio drop these before normal key routing, so the
+	// monitor forwards the base key and modifiers; models for the keys are
+	// processed on the event loop like ordinary bindings.
+	commandKeys chan platform.CommandKey
 
 	pendingClipboard    string
 	hasPendingClipboard bool
@@ -360,10 +365,16 @@ func Run(sess *session.Session, opts Options) error {
 		searchResultCh: make(chan searchResult, 1),
 		reloadCh:       make(chan struct{}, 1),
 		closed:         make(chan struct{}),
+		commandKeys:    make(chan platform.CommandKey, 16),
 	}
 	a.tabs = []*tabState{newTabState(a.paneState)}
 	registerReloader(a)
 	defer unregisterReloader(a)
+	defer func() {
+		if commandKeyTarget.Load() == a {
+			commandKeyTarget.Store(nil)
+		}
+	}()
 	sessionOwned = true
 	initial := a.paneState
 	// Register the session cleanup before the closed signal so defers run in
@@ -440,6 +451,9 @@ func Run(sess *session.Session, opts Options) error {
 					if err := platform.SetAppIcon(png); err != nil {
 						slog.Debug("app icon", "err", err)
 					}
+					// The monitor must also be installed on the AppKit main
+					// thread. It is process-wide and idempotent.
+					platform.InstallCommandKeyHandler(dispatchCommandKey)
 				})
 			}
 			gtx := app.NewContext(&ops, e)
@@ -580,6 +594,7 @@ func Run(sess *session.Session, opts Options) error {
 			if a.paneState != nil {
 				a.processEvents(gtx, filters)
 			}
+			a.pollCommandKeys(gtx)
 			// Processing the batch can close the last pane; the auto-scroll
 			// path touches the active pane's session and selection.
 			if a.paneState != nil {

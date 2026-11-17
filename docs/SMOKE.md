@@ -256,6 +256,12 @@ in `vt`, `internal/*` and esctest2; this file is the interactive layer.
       font, ligatures, tab-bar colors/font, keybindings and policy settings
       update without closing the shells. New tabs/splits in that window use the
       reloaded theme/scrollback/cursor settings.
+- [ ] With `[reload] watch = true` (default), save a theme/font/selection
+      change and do nothing: the window applies it after the save settles. Set
+      `watch = false`, save again, and confirm nothing changes until a manual
+      reload.
+- [ ] While watching, save an invalid value: the warning is logged, the old
+      settings stay live, and the next valid save applies without restarting.
 - [ ] A config file with an invalid value leaves the running window unchanged
       and logs a warning; the previous keybindings still work.
 - [ ] Set an unknown `[theme] name`, missing theme file or invalid theme color

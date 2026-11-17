@@ -164,6 +164,15 @@ func main() {
 	currentCfg, currentOpts = cfg, opts
 	settingsMu.Unlock()
 
+	// Honor [reload] watch without requiring a keypress. The enabled closure
+	// reads the latest applied configuration, so a reload can turn watching on
+	// or off without restarting the process.
+	go watchConfigFile(*configPath, nil, func() bool {
+		settingsMu.Lock()
+		defer settingsMu.Unlock()
+		return currentCfg.Reload.Watch
+	}, ui.ReloadAll)
+
 	group.add()
 	go startWindow(*execCmd, flag.Args(), runtime.lastDirectory())
 	go func() {

@@ -211,6 +211,12 @@ func Dump(c Config) string {
 	value(&b, c.Search.Case != defaults.Search.Case, "case = %s", quote(c.Search.Case))
 	b.WriteString("\n")
 
+	b.WriteString("[reload]\n")
+	b.WriteString("# Watch config.toml for changes and apply them automatically. A\n")
+	b.WriteString("# read or validation failure leaves the old configuration live.\n")
+	value(&b, c.Reload.Watch != defaults.Reload.Watch, "watch = %t", c.Reload.Watch)
+	b.WriteString("\n")
+
 	b.WriteString("[keybindings]\n")
 	b.WriteString("# Window-local shortcuts, written action first. Values are key specs such\n")
 	b.WriteString("# as \"cmd+c\", \"ctrl+shift+left\" or \"f5\", or an array of key specs.\n")
