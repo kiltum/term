@@ -375,6 +375,10 @@ func buildUIOptions(cfg config.Config, configPath string) (ui.Options, error) {
 		PasteWarn:            cfg.Paste.Warn,
 		PasteMaxBytes:        cfg.Paste.MaxBytes,
 		SelectionColor:       cfg.Theme.SelectionColor(),
+		CursorStyle:          cursorStyle(cfg.Cursor.Style),
+		CursorBlink:          cfg.Cursor.Blink,
+		Palette:              paletteFromTheme(cfg.Theme.Palette),
+		CursorColor:          mustColor(cfg.Theme.Cursor),
 		ScrollMultiplier:     cfg.ScrollMultiplier,
 		CopyOnSelect:         cfg.Selection.CopyOnSelect,
 		ClearOnCopy:          cfg.Selection.ClearOnCopy,
@@ -452,6 +456,10 @@ func buildReloadOptions(cfg config.Config, configPath string) (ui.ReloadOptions,
 		PasteWarn:            cfg.Paste.Warn,
 		PasteMaxBytes:        cfg.Paste.MaxBytes,
 		SelectionColor:       theme.SelectionColor(),
+		CursorStyle:          cursorStyle(cfg.Cursor.Style),
+		CursorBlink:          cfg.Cursor.Blink,
+		Palette:              paletteFromTheme(cfg.Theme.Palette),
+		CursorColor:          mustColor(cfg.Theme.Cursor),
 		SelectionWordChars:   cfg.Selection.WordChars,
 		CopyOnSelect:         cfg.Selection.CopyOnSelect,
 		ClearOnCopy:          cfg.Selection.ClearOnCopy,
@@ -658,6 +666,17 @@ func runWindow(cfg config.Config, opts ui.Options, configPath string, cliFontSiz
 func mustColor(spec string) vt.Color {
 	c, _ := vt.ParseColor(spec)
 	return c
+}
+
+// paletteFromTheme builds a 256-color base from the theme's 16 ANSI colors.
+func paletteFromTheme(specs []string) vt.Palette {
+	p := vt.DefaultPalette()
+	for i := 0; i < 16 && i < len(specs); i++ {
+		if c, ok := vt.ParseColor(specs[i]); ok {
+			p[i] = c
+		}
+	}
+	return p
 }
 
 // resolveFont loads the configured font, or returns the zero Face for the

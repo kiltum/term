@@ -81,13 +81,23 @@ func selectionNRGBA(c vt.Color) color.NRGBA {
 func baseColors(opts ui.Options) client.Colors {
 	bg := chromeBackground(opts.BackgroundColor)
 	fg := chromeForeground(opts.ForegroundColor)
+	palette := opts.Palette
+	if palette == (vt.Palette{}) {
+		palette = vt.DefaultPalette()
+	}
+	cursor := opts.CursorColor
+	if cursor == (vt.Color{}) {
+		cursor = opts.ForegroundColor
+	}
 	return client.Colors{
-		BaseFG:      vt.RGBColor(fg.R, fg.G, fg.B),
-		BaseBG:      vt.RGBColor(bg.R, bg.G, bg.B),
-		BaseCursor:  vt.RGBColor(fg.R, fg.G, fg.B),
-		BasePalette: vt.DefaultPalette(),
+		BaseFG:      fgToVT(fg),
+		BaseBG:      fgToVT(bg),
+		BaseCursor:  cursor,
+		BasePalette: palette,
 	}
 }
+
+func fgToVT(c color.NRGBA) vt.Color { return vt.RGBColor(c.R, c.G, c.B) }
 
 // queryBaseline is the controller's answer to application color queries. It
 // mirrors baseColors: the configured foreground/background and the default
@@ -95,11 +105,18 @@ func baseColors(opts ui.Options) client.Colors {
 func queryBaseline(opts ui.Options) protocol.QueryBaseline {
 	bg := chromeBackground(opts.BackgroundColor)
 	fg := chromeForeground(opts.ForegroundColor)
-	palette := vt.DefaultPalette()
+	palette := opts.Palette
+	if palette == (vt.Palette{}) {
+		palette = vt.DefaultPalette()
+	}
+	cursor := opts.CursorColor
+	if cursor == (vt.Color{}) {
+		cursor = opts.ForegroundColor
+	}
 	q := protocol.QueryBaseline{
 		Foreground: protocol.RGB{R: fg.R, G: fg.G, B: fg.B},
 		Background: protocol.RGB{R: bg.R, G: bg.G, B: bg.B},
-		Cursor:     protocol.RGB{R: fg.R, G: fg.G, B: fg.B},
+		Cursor:     protocol.RGB{R: cursor.R, G: cursor.G, B: cursor.B},
 	}
 	for i := range palette {
 		c := palette[i]

@@ -87,6 +87,16 @@ type Options struct {
 	// SelectionColor overrides the selection highlight color. The zero value
 	// uses the renderer's default accent.
 	SelectionColor vt.Color
+	// CursorStyle and CursorBlink are the client's DECSCUSR/Mode-12 defaults.
+	// The core reports application overrides; clients use these when the
+	// application has not set a style.
+	CursorStyle vt.CursorStyle
+	CursorBlink bool
+	// Palette is the client theme's 256-color base. A zero palette uses the
+	// built-in xterm palette.
+	Palette vt.Palette
+	// CursorColor is the client's default cursor color.
+	CursorColor vt.Color
 	// ScrollMultiplier is the number of lines per wheel notch when the
 	// application is not using mouse reporting. Zero uses 3.
 	ScrollMultiplier float64

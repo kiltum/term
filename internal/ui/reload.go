@@ -67,6 +67,11 @@ type ReloadOptions struct {
 	PasteMaxBytes int
 	// SelectionColor overrides the selection highlight color.
 	SelectionColor vt.Color
+	// CursorStyle and CursorBlink are the client's default cursor appearance.
+	CursorStyle vt.CursorStyle
+	CursorBlink bool
+	Palette     vt.Palette
+	CursorColor vt.Color
 	// SelectionWordChars lists extra runes treated as part of a word.
 	SelectionWordChars string
 	// CopyOnSelect copies a completed mouse selection automatically.
@@ -259,6 +264,10 @@ func (a *appState) applyReload(ro ReloadOptions) error {
 	a.opts.PasteWarn = ro.PasteWarn
 	a.opts.PasteMaxBytes = pasteMax
 	a.opts.SelectionColor = ro.SelectionColor
+	a.opts.CursorStyle = ro.CursorStyle
+	a.opts.CursorBlink = ro.CursorBlink
+	a.opts.Palette = ro.Palette
+	a.opts.CursorColor = ro.CursorColor
 	a.opts.SelectionWordChars = ro.SelectionWordChars
 	a.opts.CopyOnSelect = ro.CopyOnSelect
 	a.opts.ClearOnCopy = ro.ClearOnCopy

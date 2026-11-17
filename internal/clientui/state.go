@@ -422,6 +422,7 @@ func (st *clientState) paneFor(id protocol.PaneID, fresh map[protocol.PaneID]*pa
 		return p
 	}
 	p := newPaneState(id, st.colors)
+	p.mirror.SetCursorDefaults(client.CursorDefaults{Style: st.opts.CursorStyle, Blink: st.opts.CursorBlink})
 	fresh[id] = p
 	return p
 }
