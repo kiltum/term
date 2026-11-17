@@ -57,11 +57,17 @@ func Run(opts Options) error {
 	uio := normalizeOptions(opts.UI)
 
 	m := &windowManager{corePath: opts.CorePath, ui: uio, done: make(chan struct{})}
-	// The in-process window action replaces the old process-per-window path.
-	// Dialing and attaching happen off the event loop so a slow core cannot
-	// freeze the window that asked for a new one.
-	m.ui.NewWindow = func(string) { go func() { _ = m.open(0) }() }
-	if err := m.open(opts.SessionID); err != nil {
+	// Cmd+N is "new window" in the terminal sense: a window with a new shell,
+	// not a reattach to a detached session. Launching term still attaches to
+	// the newest free session, and `term attach <id>` selects one explicitly.
+	m.ui.NewWindow = func(string) {
+		go func() {
+			if err := m.open(0, true); err != nil {
+				slog.Warn("clientui: new window", "err", err)
+			}
+		}()
+	}
+	if err := m.open(opts.SessionID, false); err != nil {
 		return err
 	}
 	<-m.done
@@ -89,10 +95,12 @@ type windowManager struct {
 
 // open dials the core, attaches (or creates) a session and runs one window's
 // event loop in its own goroutine. It returns after the window is started.
-func (m *windowManager) open(sessionID protocol.SessionID) error {
-	conn, attached, pending, err := dialAttach(m.corePath, m.ui, sessionID)
+// create forces a fresh session, which is what the new-window action wants;
+// otherwise an explicit or free session is attached.
+func (m *windowManager) open(sessionID protocol.SessionID, create bool) error {
+	conn, attached, pending, err := dialAttach(m.corePath, m.ui, sessionID, create)
 	if err != nil {
-		if sessionID == 0 {
+		if sessionID == 0 && !create {
 			// A new window failing to open must not take down the process;
 			// the user still has the window that requested it.
 			slog.Warn("clientui: new window", "err", err)
@@ -196,10 +204,10 @@ func normalizeOptions(o presentation.Options) presentation.Options {
 }
 
 // dialAttach opens one core connection and attaches it to sessionID, or to the
-// newest free session when sessionID is zero. Messages that race ahead of
-// ATTACHED are returned so the caller can replay them once the topology
-// exists.
-func dialAttach(corePath string, uio presentation.Options, sessionID protocol.SessionID) (*client.Conn, *protocol.Attached, []protocol.Message, error) {
+// newest free session when sessionID is zero. With create it always starts a
+// fresh session instead. Messages that race ahead of ATTACHED are returned so
+// the caller can replay them once the topology exists.
+func dialAttach(corePath string, uio presentation.Options, sessionID protocol.SessionID, create bool) (*client.Conn, *protocol.Attached, []protocol.Message, error) {
 	baseline := queryBaseline(uio)
 	hello := protocol.Hello{
 		AttachMode:    protocol.AttachController,
@@ -211,6 +219,14 @@ func dialAttach(corePath string, uio presentation.Options, sessionID protocol.Se
 	conn, err := client.Dial(corePath, hello)
 	if err != nil {
 		return nil, nil, nil, err
+	}
+	if create {
+		attached, pending, err := createAttached(conn, hello)
+		if err != nil {
+			_ = conn.Close()
+			return nil, nil, nil, err
+		}
+		return conn, attached, pending, nil
 	}
 	attached, pending, err := attachSession(conn, hello, sessionID)
 	if err != nil {

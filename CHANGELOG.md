@@ -49,9 +49,10 @@ candidates tagged `-rc.N`.
   replaces the old behavior of always attaching to whichever session happened
   to come first.
 - `Cmd+N`/`new-window` now opens additional windows in the same UI process, so
-  macOS shows one application entry instead of one per window. Each window is
-  still its own controller with its own core connection and detaches
-  independently.
+  macOS shows one application entry instead of one per window. Each new window
+  starts a fresh session; relaunching `term` or using `term attach` is what
+  reattaches to a detached one. Each window is still its own controller with
+  its own core connection and detaches independently.
 - `-e` keeps its run-to-completion behavior through a private ephemeral core:
   the command cannot mix with the user's persistent sessions, and closing the
   window or the command exiting ends that core.

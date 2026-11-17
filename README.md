@@ -59,7 +59,8 @@ windows (`Cmd+N`) are created inside the same UI process, so macOS shows one
 application. Use `term ls` to see which sessions are attached, then
 `term attach <id>` to choose one explicitly. Without an id, `term` and
 `term attach` join the newest session that has no controller, or create a new
-session when every one is already attached.
+session when every one is already attached. `Cmd+N` is a new terminal: it
+always creates a fresh session rather than reattaching to a detached one.
 
 `term -version` prints the release tag (or `dev`), source commit, build time and
 toolchain. `make build` stamps these automatically; packaging can override them

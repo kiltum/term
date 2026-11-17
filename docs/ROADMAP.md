@@ -189,9 +189,9 @@ The v1 implementation is preserved in
 - [x] Client OSC 8 link confirmation/opening, OSC 22 pointer shapes, OSC 50
   font requests and unsafe-paste confirmation.
 - [x] Extra client windows: `new-window` opens another window in the same UI
-  process so macOS keeps one application entry; each window attaches to a free
-  session or creates one when all existing sessions already have a controller.
-  `term ls` and `term attach <id>` choose a session from the CLI.
+  process so macOS keeps one application entry; each window starts a new
+  session and is its own controller. `term ls` and `term attach <id>` choose a
+  detached session from the CLI.
 - [ ] Client parity: inline images/sixel, synchronized-output batching, config
   reload, session picker and tab-strip overflow.
 - [ ] Core lifecycle: per-user socket, detached spawn, stale-socket recovery,
