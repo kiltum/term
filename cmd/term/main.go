@@ -132,10 +132,22 @@ func main() {
 			os.Exit(1)
 		}
 		opts.NewWindow = func(string) { go startClientProcess(*configPath) }
-		if err := clientui.Run(clientui.Options{CorePath: corePath, UI: opts}); err != nil {
-			fmt.Fprintf(os.Stderr, "term: %v\n", err)
-			os.Exit(1)
-		}
+		// Gio requires app.Main on the main thread; the window's event loop
+		// runs in the clientui goroutine. When that loop returns, exit the
+		// process; closing the window never ends the core.
+		errCh := make(chan error, 1)
+		go func() {
+			errCh <- clientui.Run(clientui.Options{CorePath: corePath, UI: opts})
+		}()
+		go func() {
+			err := <-errCh
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "term: %v\n", err)
+				os.Exit(1)
+			}
+			os.Exit(0)
+		}()
+		app.Main()
 		return
 	}
 
