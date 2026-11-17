@@ -134,6 +134,37 @@ reference survives reflow and copy.
   over 100 KiB are dropped before decoding (about 75 KiB of decoded data)
   without prompting.
 
+## Core/client IPC (planned M6)
+
+The target architecture moves sessions into a headless core and UI policy into
+clients. Design: [ARCHITECTURE.md](ARCHITECTURE.md),
+[design/CORE-PROTOCOL.md](design/CORE-PROTOCOL.md),
+[adr/0015-process-architecture.md](adr/0015-process-architecture.md).
+
+- The local core listens only on a Unix domain socket in a `0700` runtime
+  directory, with socket mode `0600` and a same-UID peer-credential check. There
+  is no network listener in stage 1.
+- Worker channels are inherited socketpairs/pipes created at spawn, not
+  discoverable sockets. Workers never read config files or open a listener.
+- Control commands (create/close/split/shutdown/controller) are accepted only
+  from authenticated clients. Terminal output can update pane state and request
+  client effects but cannot invoke control commands.
+- Client presentation configuration (fonts, opacity, padding, background,
+  keybindings, clipboard policy) never crosses to the core. A remote client's
+  config stays local; the core uses its own session config.
+- Clipboard, notifications, URL opening and bell are client-side policy. A
+  request with no attached controller is denied/cancelled with a timeout; a
+  detached client must not leave a worker blocked forever.
+- Per-pane worker processes provide crash and memory isolation, not a security
+  sandbox. A compromised worker still has the user's shell permissions; OS
+  sandboxing is a separate future decision.
+- Frame lengths, strings, row counts, snapshots and policy payloads are bounded
+  and fuzzed. Unknown or oversized frames close the connection without
+  reflection.
+- Remote attach is explicitly out of scope until pairing, authentication,
+  encryption and authorization have their own ADR. SSH/Tailscale transport is a
+  design preference, not a substitute for those checks.
+
 ## Shell integration
 
 - OSC 133 prompt/command markers are used for navigation and exit-code display

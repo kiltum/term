@@ -9,6 +9,26 @@ scrollback. The v1 release is a single pane; tabs, splits and scrollback search
 landed as post-v1 work, while vi-style copy mode and the remaining ROADMAP M4
 items are future.
 
+## M6 architecture redesign (design phase)
+
+The code still implements the v1 in-process model. The accepted target is a
+headless per-user core, one worker process per pane and UI clients that render a
+session with their own fonts, theme and policy. **Read the design before
+touching session/UI ownership:**
+
+- @docs/ARCHITECTURE.md — target architecture (status: design, not implemented)
+- @docs/design/CORE-PROTOCOL.md — TERM-IPC/1 wire contract
+- @docs/design/CONFIG.md — session config vs client config vs session state
+- @docs/adr/0015-process-architecture.md — decision record
+- @docs/archive/ARCHITECTURE-v1-in-process.md — current v1 reference
+
+Do not implement target-only package layouts or protocol messages as if they
+already exist. M6 changes are gated by the roadmap and parity tests. The
+design's core invariants: core never reads or accepts client presentation
+config; workers never read config files; application-set colors/cursor are
+session state with explicit "set" markers; clients own fonts/opacity/padding/
+background/keybindings/policy and render session content themselves.
+
 ## Commands
 
 | Command | Purpose |
@@ -190,7 +210,11 @@ Run flags: `-e <command>`, `-config <path>`, `-font-size <sp>`;
 
 ## Docs
 
-- @docs/ARCHITECTURE.md — layers, threading, data flow
+- @docs/ARCHITECTURE.md — M6 target architecture (design; current v1 archived)
+- @docs/design/README.md — M6 design index and review checklist
+- @docs/design/CORE-PROTOCOL.md — core/client and core/worker protocol
+- @docs/design/CONFIG.md — config/state ownership
+- @docs/archive/ARCHITECTURE-v1-in-process.md — current v1 implementation reference
 - @docs/PROTOCOL.md — supported-sequence matrix (source of truth)
 - @docs/TESTING.md — golden/fuzz/conformance workflow
 - @docs/SECURITY.md — OSC 52/8, images, paste policy

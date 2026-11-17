@@ -5,12 +5,12 @@ Checklist items land with their `docs/PROTOCOL.md` row and tests.
 
 ## Current priority
 
-macOS developer polish (M5) is complete: window padding/opacity/background
-images, per-pane font zoom and per-style font families all landed. Developer ID
-signing/notarization and the Linux port remain paused; unsigned macOS builds
-are the current distribution. The next work is the remaining M4 items (copy
-mode, profiles, theme auto-discovery, accessibility and fuller fallback
-shaping), unless a release cuts first.
+macOS developer polish (M5) is complete. The next work is **M6 — the headless
+core/client architecture**: sessions outlive UI windows, panes run in isolated
+worker processes, and each client draws a session with its own fonts, theme and
+policy. Design lands before code. Developer ID signing/notarization and the
+Linux port remain paused; unsigned macOS builds are the current distribution.
+The remaining M4 UX items stay in the backlog and do not block M6.
 
 ## M0 — Foundations
 
@@ -151,6 +151,63 @@ no known protocol gaps in the matrix.
   primary family's matching face and otherwise synthesize bold/keep the
   primary face. Styled runs use their own faces, with fallback through the
   chain and ligature shaping kept on regular-style ASCII runs.
+
+## M6 — Headless core and UI clients (design)
+
+Target: a local-only, persistent session architecture that preserves current
+behavior while moving ownership out of the UI.
+
+Design documents:
+[ARCHITECTURE.md](ARCHITECTURE.md),
+[design/CORE-PROTOCOL.md](design/CORE-PROTOCOL.md),
+[design/CONFIG.md](design/CONFIG.md),
+[adr/0015-process-architecture.md](adr/0015-process-architecture.md).
+The v1 implementation is preserved in
+[archive/ARCHITECTURE-v1-in-process.md](archive/ARCHITECTURE-v1-in-process.md).
+
+- [x] Draft ADR 0015, target architecture, protocol and config-ownership docs;
+  archive the v1 architecture reference.
+- [ ] Review/accept the architecture and protocol v1; resolve open decisions
+  (query baseline, observer promotion, font-osc50 ownership).
+- [ ] Spike: core + one pane worker + minimal UI; text, cursor, resize,
+  detach/reattach; measure IPC latency, throughput and process memory.
+- [ ] Core lifecycle: per-user socket, detached spawn, stale-socket recovery,
+  version handshake, auto-exit when no sessions remain.
+- [ ] Workspace model: sessions, tabs, split tree, ratios, active pane,
+  running/exited/crashed states, close vs detach semantics.
+- [ ] Pane workers: PTY + `vt.Screen` + scrollback, full snapshots, damage
+  coalescing, input/resize, worker crash reporting.
+- [ ] Client mirror: renderer/selection/search sources, modes, cursor,
+  explicit color/cursor overrides, link table, image replay.
+- [ ] Config split: core reads session/worker settings; client reads
+  presentation/policy settings; live reload on both sides; no client config on
+  the wire.
+- [ ] Feature parity: tabs/splits, search, selection/copy, inline images,
+  sixel, kitty graphics, OSC 52/8/9/777/50/22 policy, shell integration,
+  synchronized output and font/theme reload.
+- [ ] Failure hardening: worker crash, client crash, core crash, stale socket,
+  app-update protocol mismatch, policy timeout/cancel.
+- [ ] Performance and test gates: protocol golden/fuzz, detach/attach,
+  two-client themes/fonts, race, throughput and memory budgets.
+- [ ] Cut over from in-process session ownership; remove the old path after
+  parity.
+
+**Exit:** closing the UI leaves shells and tabs running; relaunching reattaches;
+the last live pane ends its session and the core exits; no remote listener and
+no client presentation config reaches the core.
+
+## M7 — Control plane, agents and remote
+
+Post-M6 capabilities, using the core/client boundary.
+
+- [ ] Local control CLI: list, split, send, capture, run --wait; JSON output.
+- [ ] Agent status: idle/working/blocked/done/error, pane/tab attention UI and
+  adapters for coding agents.
+- [ ] Controller/observer clients, session picker and detach/attach UX.
+- [ ] Remote attach: authenticated transport (SSH/Tailscale-aware), explicit
+  pairing, no default network listener, remote policy boundaries.
+- [ ] Optional scripting/automation layer on top of the control protocol;
+  TOML remains the config format.
 
 ## Paused
 

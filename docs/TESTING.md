@@ -347,6 +347,35 @@ manager behavior only show up interactively.
   subset into `vt/testdata` with provenance before claiming conformance.
 - `libvterm` tests target its own C API and are not directly reusable.
 
+## M6 core/client architecture tests (planned)
+
+Before the rewrite cutover, the design in [ARCHITECTURE.md](ARCHITECTURE.md) and
+[design/CORE-PROTOCOL.md](design/CORE-PROTOCOL.md) requires:
+
+- **Core state machine:** create/split/close/exit/crash, detach/attach, stale
+  socket, controller promotion, last-pane and auto-exit rules.
+- **Protocol:** golden frames for full/damage/state/event messages; fuzz
+  truncation, split chunk boundaries, oversized lengths, invalid UTF-8,
+  unknown types and version mismatch; identical decode regardless of frame
+  chunking.
+- **Worker integration:** real PTY, resize/SIGWINCH, huge output, binary
+  garbage, child exit, worker crash, no-client parsing without damage backlog,
+  image/link replay on reattach.
+- **Client mirror:** damaged-row application, cursor/modes, explicit palette
+  and cursor overrides, selection/search over history rows, resize.
+- **Two-client:** controller/observer, different fonts and themes on one
+  session, query baseline, resize authority, promotion policy.
+- **Security:** socket permissions and peer checks, no network listener,
+  policy timeout/deny with no controller, control commands impossible from
+  terminal output.
+- **Performance:** attach latency, input latency, output MB/s, process count,
+  memory per pane, coalescing under a slow client, detach/attach churn.
+- **Parity:** tabs/splits, search, selection/copy, images, sixel, kitty,
+  clipboard/notification/URL policy, shell integration, synchronized output and
+  config reload.
+
+These are gates for M6; they are not part of the current v1 suite yet.
+
 ## CI
 
 `.github/workflows/ci.yml` runs these jobs:

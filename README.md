@@ -11,7 +11,10 @@ A GPU-accelerated terminal emulator written in Go, targeting macOS first.
 > screen features pass. Recorded benchmarks live in `benchmarks/`, and `make
 > package` builds a universal unsigned macOS `.app`. macOS developer polish is
 > implemented: window padding/opacity/background images, per-pane font zoom and
-> per-style font families. Developer ID signing/notarization and Linux
+> per-style font families. The next major work is **M6**: a headless per-user
+> core with isolated pane workers and UI clients that render sessions with
+> their own fonts and policy. It is in design; the current tree remains the v1
+> in-process implementation. Developer ID signing/notarization and Linux
 > packaging are paused. See [docs/ROADMAP.md](docs/ROADMAP.md).
 
 ## Goals
@@ -174,7 +177,12 @@ animated GIFs use kitty full-frame animation.
 
 ## Docs
 
-- [Architecture](docs/ARCHITECTURE.md)
+- [Architecture (M6 target)](docs/ARCHITECTURE.md)
+- [Design index](docs/design/README.md)
+- [Core protocol design](docs/design/CORE-PROTOCOL.md)
+- [Config/state ownership](docs/design/CONFIG.md)
+- [ADR 0015 — headless core and clients](docs/adr/0015-process-architecture.md)
+- [Archived v1 in-process architecture](docs/archive/ARCHITECTURE-v1-in-process.md)
 - [Protocol support](docs/PROTOCOL.md)
 - [Testing](docs/TESTING.md)
 - [Security model](docs/SECURITY.md)

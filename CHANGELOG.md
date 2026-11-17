@@ -35,6 +35,12 @@ candidates tagged `-rc.N`.
 
 ### Changed
 
+- Documented the M6 target architecture: a headless per-user core, one worker
+  process per pane and UI clients that render a session with their own fonts,
+  theme and policy. The proposal keeps session/worker config, client config and
+  application-set session state separate; the v1 in-process architecture is
+  archived under `docs/archive/` for reference. No behavior changed yet.
+
 - Window geometry is no longer saved or restored. New windows use
   `[window] width`/`height` and the window manager chooses their position,
   matching other terminal emulators. The last working directory is still
