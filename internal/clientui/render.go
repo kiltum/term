@@ -7,10 +7,13 @@ import (
 	"image/draw"
 	"log/slog"
 	"slices"
+	"strings"
 	"time"
 
+	"gioui.org/io/pointer"
 	"gioui.org/layout"
 	"gioui.org/op"
+	"gioui.org/op/clip"
 	"gioui.org/op/paint"
 	"golang.org/x/image/font"
 	"golang.org/x/image/font/gofont/gomono"
@@ -156,13 +159,25 @@ func (st *clientState) ensureRenderer(p *paneState, px int) error {
 	if p.rnd != nil && p.renderPx == px {
 		return nil
 	}
+	fontData := st.opts.FontData
+	fontIndex := st.opts.FontIndex
+	boldFont := st.opts.FontBold
+	italicFont := st.opts.FontItalic
+	boldItalicFont := st.opts.FontBoldItalic
+	if p.fontSet {
+		fontData = p.fontData
+		fontIndex = p.fontIndex
+		boldFont = render.StyleFont{}
+		italicFont = render.StyleFont{}
+		boldItalicFont = render.StyleFont{}
+	}
 	rnd, err := render.NewWithOptions(render.Options{
 		FontPx:         px,
-		FontData:       st.opts.FontData,
-		FontIndex:      st.opts.FontIndex,
-		BoldFont:       st.opts.FontBold,
-		ItalicFont:     st.opts.FontItalic,
-		BoldItalicFont: st.opts.FontBoldItalic,
+		FontData:       fontData,
+		FontIndex:      fontIndex,
+		BoldFont:       boldFont,
+		ItalicFont:     italicFont,
+		BoldItalicFont: boldItalicFont,
 		FallbackFonts:  st.opts.FallbackFonts,
 		ColorGlyph:     st.colorGlyph,
 		Ligatures:      st.opts.Ligatures,
@@ -211,6 +226,18 @@ func (st *clientState) draw(gtx layout.Context) {
 	}
 	for _, p := range tab.panes() {
 		st.drawPane(gtx, p, st.focused && p == tab.active)
+	}
+	for _, p := range tab.panes() {
+		if p.pointerShape == "" || p.rect.Empty() {
+			continue
+		}
+		shape := pointerCursor(p.pointerShape)
+		if shape == pointer.CursorDefault {
+			continue
+		}
+		stack := clip.Rect(p.rect).Push(gtx.Ops)
+		shape.Add(gtx.Ops)
+		stack.Pop()
 	}
 	st.paintTabBar(gtx)
 }
@@ -526,4 +553,57 @@ func renderTabBar(width, height int, labels []string, active int, face font.Face
 		drawer.DrawString(text)
 	}
 	return img
+}
+
+func pointerCursor(name string) pointer.Cursor {
+	switch strings.ToLower(strings.TrimSpace(name)) {
+	case "none":
+		return pointer.CursorNone
+	case "text", "ibeam", "xterm":
+		return pointer.CursorText
+	case "vertical-text":
+		return pointer.CursorVerticalText
+	case "pointer", "hand", "hand1", "hand2", "help":
+		return pointer.CursorPointer
+	case "crosshair", "cross", "cell":
+		return pointer.CursorCrosshair
+	case "move", "all-scroll", "fleur":
+		return pointer.CursorAllScroll
+	case "col-resize", "col", "ew-resize":
+		return pointer.CursorEastWestResize
+	case "row-resize", "row", "ns-resize":
+		return pointer.CursorNorthSouthResize
+	case "e-resize":
+		return pointer.CursorEastResize
+	case "w-resize":
+		return pointer.CursorWestResize
+	case "n-resize":
+		return pointer.CursorNorthResize
+	case "s-resize":
+		return pointer.CursorSouthResize
+	case "ne-resize":
+		return pointer.CursorNorthEastResize
+	case "nw-resize":
+		return pointer.CursorNorthWestResize
+	case "se-resize":
+		return pointer.CursorSouthEastResize
+	case "sw-resize":
+		return pointer.CursorSouthWestResize
+	case "nesw-resize":
+		return pointer.CursorNorthEastSouthWestResize
+	case "nwse-resize":
+		return pointer.CursorNorthWestSouthEastResize
+	case "grab":
+		return pointer.CursorGrab
+	case "grabbing":
+		return pointer.CursorGrabbing
+	case "not-allowed", "no-drop":
+		return pointer.CursorNotAllowed
+	case "wait", "watch":
+		return pointer.CursorWait
+	case "progress":
+		return pointer.CursorProgress
+	default:
+		return pointer.CursorDefault
+	}
 }

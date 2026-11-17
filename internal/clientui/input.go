@@ -488,6 +488,16 @@ func (st *clientState) handlePointer(gtx layout.Context, ev pointer.Event) {
 		}
 	}
 
+	if ev.Kind == pointer.Press && ev.Buttons.Contain(pointer.ButtonPrimary) &&
+		ev.Modifiers.Contain(key.ModCommand) {
+		if target := tab.paneAt(pt); target != nil {
+			if link, ok := target.linkAt(pt); ok {
+				st.confirmOpen(link)
+				return
+			}
+		}
+	}
+
 	switch ev.Kind {
 	case pointer.Press:
 		gtx.Execute(key.FocusCmd{Tag: st.tag})

@@ -182,8 +182,10 @@ The v1 implementation is preserved in
   OSC 52/notification policy and the macOS physical-key chord monitor.
 - [x] Client scrollback search with Cmd+F/Cmd+G, Escape clear, page fetching
   and highlight navigation.
-- [ ] Client parity: inline images/sixel, OSC 22/50, synchronized-output
-  batching, config reload, extra windows and session picker.
+- [x] Client OSC 8 link confirmation/opening, OSC 22 pointer shapes, OSC 50
+  font requests and unsafe-paste confirmation.
+- [ ] Client parity: inline images/sixel, synchronized-output batching, config
+  reload, extra windows, session picker and tab-strip overflow.
 - [ ] Core lifecycle: per-user socket, detached spawn, stale-socket recovery,
   version handshake, auto-exit when no sessions remain.
 - [ ] Workspace model: sessions, tabs, split tree, ratios, active pane,

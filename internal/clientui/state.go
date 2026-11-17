@@ -5,6 +5,7 @@ import (
 	"image"
 	"image/color"
 	"log/slog"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -49,6 +50,12 @@ type paneState struct {
 	renderPx int
 	// fontZoom is a device-pixel delta from the configured font size.
 	fontZoom int
+	// fontSet/fontData/fontIndex override the client font after an OSC 50
+	// request; the application only names an installed family.
+	fontSet      bool
+	fontData     []byte
+	fontIndex    int
+	pointerShape string
 
 	// sentCols/sentRows/sentCellW/sentCellH track the last SetPaneSize so a
 	// steady-state frame does not resend it.
@@ -97,6 +104,12 @@ type clipboardDecision struct {
 type searchPromptResult struct {
 	query string
 	ok    bool
+}
+
+type pasteDecision struct {
+	pane  protocol.PaneID
+	data  []byte
+	allow bool
 }
 
 func newPaneState(id protocol.PaneID, colors client.Colors) *paneState {
@@ -220,6 +233,8 @@ type clientState struct {
 	clipboardWrite   string
 	searchPromptCh   chan searchPromptResult
 	searchPromptBusy bool
+	pasteCh          chan pasteDecision
+	pasteBusy        bool
 
 	tabBarH int
 	paneGap int
@@ -275,6 +290,7 @@ func newClientState(conn coreConn, opts ui.Options) *clientState {
 		notifLimiter:   policy.NewNotificationLimiter(nil),
 		clipAsk:        make(chan clipboardDecision, 1),
 		searchPromptCh: make(chan searchPromptResult, 1),
+		pasteCh:        make(chan pasteDecision, 1),
 		colors:         baseColors(opts),
 		selectionColor: selectionNRGBA(opts.SelectionColor),
 	}
@@ -515,9 +531,14 @@ func (st *clientState) handleEvent(m *protocol.Event) {
 				}
 			}()
 		}
-	case protocol.EventClipboard, protocol.EventShellIntegration, protocol.EventPointerShape,
-		protocol.EventFont, protocol.EventAgentStatus, protocol.EventImage:
-		// TODO(M6.2): pointer shapes, OSC 50, agent status and images.
+	case protocol.EventPointerShape:
+		p.pointerShape = strings.TrimSpace(m.Event.Text)
+		st.invalidate()
+	case protocol.EventFont:
+		st.applyOSCFont(p, m.Event.Text)
+	case protocol.EventClipboard, protocol.EventShellIntegration,
+		protocol.EventAgentStatus, protocol.EventImage:
+		// TODO(M6.2): shell integration, agent status and images.
 		slog.Debug("clientui: event ignored", "kind", m.Event.Kind, "pane", m.PaneID)
 	}
 }
@@ -864,4 +885,31 @@ func (st *clientState) clearSearch() {
 func (st *clientState) hasSearch() bool {
 	p := st.activePane()
 	return p != nil && (p.searchQuery != "" || len(p.searchMatches) > 0)
+}
+
+func (st *clientState) applyOSCFont(p *paneState, family string) {
+	if p == nil || !st.opts.AllowOSCFont || st.opts.ResolveFont == nil {
+		return
+	}
+	family = strings.TrimSpace(family)
+	if family == "" {
+		p.fontSet = false
+		p.fontData = nil
+		p.fontIndex = 0
+		p.renderPx = 0
+		p.damage.Full = true
+		st.invalidate()
+		return
+	}
+	data, index, err := st.opts.ResolveFont(family)
+	if err != nil || len(data) == 0 {
+		slog.Debug("clientui: OSC 50 font", "family", family, "err", err)
+		return
+	}
+	p.fontSet = true
+	p.fontData = data
+	p.fontIndex = index
+	p.renderPx = 0
+	p.damage.Full = true
+	st.invalidate()
 }

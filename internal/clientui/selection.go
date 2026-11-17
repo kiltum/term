@@ -1,15 +1,20 @@
 package clientui
 
 import (
+	"fmt"
 	"image"
 	"io"
+	"log/slog"
 	"strings"
 	"time"
 
 	"gioui.org/io/clipboard"
 	"gioui.org/layout"
 
+	"github.com/kiltum/term/internal/platform"
+	"github.com/kiltum/term/internal/policy"
 	"github.com/kiltum/term/internal/selection"
+	"github.com/kiltum/term/vt"
 )
 
 const maxPasteSize = 256 << 20
@@ -149,6 +154,34 @@ func (st *clientState) pasteText(gtx layout.Context, text string) {
 	if len(data) > limit {
 		data = data[:limit]
 	}
+	if st.opts.PasteWarn && policy.PasteNeedsWarningBytes(data) {
+		if st.pasteBusy {
+			return
+		}
+		st.pasteBusy = true
+		label := st.opts.SessionLabel
+		if label == "" {
+			label = "term"
+		}
+		msg := fmt.Sprintf("Paste %d bytes containing newlines or control characters?", len(data))
+		go func() {
+			ok, _ := platform.Default().Confirm(label+" — paste", msg)
+			select {
+			case st.pasteCh <- pasteDecision{pane: p.id, data: data, allow: ok}:
+			case <-st.done:
+			}
+			st.frameInvalidate()
+		}()
+		return
+	}
+	st.deliverPaste(p, data)
+	_ = gtx
+}
+
+func (st *clientState) deliverPaste(p *paneState, data []byte) {
+	if p == nil || len(data) == 0 {
+		return
+	}
 	if p.mirror.Modes().BracketedPaste {
 		buf := make([]byte, 0, len(data)+12)
 		buf = append(buf, "\x1b[200~"...)
@@ -157,7 +190,17 @@ func (st *clientState) pasteText(gtx layout.Context, text string) {
 		data = buf
 	}
 	st.sendToPane(p, data)
-	_ = gtx
+}
+
+func (st *clientState) pollPasteAsk() {
+	select {
+	case d := <-st.pasteCh:
+		st.pasteBusy = false
+		if d.allow {
+			st.deliverPaste(st.panes[d.pane], d.data)
+		}
+	default:
+	}
 }
 
 func abs(v int) int {
@@ -165,4 +208,40 @@ func abs(v int) int {
 		return -v
 	}
 	return v
+}
+
+// linkAt resolves the OSC 8 link under a pane-local pointer position.
+func (p *paneState) linkAt(pt image.Point) (vt.Hyperlink, bool) {
+	cw := max(1, p.cellW)
+	ch := max(1, p.cellH)
+	x := pt.X - p.rect.Min.X
+	y := pt.Y - p.rect.Min.Y
+	col := x / cw
+	row := (p.mirror.ScrollbackLen() - p.scrollOffset) + y/ch
+	cells := p.mirror.DocumentRow(row)
+	if col < 0 || col >= len(cells) {
+		return vt.Hyperlink{}, false
+	}
+	c := cells[col]
+	if c.Link == 0 {
+		return vt.Hyperlink{}, false
+	}
+	return p.mirror.Hyperlink(c.Link)
+}
+
+// confirmOpen asks before handing a sanitized link to the system opener.
+func (st *clientState) confirmOpen(link vt.Hyperlink) {
+	label := st.opts.SessionLabel
+	if label == "" {
+		label = "term"
+	}
+	go func() {
+		ok, err := platform.Default().Confirm(label+" — open link", link.URI)
+		if err != nil || !ok {
+			return
+		}
+		if err := platform.Default().OpenURL(link.URI); err != nil {
+			slog.Debug("clientui: open link", "err", err)
+		}
+	}()
 }

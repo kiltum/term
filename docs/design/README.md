@@ -7,7 +7,8 @@ bell/title and font zoom; selection/copy, mouse reporting, search, clipboard
 policy, notifications, images and reload are the next parity slice.
 `TERM_LEGACY_UI=1` keeps the v1 in-process window available. The first client
 also has selection/copy, bracketed paste, mouse reporting, scrollback search,
-background images and local OSC 52/notification policy.
+background images, OSC 8 links, OSC 22/50 and local OSC 52/notification
+policy.
 
 | Document | Purpose | Status |
 |---|---|---|
