@@ -206,6 +206,7 @@ func TestPlatformKeyChordUsesBindings(t *testing.T) {
 	}
 	a := testApp()
 	a.bindings = bindings
+	a.publishChordBindings()
 	a.keyChords = make(chan platform.KeyChord, 1)
 	a.closed = make(chan struct{})
 	called := 0
@@ -243,6 +244,7 @@ func TestPlatformCommandOnlyChordRespectsBindings(t *testing.T) {
 	}
 	a := testApp()
 	a.bindings = bindings
+	a.publishChordBindings()
 	a.keyChords = make(chan platform.KeyChord, 1)
 	a.fontZoom = 4
 	keyChordTarget.Store(a)

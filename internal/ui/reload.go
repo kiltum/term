@@ -262,6 +262,7 @@ func (a *appState) applyReload(ro ReloadOptions) error {
 		a.opts.Scrollback = *ro.Scrollback
 	}
 	a.bindings = bindings
+	a.publishChordBindings()
 	a.maxPaste = pasteMax
 
 	// The tab strip's cached image and parsed font belong to the old settings.

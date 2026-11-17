@@ -231,9 +231,8 @@ func (a *appState) lookupBinding(e key.Event) (keybind.Action, bool) {
 // window's event loop. It reports whether the chord was claimed: Control
 // chords always belong to the terminal, while a Command chord is claimed only
 // when [keybindings] owns it, so AppKit keeps Hide, Minimize, Spotlight and
-// other unbound menu shortcuts. Reload mutates the binding table on this same
-// main thread, so reading it here is safe; it must not mutate other appState
-// fields.
+// other unbound menu shortcuts. It reads the atomic binding snapshot published
+// by the event loop and never mutates appState.
 func dispatchKeyChord(k platform.KeyChord) bool {
 	a := keyChordTarget.Load()
 	if a == nil {
@@ -241,6 +240,10 @@ func dispatchKeyChord(k platform.KeyChord) bool {
 	}
 	handled := k.Ctrl
 	if !handled {
+		bp := a.chordBindings.Load()
+		if bp == nil {
+			return false
+		}
 		var mods keybind.Mods
 		if k.Super {
 			mods |= keybind.ModSuper
@@ -251,7 +254,7 @@ func dispatchKeyChord(k platform.KeyChord) bool {
 		if k.Shift {
 			mods |= keybind.ModShift
 		}
-		action, ok := keybind.Lookup(a.bindings, strings.ToLower(k.Name), mods)
+		action, ok := keybind.Lookup(*bp, strings.ToLower(k.Name), mods)
 		if !ok || action == keybind.ActionNone {
 			return false
 		}
@@ -259,10 +262,20 @@ func dispatchKeyChord(k platform.KeyChord) bool {
 	}
 	select {
 	case a.keyChords <- k:
-		a.frameInvalidate()
+		// The monitor callback runs inside AppKit's event dispatch on the main
+		// thread. Invalidate from a goroutine; calling Gio's event loop
+		// synchronously here can re-enter it and hang the UI.
+		go a.frameInvalidate()
 	default:
 	}
 	return handled
+}
+
+// publishChordBindings copies the event-loop-owned table for the platform
+// monitor. The copy is immutable until the next reload.
+func (a *appState) publishChordBindings() {
+	cp := append([]keybind.Binding(nil), a.bindings...)
+	a.chordBindings.Store(&cp)
 }
 
 // pollKeyChords applies chords forwarded by the platform monitor. It runs on

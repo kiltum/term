@@ -244,11 +244,15 @@ type appState struct {
 	// closed is closed when the window's event loop exits, so background
 	// dialogs and effects stop touching appState afterwards.
 	closed chan struct{}
-	// keyChords carries printable Control and Command+Option chords intercepted by the
-	// platform monitor. AppKit/Gio drop these before normal key routing, so the
-	// monitor forwards the base key and modifiers; models for the keys are
-	// processed on the event loop like ordinary bindings.
+	// keyChords carries printable Control and Command/Command+Option chords
+	// intercepted by the platform monitor. AppKit/Gio name or drop these before
+	// normal key routing, so the monitor forwards the base key and modifiers;
+	// the event loop processes them like ordinary bindings.
 	keyChords chan platform.KeyChord
+	// chordBindings is the atomic snapshot the platform monitor consults on the
+	// AppKit main thread. The event loop owns bindings, so it publishes a copy
+	// after startup and every reload.
+	chordBindings atomic.Pointer[[]keybind.Binding]
 
 	pendingClipboard    string
 	hasPendingClipboard bool
@@ -368,6 +372,7 @@ func Run(sess *session.Session, opts Options) error {
 		keyChords:      make(chan platform.KeyChord, 16),
 	}
 	a.tabs = []*tabState{newTabState(a.paneState)}
+	a.publishChordBindings()
 	registerReloader(a)
 	defer unregisterReloader(a)
 	defer func() {

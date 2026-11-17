@@ -78,6 +78,10 @@ candidates tagged `-rc.N`.
   shortcuts (`cmd+c`, `cmd+v`, `cmd+alt+r`, ...) also use the physical key when
   `[keybindings]` owns them, while unbound Command chords are left to AppKit
   so Hide/Minimize/Spotlight keep working.
+- The chord monitor no longer wakes Gio synchronously from AppKit's event
+  dispatch; invalidation runs on a goroutine and the binding table is read from
+  an atomic snapshot. This removes a main-thread re-entrancy hang when a Ctrl
+  chord is pressed.
 
 ## [1.0.0-rc.4] - 2026-11-16
 
