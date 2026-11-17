@@ -74,10 +74,10 @@ candidates tagged `-rc.N`.
   the last character at the run boundary.
 - macOS printable modified chords now use the physical key instead of the
   layout character. Ctrl+D (and other Ctrl chords) work on a Cyrillic or other
-  non-Latin input source, exactly like other terminal emulators. The platform
-  `NSEvent` monitor also keeps `cmd+alt+r` reload, `cmd+alt+w` close-window and
-  user bindings working, since AppKit/Gio drop Command+Option printable chords
-  before key routing.
+  non-Latin input source, exactly like other terminal emulators. Command
+  shortcuts (`cmd+c`, `cmd+v`, `cmd+alt+r`, ...) also use the physical key when
+  `[keybindings]` owns them, while unbound Command chords are left to AppKit
+  so Hide/Minimize/Spotlight keep working.
 
 ## [1.0.0-rc.4] - 2026-11-16
 

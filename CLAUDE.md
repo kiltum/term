@@ -111,11 +111,11 @@ Run flags: `-e <command>`, `-config <path>`, `-font-size <sp>`;
   do not re-send printable `key.Event`s. Alt+special keys still carry ModAlt.
 - macOS printable modified chords use the physical key, not the layout
   character. Control chords (`ctrl+d`, `ctrl+[`, `ctrl+shift+...`) and
-  Command+Option chords are intercepted by an `NSEvent` monitor scoped to Gio
-  views and fed through the normal key path, so a Cyrillic or other non-Latin
-  input source does not change Ctrl+D or `cmd+alt+r`/`cmd+alt+w`. AppKit/Gio
-  drop Command+Option printable chords entirely, which is why the monitor
-  exists; add bindings normally through `[keybindings]`.
+  Command/Command+Option chords are intercepted by an `NSEvent` monitor scoped
+  to Gio views and fed through the normal key path, so a Cyrillic or other
+  non-Latin input source does not change Ctrl+D or `cmd+alt+r`/`cmd+alt+w`.
+  Command chords are claimed only when `[keybindings]` owns them; unbound ones
+  return to AppKit for Hide/Minimize/Spotlight. Add bindings normally.
 - `[reload] watch = true` (default) polls config.toml and applies settled
   changes. A failed parse/validation leaves the old config live and is not
   retried until the file changes again; `watch = false` disables it.

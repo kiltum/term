@@ -2,7 +2,7 @@
 
 #import <AppKit/AppKit.h>
 
-extern void termGoKeyChord(int ch, int mods, int down);
+extern int termGoKeyChord(int ch, int mods, int down);
 
 // termUSKeyChar maps a US/ANSI key code to its base character. It is the
 // fallback when the active keyboard layout produces a non-ASCII character:
@@ -80,9 +80,11 @@ int term_install_key_chord_monitor(void) {
 			}
 			NSEventModifierFlags flags = [event modifierFlags];
 			BOOL control = (flags & NSEventModifierFlagControl) != 0;
-			BOOL commandOption = (flags & (NSEventModifierFlagCommand | NSEventModifierFlagOption)) ==
-				(NSEventModifierFlagCommand | NSEventModifierFlagOption);
-			if (!control && !commandOption) {
+			BOOL command = (flags & NSEventModifierFlagCommand) != 0;
+			BOOL option = (flags & NSEventModifierFlagOption) != 0;
+			BOOL commandOption = command && option;
+			BOOL commandOnly = command && !option && !control;
+			if (!control && !commandOption && !commandOnly) {
 				return event;
 			}
 			unichar ch = 0;
@@ -107,10 +109,11 @@ int term_install_key_chord_monitor(void) {
 			if (flags & NSEventModifierFlagControl) mods |= 4;
 			if (flags & NSEventModifierFlagCommand) mods |= 8;
 			int down = [event type] == NSEventTypeKeyDown ? 1 : 0;
-			termGoKeyChord((int)ch, mods, down);
-			// AppKit would otherwise discard the chord or produce the layout
-			// character; consume both halves so nothing leaks through.
-			return nil;
+			int handled = termGoKeyChord((int)ch, mods, down);
+			// Control chords always belong to the terminal. A Command chord is
+			// consumed only when [keybindings] owns it; otherwise AppKit keeps
+			// its menu equivalents (Hide, Minimize, Spotlight, ...).
+			return handled ? nil : event;
 		}];
 	return termKeyChordMonitor != nil;
 }

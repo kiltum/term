@@ -9,12 +9,12 @@ import "C"
 
 import "sync/atomic"
 
-var keyChordHandler atomic.Pointer[func(KeyChord)]
+var keyChordHandler atomic.Pointer[func(KeyChord) bool]
 
 // InstallKeyChordHandler installs the process-wide printable modified-chord
 // monitor. It must be called on the AppKit main thread (for example through
 // gio.Window.Run) and is idempotent; later calls replace the callback.
-func InstallKeyChordHandler(fn func(KeyChord)) {
+func InstallKeyChordHandler(fn func(KeyChord) bool) {
 	if fn == nil {
 		return
 	}
@@ -23,10 +23,10 @@ func InstallKeyChordHandler(fn func(KeyChord)) {
 }
 
 //export termGoKeyChord
-func termGoKeyChord(ch C.int, mods C.int, down C.int) {
+func termGoKeyChord(ch C.int, mods C.int, down C.int) C.int {
 	p := keyChordHandler.Load()
 	if p == nil {
-		return
+		return 0
 	}
 	k := KeyChord{
 		Name:  string(rune(ch)),
@@ -36,5 +36,8 @@ func termGoKeyChord(ch C.int, mods C.int, down C.int) {
 		Super: mods&8 != 0,
 		Down:  down != 0,
 	}
-	(*p)(k)
+	if (*p)(k) {
+		return 1
+	}
+	return 0
 }

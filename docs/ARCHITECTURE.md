@@ -528,8 +528,10 @@ partial frames.
   local `NSEvent` monitor scoped to Gio views; it maps the physical key code to
   a US base key and forwards the chord through the normal key path. Ctrl+D (and
   other Control chords) therefore work on any input source, and `cmd+alt+r`,
-  `cmd+alt+w` and similar bindings reach `[keybindings]`. Arrow/function-key
-  chords keep the normal Gio path.
+  `cmd+alt+w` and similar bindings reach `[keybindings]`. Command chords are
+  claimed only when a binding owns them; an unbound Command chord is returned
+  to AppKit so Hide, Minimize, Spotlight and similar menu shortcuts keep
+  working. Arrow/function-key chords keep the normal Gio path.
 - Encoding follows legacy xterm and honors application cursor keys. Modified
   keys use xterm modifier parameters; `modifyOtherKeys` levels 1/2 and the
   kitty keyboard protocol flags 1/2/4/8/16 are encoded in `internal/input`.

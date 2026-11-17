@@ -66,8 +66,9 @@
 - macOS modified chords: `TestPlatformKeyChordUsesBindings` and
   `TestProcessEventsReloadChord` in `internal/ui/events_extra_test.go`;
   `TestPlatformCtrlChordUsesPhysicalKey` proves Ctrl+D is encoded from the
-  physical base key; `TestBuildReloadOptionsSelectionTracksConfig` in
-  `cmd/term/main_test.go` covers `[theme] selection` across a reload.
+  physical base key; `TestPlatformCommandOnlyChordRespectsBindings` covers
+  bound vs. AppKit-owned Command chords; `TestBuildReloadOptionsSelectionTracksConfig`
+  in `cmd/term/main_test.go` covers `[theme] selection` across a reload.
 - Config example drift: `TestExampleConfigMatchesDefaults` in
   `internal/config/example_test.go`.
 - Session kitty polling: `TestKittyIcatIntegration` in

@@ -216,17 +216,49 @@ func TestPlatformKeyChordUsesBindings(t *testing.T) {
 	keyChordTarget.Store(a)
 	t.Cleanup(func() { keyChordTarget.Store(nil) })
 
-	dispatchKeyChord(platform.KeyChord{Name: "r", Super: true, Alt: true, Down: true})
+	if !dispatchKeyChord(platform.KeyChord{Name: "r", Super: true, Alt: true, Down: true}) {
+		t.Fatal("bound cmd+alt+r was not claimed by the binding table")
+	}
 	a.pollKeyChords(layout.Context{})
 	if called != 1 {
 		t.Fatalf("platform cmd+alt+r reload calls = %d, want 1", called)
 	}
 
-	// An unbound chord must do nothing.
-	dispatchKeyChord(platform.KeyChord{Name: "x", Super: true, Alt: true, Down: true})
+	// An unbound Command+Option chord must be left to AppKit.
+	if dispatchKeyChord(platform.KeyChord{Name: "x", Super: true, Alt: true, Down: true}) {
+		t.Fatal("unbound cmd+alt+x was claimed")
+	}
 	a.pollKeyChords(layout.Context{})
 	if called != 1 {
 		t.Fatalf("unbound platform chord changed reload calls to %d", called)
+	}
+}
+
+// TestPlatformCommandOnlyChordRespectsBindings covers layout-independent
+// Command shortcuts while leaving unbound menu equivalents to AppKit.
+func TestPlatformCommandOnlyChordRespectsBindings(t *testing.T) {
+	bindings, err := keybind.ParseTable(map[string]string{"cmd+x": "font-reset"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := testApp()
+	a.bindings = bindings
+	a.keyChords = make(chan platform.KeyChord, 1)
+	a.fontZoom = 4
+	keyChordTarget.Store(a)
+	t.Cleanup(func() { keyChordTarget.Store(nil) })
+
+	if !dispatchKeyChord(platform.KeyChord{Name: "x", Super: true, Down: true}) {
+		t.Fatal("bound cmd+x was left to AppKit")
+	}
+	a.pollKeyChords(layout.Context{})
+	if a.fontZoom != 0 {
+		t.Fatalf("fontZoom = %d after bound cmd+x, want 0", a.fontZoom)
+	}
+
+	// Cmd+H is not bound, so AppKit must keep its Hide shortcut.
+	if dispatchKeyChord(platform.KeyChord{Name: "h", Super: true, Down: true}) {
+		t.Fatal("unbound cmd+h was claimed instead of reaching AppKit")
 	}
 }
 

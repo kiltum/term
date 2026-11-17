@@ -226,19 +226,43 @@ func (a *appState) lookupBinding(e key.Event) (keybind.Action, bool) {
 	return keybind.Lookup(a.bindings, key, mods)
 }
 
-// dispatchKeyChord receives a printable Control or Command+Option chord from the
+// dispatchKeyChord receives a printable Control or Command chord from the
 // platform monitor on the AppKit main thread and hands it to the focused
-// window's event loop. It must not touch appState directly.
-func dispatchKeyChord(k platform.KeyChord) {
+// window's event loop. It reports whether the chord was claimed: Control
+// chords always belong to the terminal, while a Command chord is claimed only
+// when [keybindings] owns it, so AppKit keeps Hide, Minimize, Spotlight and
+// other unbound menu shortcuts. Reload mutates the binding table on this same
+// main thread, so reading it here is safe; it must not mutate other appState
+// fields.
+func dispatchKeyChord(k platform.KeyChord) bool {
 	a := keyChordTarget.Load()
 	if a == nil {
-		return
+		return false
+	}
+	handled := k.Ctrl
+	if !handled {
+		var mods keybind.Mods
+		if k.Super {
+			mods |= keybind.ModSuper
+		}
+		if k.Alt {
+			mods |= keybind.ModAlt
+		}
+		if k.Shift {
+			mods |= keybind.ModShift
+		}
+		action, ok := keybind.Lookup(a.bindings, strings.ToLower(k.Name), mods)
+		if !ok || action == keybind.ActionNone {
+			return false
+		}
+		handled = true
 	}
 	select {
 	case a.keyChords <- k:
 		a.frameInvalidate()
 	default:
 	}
+	return handled
 }
 
 // pollKeyChords applies chords forwarded by the platform monitor. It runs on
