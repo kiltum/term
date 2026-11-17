@@ -19,10 +19,11 @@ A GPU-accelerated terminal emulator written in Go, targeting macOS first.
 > reporting, search, links, OSC 22/50, notifications/OSC 52 policy, background
 > images and multiple windows. The headless control plane adds `term ctl` and
 > a stdio MCP server for local agents (`term mcp`), including session creation,
-> input, capture and waits. Inline images/sixel, synchronized-output batching,
-> config reload, a session picker and tab-strip overflow are still moving over. The v1 in-process window has been removed; the core/client path
-> is the only UI. Developer ID signing/notarization and Linux packaging are
-> paused. See [docs/ROADMAP.md](docs/ROADMAP.md).
+> input, capture and waits. Client presentation config reloads live (watch,
+> `cmd+alt+r`, SIGHUP). Inline images/sixel and a session picker are still
+> moving over. The v1 in-process window has been removed; the
+> core/client path is the only UI. Developer ID signing/notarization and Linux
+> packaging are paused. See [docs/ROADMAP.md](docs/ROADMAP.md).
 
 ## Goals
 

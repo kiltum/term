@@ -5,6 +5,7 @@ import (
 	"io"
 	"reflect"
 	"testing"
+	"time"
 
 	"github.com/kiltum/term/internal/selection"
 
@@ -147,6 +148,66 @@ func TestLinkAtDocument(t *testing.T) {
 	}
 	if _, ok := p.linkAt(image.Pt(1, 40)); ok {
 		t.Fatal("out-of-range row reported a link")
+	}
+}
+
+func TestSyncFrameBatching(t *testing.T) {
+	start := time.Unix(100, 0)
+	// A new batch holds the previous image and starts the timer.
+	hold, force, since := syncFrame(start, time.Time{}, true)
+	if !hold || force || !since.Equal(start) {
+		t.Fatalf("start = hold=%t force=%t since=%v", hold, force, since)
+	}
+	// Within the safety window the frame is still held.
+	hold, force, since = syncFrame(start.Add(500*time.Millisecond), since, true)
+	if !hold || force || !since.Equal(start) {
+		t.Fatalf("mid = hold=%t force=%t since=%v", hold, force, since)
+	}
+	// The safety timeout forces a repaint and restarts the window.
+	late := start.Add(syncSafety)
+	hold, force, since = syncFrame(late, since, true)
+	if hold || !force || !since.Equal(late) {
+		t.Fatalf("timeout = hold=%t force=%t since=%v", hold, force, since)
+	}
+	// Resetting the mode forces one full repaint and clears the timer.
+	hold, force, since = syncFrame(late.Add(time.Millisecond), since, false)
+	if hold || !force || !since.IsZero() {
+		t.Fatalf("reset = hold=%t force=%t since=%v", hold, force, since)
+	}
+	// Normal frames do not force anything.
+	hold, force, since = syncFrame(late, time.Time{}, false)
+	if hold || force || !since.IsZero() {
+		t.Fatalf("normal = hold=%t force=%t since=%v", hold, force, since)
+	}
+}
+
+func TestTabScrollAndHitTest(t *testing.T) {
+	st := &clientState{tabBarH: 26, tabs: make([]*tabState, 10), tabScroll: 300}
+	if idx := st.tabAt(0, 400); idx != 7 {
+		t.Fatalf("scrolled tabAt(0) = %d, want 7", idx)
+	}
+	if idx := st.tabAt(100, 400); idx != -1 {
+		t.Fatalf("tabAt past the end = %d, want -1", idx)
+	}
+	if got := clampTabScroll(-5, 10, 40, 400); got != 0 {
+		t.Fatalf("clamp negative = %d", got)
+	}
+	if got := clampTabScroll(9999, 10, 40, 400); got != 0 {
+		t.Fatalf("clamp when all tabs fit = %d", got)
+	}
+	if got := clampTabScroll(9999, 30, 40, 400); got != 800 {
+		t.Fatalf("clamp max = %d, want 800", got)
+	}
+	// An active tab left of the viewport scrolls it into view; a visible one
+	// leaves a deliberate scroll alone.
+	if got := revealTab(400, 1, 40, 200, 30); got != 40 {
+		t.Fatalf("reveal left = %d, want 40", got)
+	}
+	if got := revealTab(400, 20, 40, 200, 30); got != 640 {
+		t.Fatalf("reveal right = %d, want 640", got)
+	}
+	if got := revealTab(400, 11, 40, 200, 30); got != 400 {
+		t.Fatalf("visible tab moved the strip to %d", got)
 	}
 }
 
@@ -745,5 +806,40 @@ func TestSearchReceivesHistoryAndFindsMatch(t *testing.T) {
 	}
 	if p.searchRequested != historyNone {
 		t.Fatalf("search request not cleared: %d", p.searchRequested)
+	}
+}
+
+func TestApplyPresentationReload(t *testing.T) {
+	st := newClientState(&fakeConn{}, presentation.Options{Title: "old", FontSize: 14})
+	p := newPaneState(1, st.colors)
+	p.renderPx = 20
+	p.fontZoom = 3
+	p.fontSet = true
+	st.panes[1] = p
+	st.tabs = []*tabState{{root: &paneNode{pane: p}, active: p}}
+
+	opts := presentation.Options{Title: "new", FontSize: 18, Padding: 12}
+	st.queueReload(opts)
+	st.queueReload(presentation.Options{Title: "newest", FontSize: 19})
+	st.drainReload()
+
+	if st.opts.Title != "newest" || st.opts.FontSize != 19 {
+		t.Fatalf("queued reload applied %q size %v", st.opts.Title, st.opts.FontSize)
+	}
+	if p.renderPx != 0 || p.viewportDirty == false {
+		t.Fatalf("pane renderer was not invalidated: px=%d dirty=%t", p.renderPx, p.viewportDirty)
+	}
+	if p.fontSet || p.fontZoom != 3 {
+		t.Fatalf("pane font override=%t zoom=%d, want cleared/3", p.fontSet, p.fontZoom)
+	}
+	if len(st.bindings) == 0 {
+		t.Fatal("reload did not restore default keybindings")
+	}
+
+	called := false
+	st.reloadConfig = func() { called = true }
+	st.runAction(layout.Context{}, keybind.ActionReload)
+	if !called {
+		t.Fatal("reload action did not request a config reload")
 	}
 }

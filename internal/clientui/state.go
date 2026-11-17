@@ -65,6 +65,10 @@ type paneState struct {
 	scrollOffset  int
 	viewportDirty bool
 	wheelAccum    float32
+	// syncSince is when the current synchronized-output batch began, or zero
+	// when mode 2026 is off. The renderer holds the last presented image while
+	// a batch is open.
+	syncSince time.Time
 	// historyRequested is the first document row of the outstanding history
 	// fetch, or historyNone when none is pending.
 	historyRequested int
@@ -239,11 +243,13 @@ type clientState struct {
 	pasteCh          chan pasteDecision
 	pasteBusy        bool
 
-	tabBarH int
-	paneGap int
-	bgRect  image.Rectangle
-	bgCache *image.RGBA
-	bgKey   bgCacheKey
+	tabBarH         int
+	tabScroll       int
+	tabScrollActive int
+	paneGap         int
+	bgRect          image.Rectangle
+	bgCache         *image.RGBA
+	bgKey           bgCacheKey
 
 	focused       bool
 	focusNotified *paneState
@@ -254,6 +260,11 @@ type clientState struct {
 	lastClickPos  image.Point
 	keyChords     chan platform.KeyChord
 	chordBindings atomic.Pointer[[]keybind.Binding]
+
+	// reloadCh carries replacement presentation options from the manager.
+	// reloadConfig asks the process to rebuild them from disk.
+	reloadCh     chan presentation.Options
+	reloadConfig func()
 
 	// tabBar caches the rendered strip; tabFace is the parsed label face.
 	tabBar  tabBarCache
@@ -287,6 +298,7 @@ func newClientState(conn coreConn, opts presentation.Options) *clientState {
 		done:           make(chan struct{}),
 		focused:        true,
 		keyChords:      make(chan platform.KeyChord, 16),
+		reloadCh:       make(chan presentation.Options, 1),
 		bindings:       bindings,
 		colorGlyph:     makeColorGlyph(opts),
 		bellLimiter:    policy.NewBellLimiter(nil),
@@ -299,6 +311,82 @@ func newClientState(conn coreConn, opts presentation.Options) *clientState {
 	}
 	st.publishChordBindings()
 	return st
+}
+
+// queueReload stores the newest presentation options for the event loop. A
+// pending older value is replaced, so a burst of saves costs one repaint.
+func (st *clientState) queueReload(opts presentation.Options) {
+	select {
+	case st.reloadCh <- opts:
+	default:
+		select {
+		case <-st.reloadCh:
+		default:
+		}
+		select {
+		case st.reloadCh <- opts:
+		default:
+		}
+	}
+}
+
+// drainReload applies the newest queued presentation options on the event loop.
+func (st *clientState) drainReload() {
+	for {
+		select {
+		case opts := <-st.reloadCh:
+			st.applyPresentation(opts)
+		default:
+			return
+		}
+	}
+}
+
+// applyPresentation installs new client settings without touching the core.
+// Fonts, theme, chrome, keybindings, padding, opacity and policy apply live;
+// a session's shell and scrollback belong to the core and do not reload here.
+func (st *clientState) applyPresentation(opts presentation.Options) {
+	opts = normalizeOptions(opts)
+	st.opts = opts
+	st.bindings = opts.Keybindings
+	if len(st.bindings) == 0 {
+		if parsed, err := keybind.ParseTable(keybind.Defaults()); err == nil {
+			st.bindings = parsed
+		}
+	}
+	st.publishChordBindings()
+	st.colorGlyph = makeColorGlyph(opts)
+	st.colors = baseColors(opts)
+	st.selectionColor = selectionNRGBA(opts.SelectionColor)
+	st.bgCache = nil
+	st.tabBar = tabBarCache{}
+	st.closeTabFace()
+	for _, p := range st.allPanes() {
+		p.mirror.SetColors(st.colors)
+		p.renderPx = 0
+		p.fontSet = false
+		p.fontData = nil
+		p.fontIndex = 0
+		p.viewportDirty = true
+	}
+	if st.win != nil {
+		alpha := float64(st.opts.Opacity)
+		if alpha <= 0 {
+			alpha = 1
+		}
+		icon := st.opts.AppIcon
+		go st.win.Run(func() {
+			if err := platform.SetWindowOpacity(alpha); err != nil {
+				slog.Debug("clientui: window opacity", "err", err)
+			}
+			if len(icon) > 0 {
+				if err := platform.SetAppIcon(icon); err != nil {
+					slog.Debug("clientui: app icon", "err", err)
+				}
+			}
+		})
+		st.win.Invalidate()
+	}
 }
 
 // close releases the connection and every rendering resource. It never closes

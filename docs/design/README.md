@@ -11,9 +11,8 @@ policy. Multiple client windows live in one UI process and attach to free
 sessions or create new ones; `term ls` / `term attach <id>` select a session
 from the CLI. The v1 in-process window has been removed. The M7 control plane
 foundation is also live: `internal/control`, `term ctl` and the stdio `term mcp`
-adapter create, drive, capture and wait on sessions (ADR 0016). Remaining
-client gaps are inline images/sixel, synchronized-output batching, live config
-reload, a session picker and tab-strip overflow.
+adapter create, drive, capture and wait on sessions (ADR 0016). Remaining client gaps are inline images/sixel, live config reload and a
+session picker.
 
 | Document | Purpose | Status |
 |---|---|---|

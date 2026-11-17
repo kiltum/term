@@ -43,6 +43,15 @@ type Options struct {
 	// UI holds the resolved font, theme and policy presentation settings.
 	// Sessions live in the core; this process only hosts windows.
 	UI presentation.Options
+	// Reload optionally carries live presentation updates (a config watcher).
+	// Each value replaces the UI settings of every window in this process.
+	Reload <-chan presentation.Options
+	// ReloadRequests asks the client to reload configuration from disk. The
+	// client calls ReloadConfig, so file IO stays out of the event loop.
+	ReloadRequests <-chan struct{}
+	// ReloadConfig resolves the current configuration for a manual reload
+	// (cmd+alt+r or SIGHUP). Nil makes the reload action a no-op.
+	ReloadConfig func() (presentation.Options, error)
 }
 
 // Run connects to the core, opens the first window and blocks until every
@@ -56,7 +65,7 @@ func Run(opts Options) error {
 	}
 	uio := normalizeOptions(opts.UI)
 
-	m := &windowManager{corePath: opts.CorePath, ui: uio, done: make(chan struct{})}
+	m := &windowManager{corePath: opts.CorePath, ui: uio, done: make(chan struct{}), reloadConfig: opts.ReloadConfig}
 	// Cmd+N is "new window" in the terminal sense: a window with a new shell,
 	// not a reattach to a detached session. Launching term still attaches to
 	// the newest free session, and `term attach <id>` selects one explicitly.
@@ -64,6 +73,20 @@ func Run(opts Options) error {
 		go func() {
 			if err := m.open(0, true); err != nil {
 				slog.Warn("clientui: new window", "err", err)
+			}
+		}()
+	}
+	if opts.Reload != nil {
+		go func() {
+			for ui := range opts.Reload {
+				m.Reload(ui)
+			}
+		}()
+	}
+	if opts.ReloadRequests != nil {
+		go func() {
+			for range opts.ReloadRequests {
+				m.requestReload()
 			}
 		}()
 	}
@@ -91,6 +114,8 @@ type windowManager struct {
 	firstErr error
 	done     chan struct{}
 	doneOnce sync.Once
+
+	reloadConfig func() (presentation.Options, error)
 }
 
 // open dials the core, attaches (or creates) a session and runs one window's
@@ -98,7 +123,10 @@ type windowManager struct {
 // create forces a fresh session, which is what the new-window action wants;
 // otherwise an explicit or free session is attached.
 func (m *windowManager) open(sessionID protocol.SessionID, create bool) error {
-	conn, attached, pending, err := dialAttach(m.corePath, m.ui, sessionID, create)
+	m.mu.Lock()
+	ui := m.ui
+	m.mu.Unlock()
+	conn, attached, pending, err := dialAttach(m.corePath, ui, sessionID, create)
 	if err != nil {
 		if sessionID == 0 && !create {
 			// A new window failing to open must not take down the process;
@@ -109,8 +137,9 @@ func (m *windowManager) open(sessionID protocol.SessionID, create bool) error {
 		return err
 	}
 
-	st := newClientState(conn, m.ui)
+	st := newClientState(conn, ui)
 	st.quitAll = m.closeAll
+	st.reloadConfig = m.requestReload
 	registerChordClient(st)
 	st.session = attached.SessionID
 	st.applyTopology(attached.Tabs, attached.ActiveTab)
@@ -122,7 +151,7 @@ func (m *windowManager) open(sessionID protocol.SessionID, create bool) error {
 
 	w := new(app.Window)
 	st.win = w
-	w.Option(app.Title(m.ui.Title), app.Size(m.ui.Width, m.ui.Height))
+	w.Option(app.Title(ui.Title), app.Size(ui.Width, ui.Height))
 	wake := func() {
 		select {
 		case <-st.done:
@@ -164,6 +193,41 @@ func (m *windowManager) open(sessionID protocol.SessionID, create bool) error {
 		}
 	}()
 	return nil
+}
+
+// Reload replaces the presentation settings of every window. The core and its
+// sessions are untouched.
+func (m *windowManager) Reload(ui presentation.Options) {
+	ui = normalizeOptions(ui)
+	m.mu.Lock()
+	// Keep the in-process new-window action, not a stale config copy.
+	ui.NewWindow = m.ui.NewWindow
+	m.ui = ui
+	states := make([]*clientState, 0, len(m.windows))
+	for st := range m.windows {
+		states = append(states, st)
+	}
+	m.mu.Unlock()
+	for _, st := range states {
+		st.queueReload(ui)
+	}
+	slog.Info("clientui: presentation reloaded", "windows", len(states))
+}
+
+// requestReload rebuilds the presentation config off the event loop and applies
+// it to every window.
+func (m *windowManager) requestReload() {
+	if m.reloadConfig == nil {
+		return
+	}
+	go func() {
+		ui, err := m.reloadConfig()
+		if err != nil {
+			slog.Warn("clientui: reload config", "err", err)
+			return
+		}
+		m.Reload(ui)
+	}()
 }
 
 // closeAll asks every window in this process to close. It is the quit action;
@@ -350,6 +414,7 @@ func (st *clientState) eventLoop(w *app.Window) error {
 
 		case app.FrameEvent:
 			gtx := app.NewContext(&ops, e)
+			st.drainReload()
 
 			// A focused tag is required for key.EditEvent and for the platform
 			// to consider command keys handled.
@@ -436,6 +501,17 @@ func (st *clientState) layout(gtx layout.Context) error {
 	st.tabBarH = 0
 	if len(st.tabs) > 1 {
 		st.tabBarH = gtx.Dp(unit.Dp(defaultTabBarHeight))
+	}
+	if st.tabBarH > 0 && size.X > 0 {
+		tabW := tabWidth(size.X, st.tabBarH, len(st.tabs))
+		if st.activeTab != st.tabScrollActive {
+			st.tabScrollActive = st.activeTab
+			st.tabScroll = revealTab(st.tabScroll, st.activeTab, tabW, size.X, len(st.tabs))
+		}
+		st.tabScroll = clampTabScroll(st.tabScroll, len(st.tabs), tabW, size.X)
+	} else {
+		st.tabScroll = 0
+		st.tabScrollActive = 0
 	}
 	st.paneGap = max(1, gtx.Dp(unit.Dp(1)))
 

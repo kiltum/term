@@ -7,9 +7,9 @@ in `vt`, `internal/*` and esctest2; this file is the interactive layer.
 
 > **M6 client notes.** Panes live in the core: closing a window detaches it and
 > the children keep running. `Cmd+Q` closes every window in the process.
-> `[reload] watch`, the reload action, `SIGHUP` reload and
-> `[window] quit-on-last-close` are not wired into the client yet; skip those
-> items until live reload lands.
+> Client presentation config reloads live; core-side session/worker settings
+> (scrollback, shell/env for new panes) are not pushed yet.
+> `[window] quit-on-last-close` is not wired into the client.
 
 ## Full feature tour
 
@@ -295,15 +295,16 @@ in `vt`, `internal/*` and esctest2; this file is the interactive layer.
       layout errors. Record any remaining failure as an issue with the exact
       menu/page.
 
-## Config reload (not wired in the M6 client yet)
+## Config reload
 
-The items below describe the intended behavior; skip them until the client
-gains live reload.
+Presentation settings apply live to every window. Session/worker settings
+still need a core push path, so scrollback and shell/env changes only affect
+new processes after a restart.
 
 - [ ] Edit the config file and press `cmd+alt+r` (or send `SIGHUP`): theme,
-      font, ligatures, tab-bar colors/font, keybindings and policy settings
-      update without closing the shells. New tabs/splits in that window use the
-      reloaded theme/scrollback/cursor settings.
+      font, ligatures, padding, opacity, background, tab-bar colors/font,
+      keybindings and policy settings update without closing the shells. New
+      tabs/splits use the reloaded theme and cursor settings.
 - [ ] With `[reload] watch = true` (default), save a theme/font/selection
       change and do nothing: the window applies it after the save settles. Set
       `watch = false`, save again, and confirm nothing changes until a manual

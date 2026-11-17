@@ -441,8 +441,14 @@ func (st *clientState) handlePointer(gtx layout.Context, ev pointer.Event) {
 	pt := image.Pt(int(ev.Position.X), int(ev.Position.Y))
 
 	if st.tabBarH > 0 && pt.Y < st.tabBarH {
+		width := gtx.Constraints.Max.X
+		if ev.Kind == pointer.Scroll {
+			tabW := tabWidth(width, st.tabBarH, len(st.tabs))
+			st.tabScroll = clampTabScroll(st.tabScroll+int(-ev.Scroll.Y*2), len(st.tabs), tabW, width)
+			return
+		}
 		if ev.Kind == pointer.Press && ev.Buttons.Contain(pointer.ButtonPrimary) {
-			if idx := st.tabAt(pt.X, gtx.Constraints.Max.X); idx >= 0 {
+			if idx := st.tabAt(pt.X, width); idx >= 0 {
 				st.send(&protocol.SetActiveTab{TabID: st.tabs[idx].id})
 			}
 		}
@@ -770,7 +776,9 @@ func (st *clientState) runAction(gtx layout.Context, action keybind.Action) {
 			st.opts.NewWindow("")
 		}
 	case keybind.ActionReload:
-		// TODO(M6.2): live config reload.
+		if st.reloadConfig != nil {
+			st.reloadConfig()
+		}
 	case keybind.ActionNone:
 	}
 }

@@ -159,6 +159,21 @@ func main() {
 		os.Exit(1)
 	}
 
+	reloadCh := make(chan presentation.Options, 1)
+	reloadRequests := make(chan struct{}, 1)
+	go watchPresentation(*configPath, *fontSize, reloadCh)
+	// A hangup asks for a manual reload even when watching is disabled.
+	go func() {
+		signals := make(chan os.Signal, 1)
+		signal.Notify(signals, syscall.SIGHUP)
+		for range signals {
+			select {
+			case reloadRequests <- struct{}{}:
+			default:
+			}
+		}
+	}()
+
 	errCh := make(chan error, 1)
 	go func() {
 		corePath, stop, err := ensureCoreForLaunch(*configPath, *execCmd, flag.Args(), attachID)
@@ -167,7 +182,16 @@ func main() {
 			return
 		}
 		defer stop()
-		errCh <- clientui.Run(clientui.Options{CorePath: corePath, SessionID: attachID, UI: opts})
+		errCh <- clientui.Run(clientui.Options{
+			CorePath:       corePath,
+			SessionID:      attachID,
+			UI:             opts,
+			Reload:         reloadCh,
+			ReloadRequests: reloadRequests,
+			ReloadConfig: func() (presentation.Options, error) {
+				return buildPresentation(*configPath, *fontSize)
+			},
+		})
 	}()
 	go func() {
 		err := <-errCh

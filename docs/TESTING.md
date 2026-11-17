@@ -56,13 +56,17 @@
   `TestMirrorDamageAccumulation`, `TestHandleMessagesApplyToPaneMirrors`,
   `TestScrollPaneClampsAndRequestsHistory`, `TestPasteTextBracketsAndCaps`,
   `TestSearchReceivesHistoryAndFindsMatch`, `TestLinkAtDocument` and
-  `TestChooseSession` in `internal/clientui/clientui_test.go`;
+  `TestChooseSession`, `TestSyncFrameBatching`,
+  `TestTabScrollAndHitTest` and `TestApplyPresentationReload` in
+  `internal/clientui/clientui_test.go`;
   `TestParseSessionID` and `TestWriteSessionTable` in
   `cmd/term/sessions_test.go`.
 - Control and MCP: `TestCreateSendCaptureAndObserve`,
   `TestListWhenNoCore`, `TestToolsAreListed`,
   `TestListSessionsWithoutCoreIsEmpty` and `TestCreateWithoutCoreReportsError`
   in `internal/control` and `internal/mcp`.
+- Reload resolution: `TestBuildPresentationAppliesOverrides` and
+  `TestBuildPresentationRejectsInvalidFile` in `cmd/term/reload_test.go`.
 - Config and state: `TestBuildOptionsRejectsBadKeybinding`,
   `TestApplyCLIFontSizeValidates`, `TestLastWorkingDirectory` in `cmd/term`.
 - macOS modified chords: `TestPlatformCtrlChordUsesPhysicalKey` proves Ctrl+D

@@ -48,6 +48,19 @@ candidates tagged `-rc.N`.
   empty fields inherit the core config and later tabs/splits reuse it. The core
   now advertises `observer-client` and `session-config`.
 
+- Client synchronized-output batching: with DECSET 2026 set, the client keeps
+  the last presented frame and buffers damage instead of drawing partial
+  updates. Resetting the mode forces a full repaint; a one-second safety timeout
+  does the same if an application never resets it.
+- Tab-strip overflow: the strip scrolls with the mouse wheel, the active tab is
+  revealed on creation/switch, and hit testing accounts for the scroll offset.
+
+- Client presentation config reload: `[reload] watch` (default), `cmd+alt+r`
+  and SIGHUP rebuild fonts, theme, padding, opacity, background image, tab bar,
+  keybindings and policy in every window without restarting sessions. A failed
+  parse/validation keeps the previous settings; core-side session/worker
+  settings are still not pushed.
+
 ### Changed
 
 - `term` now launches the new core/client architecture by default: a detached

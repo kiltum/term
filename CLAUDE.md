@@ -152,8 +152,10 @@ Run flags: `-e <command>`, `-config <path>`, `-font-size <sp>`;
   non-Latin input source does not change Ctrl+D or `cmd+alt+r`/`cmd+alt+w`.
   Command chords are claimed only when `[keybindings]` owns them; unbound ones
   return to AppKit for Hide/Minimize/Spotlight. Add bindings normally.
-- Live config reload is not wired into the M6 client yet; `[reload] watch` and
-  the reload action are parsed and validated but do not apply at runtime.
+- The client reloads presentation config live: `[reload] watch` (default),
+  `cmd+alt+r` and SIGHUP rebuild fonts, theme, padding, opacity, background,
+  tab bar, keybindings and policy without restarting sessions. The core does
+  not yet push session/worker settings (scrollback, shell/env for new panes).
 - Control clients obey the one-controller rule: a session has one writer.
   `term ctl`/`term mcp` write only to sessions they created or explicitly
   control; attaching to a UI-owned session is observer-only. `CREATE_SESSION_EX`
@@ -171,8 +173,10 @@ Run flags: `-e <command>`, `-config <path>`, `-font-size <sp>`;
   `gtx.Constraints.Max` (inset-adjusted), not raw logical units.
 - Apply themes and scrollback in `session.Config.Init`, before the reader starts.
   Do not race the parser with post-`Start` screen mutation.
-- Synchronized output is enforced by the UI damage watcher (plus a one-second
-  safety timeout); the core only tracks mode 2026.
+- Synchronized output (mode 2026) is enforced by the client: while it is set
+  the last presented pane image is kept and damage is buffered, with a
+  one-second safety timeout; resetting the mode forces a full repaint. The
+  core only tracks the mode.
 - Image resources are budgeted, not just size-checked: kitty stored images
   charge payload + 64 B per image/frame with 64-image/1024-frame caps; `U=1`
   spans clamp to the pixel caps; oversized virtual canvases draw per cell;

@@ -192,8 +192,16 @@ The v1 implementation is preserved in
   process so macOS keeps one application entry; each window starts a new
   session and is its own controller. `term ls` and `term attach <id>` choose a
   detached session from the CLI.
-- [ ] Client parity: inline images/sixel, synchronized-output batching, config
-  reload, session picker and tab-strip overflow.
+- [ ] Client parity: inline images/sixel and a session picker.
+- [x] Client presentation reload: `[reload] watch`, `cmd+alt+r` and SIGHUP
+  rebuild fonts, theme, padding, opacity, background, tab bar, keybindings and
+  policy without restarting sessions. Core-side session/worker settings
+  (scrollback, shell/env) still need a push path.
+- [x] Client synchronized-output batching (mode 2026): hold the last presented
+  frame, buffer damage and force a full repaint on reset or the one-second
+  safety timeout.
+- [x] Tab-strip overflow: mouse-wheel scrolling, active-tab reveal and scrolled
+  hit testing.
 - [ ] Core lifecycle: per-user socket, detached spawn, stale-socket recovery,
   version handshake, auto-exit when no sessions remain.
 - [ ] Workspace model: sessions, tabs, split tree, ratios, active pane,

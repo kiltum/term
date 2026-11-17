@@ -31,6 +31,9 @@ import (
 
 const (
 	blinkHalf = 500 * time.Millisecond
+	// syncSafety bounds how long synchronized output may hold a frame when an
+	// application never resets mode 2026.
+	syncSafety = time.Second
 	// defaultTabBarHeight is the tab strip height in dp when more than one tab
 	// is open.
 	defaultTabBarHeight = 26
@@ -242,6 +245,34 @@ func (st *clientState) draw(gtx layout.Context) {
 	st.paintTabBar(gtx)
 }
 
+// syncFrame decides how one frame interacts with synchronized output. hold
+// keeps the last presented image and buffers damage; force repaints the whole
+// pane, either because a batch closed or because the safety timeout expired.
+// next is the batch start time for the following frame.
+func syncFrame(now, since time.Time, sync bool) (hold, force bool, next time.Time) {
+	if sync {
+		if since.IsZero() {
+			return true, false, now
+		}
+		if now.Sub(since) < syncSafety {
+			return true, false, since
+		}
+		return false, true, now
+	}
+	if !since.IsZero() {
+		return false, true, time.Time{}
+	}
+	return false, false, time.Time{}
+}
+
+// paintPaneImage paints the renderer's current image at the pane rectangle.
+func paintPaneImage(gtx layout.Context, p *paneState) {
+	off := op.Offset(p.rect.Min).Push(gtx.Ops)
+	paint.NewImageOp(p.rnd.Image()).Add(gtx.Ops)
+	paint.PaintOp{}.Add(gtx.Ops)
+	off.Pop()
+}
+
 // drawPane draws one pane's renderer image at its layout rectangle.
 func (st *clientState) drawPane(gtx layout.Context, p *paneState, focused bool) {
 	if p.rnd == nil || p.mirror == nil || p.rect.Empty() {
@@ -249,6 +280,25 @@ func (st *clientState) drawPane(gtx layout.Context, p *paneState, focused bool) 
 		// a full repaint so it cannot grow without bound.
 		p.coalesceDamage()
 		return
+	}
+	sync := p.mirror.Modes().SynchronizedOutput
+	hold, force, next := syncFrame(gtx.Now, p.syncSince, sync)
+	p.syncSince = next
+	if sync {
+		at := gtx.Now.Add(syncSafety)
+		if !next.IsZero() {
+			at = next.Add(syncSafety)
+		}
+		gtx.Execute(op.InvalidateCmd{At: at})
+	}
+	if hold {
+		// Keep the last presented image; damage stays queued until the batch
+		// closes or the safety timeout forces a repaint.
+		paintPaneImage(gtx, p)
+		return
+	}
+	if force {
+		p.damage = vt.Damage{Full: true}
 	}
 	d := p.takeDamage()
 	cur := p.mirror.Cursor()
@@ -278,10 +328,7 @@ func (st *clientState) drawPane(gtx layout.Context, p *paneState, focused bool) 
 		TransparentBackground: st.opts.Background != nil,
 	}
 	p.rnd.Draw(p.mirror, d, view)
-	off := op.Offset(p.rect.Min).Push(gtx.Ops)
-	paint.NewImageOp(p.rnd.Image()).Add(gtx.Ops)
-	paint.PaintOp{}.Add(gtx.Ops)
-	off.Pop()
+	paintPaneImage(gtx, p)
 }
 
 func blinkPhase(now time.Time) bool {
@@ -300,6 +347,7 @@ type tabBarCache struct {
 	width    int
 	height   int
 	active   int
+	scroll   int
 	fontPx   int
 	bg       color.NRGBA
 	fg       color.NRGBA
@@ -444,11 +492,44 @@ func (st *clientState) tabAt(x, width int) int {
 	if tabW <= 0 {
 		return -1
 	}
-	idx := x / tabW
+	idx := (x + st.tabScroll) / tabW
 	if idx >= n {
 		return -1
 	}
 	return idx
+}
+
+// clampTabScroll keeps the strip inside its content.
+func clampTabScroll(scroll, count, tabW, width int) int {
+	if count <= 1 || tabW <= 0 || width <= 0 {
+		return 0
+	}
+	maxScroll := count*tabW - width
+	if maxScroll < 0 {
+		maxScroll = 0
+	}
+	if scroll < 0 {
+		return 0
+	}
+	if scroll > maxScroll {
+		return maxScroll
+	}
+	return scroll
+}
+
+// revealTab returns the scroll offset that shows the active tab without
+// disturbing a deliberate scroll when it is already visible.
+func revealTab(scroll, active, tabW, width, count int) int {
+	if count <= 1 || tabW <= 0 || width <= 0 || active < 0 {
+		return 0
+	}
+	start := active * tabW
+	if start < scroll {
+		scroll = start
+	} else if end := start + tabW; end > scroll+width {
+		scroll = end - width
+	}
+	return clampTabScroll(scroll, count, tabW, width)
 }
 
 // paintTabBar composites the strip at the top of the window. This cut does not
@@ -463,15 +544,15 @@ func (st *clientState) paintTabBar(gtx layout.Context) {
 	style.fontPx = st.tabBarFontPx(gtx)
 	cache := &st.tabBar
 	needs := !cache.valid || cache.width != width || cache.height != st.tabBarH ||
-		cache.active != st.activeTab || cache.fontPx != style.fontPx ||
+		cache.active != st.activeTab || cache.scroll != st.tabScroll || cache.fontPx != style.fontPx ||
 		cache.bg != style.bg || cache.fg != style.fg ||
 		cache.activeBG != style.activeBG || cache.accent != style.accent ||
 		!slices.Equal(cache.labels, labels)
 	if needs {
 		face := st.ensureTabFace(style.fontPx)
-		cache.img = renderTabBar(width, st.tabBarH, labels, st.activeTab, face, style)
+		cache.img = renderTabBar(width, st.tabBarH, labels, st.activeTab, st.tabScroll, face, style)
 		cache.width, cache.height = width, st.tabBarH
-		cache.active, cache.fontPx = st.activeTab, style.fontPx
+		cache.active, cache.scroll, cache.fontPx = st.activeTab, st.tabScroll, style.fontPx
 		cache.bg, cache.fg = style.bg, style.fg
 		cache.activeBG, cache.accent = style.activeBG, style.accent
 		cache.labels = slices.Clone(labels)
@@ -483,7 +564,7 @@ func (st *clientState) paintTabBar(gtx layout.Context) {
 
 // renderTabBar draws a simple strip: one equal-width cell per tab, an accent
 // bar under the active tab and a left-aligned label.
-func renderTabBar(width, height int, labels []string, active int, face font.Face, style tabStyle) *image.RGBA {
+func renderTabBar(width, height int, labels []string, active, scroll int, face font.Face, style tabStyle) *image.RGBA {
 	if width < 1 {
 		width = 1
 	}
@@ -508,7 +589,7 @@ func renderTabBar(width, height int, labels []string, active int, face font.Face
 		}
 	}
 	for i, label := range labels {
-		x := i * tabW
+		x := i*tabW - scroll
 		if x >= width {
 			break
 		}
