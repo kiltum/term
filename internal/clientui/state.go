@@ -231,6 +231,9 @@ type clientState struct {
 
 	tabBarH int
 	paneGap int
+	bgRect  image.Rectangle
+	bgCache *image.RGBA
+	bgKey   bgCacheKey
 
 	focused       bool
 	focusNotified *paneState

@@ -260,7 +260,8 @@ func (st *clientState) layout(gtx layout.Context) error {
 	}
 	st.paneGap = max(1, gtx.Dp(unit.Dp(1)))
 
-	content := image.Rect(0, st.tabBarH, size.X, size.Y)
+	st.bgRect = image.Rect(0, st.tabBarH, size.X, size.Y)
+	content := st.bgRect
 	if pad := gtx.Dp(st.opts.Padding); pad > 0 {
 		content = content.Inset(pad)
 	}

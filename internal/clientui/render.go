@@ -187,6 +187,7 @@ func (st *clientState) invalidate() {
 // draw paints the content background, the active tab's panes and the tab bar.
 func (st *clientState) draw(gtx layout.Context) {
 	paint.Fill(gtx.Ops, chromeBackground(st.opts.BackgroundColor))
+	st.paintBackground(gtx, st.bgRect)
 	tab := st.activeTabState()
 	if tab == nil {
 		return
@@ -218,11 +219,12 @@ func (st *clientState) drawPane(gtx layout.Context, p *paneState, focused bool) 
 		sel = &r
 	}
 	view := render.View{
-		ScrollOffset:   p.scrollOffset,
-		CursorOn:       blinkOn,
-		CursorHollow:   !focused,
-		Selection:      sel,
-		SelectionColor: st.selectionColor,
+		ScrollOffset:          p.scrollOffset,
+		CursorOn:              blinkOn,
+		CursorHollow:          !focused,
+		Selection:             sel,
+		SelectionColor:        st.selectionColor,
+		TransparentBackground: st.opts.Background != nil,
 	}
 	p.rnd.Draw(p.mirror, d, view)
 	off := op.Offset(p.rect.Min).Push(gtx.Ops)
