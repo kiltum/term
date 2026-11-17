@@ -326,11 +326,11 @@ func (st *clientState) eventLoop(w *app.Window) error {
 			}
 			return nil
 		case *app.ClosingEvent:
-			// The window accepted the close request and will disappear.
-			// macOS does not always deliver a DestroyEvent for a window closed
-			// through Window.Perform, so treat the confirmed close as the end
-			// of this window's event loop.
-			return nil
+			// The close is confirmed; macOS closes the window and delivers a
+			// DestroyEvent. Keep the event loop alive: Gio's main thread blocks
+			// in gio_onDestroy while delivering that DestroyEvent, so returning
+			// here would beachball the application.
+			continue
 
 		case app.FrameEvent:
 			gtx := app.NewContext(&ops, e)
