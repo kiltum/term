@@ -334,7 +334,9 @@ paint.NewImageOp(r.Image()).Add(gtx.Ops)
   `github.com/go-text/typesetting`, rasterises the resulting glyph IDs through
   `x/image/font/sfnt` and `x/image/vector`, and composites one mask over the
   run's backgrounds. Only runs whose glyph IDs actually changed replace the
-  per-cell path; see ADR 0010.
+  per-cell path; the run mask widens when shaped advances put the final glyph's
+  ink past the run's cell span, so the last character is not clipped. See ADR
+  0010.
 - OSC 22 pointer shapes are mapped through a fixed allowlist to platform
   cursors and clipped to the reporting pane, so split panes can differ. OSC 50
   is reported by the core and applied per pane only when

@@ -133,7 +133,7 @@ func (r *Renderer) drawRow(y int, st *rowDraw) {
 				if runStart >= 0 && r.lig != nil {
 					run := r.lig.runs[runStart]
 					pending = append(pending, pendingLigature{
-						rect:  image.Rect(x*r.cellW, y0, (run.start+run.cells)*r.cellW, y0+r.cellH),
+						rect:  image.Rect(run.start*r.cellW, y0, run.start*r.cellW+run.mask.Bounds().Dx(), y0+r.cellH),
 						mask:  run.mask,
 						fg:    fg,
 						alpha: alpha,

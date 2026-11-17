@@ -13,6 +13,7 @@ import (
 	tsot "github.com/go-text/typesetting/font/opentype"
 	"github.com/go-text/typesetting/language"
 	"github.com/go-text/typesetting/shaping"
+	"golang.org/x/image/font"
 	"golang.org/x/image/font/sfnt"
 	"golang.org/x/image/math/fixed"
 	"golang.org/x/image/vector"
@@ -265,7 +266,11 @@ func (r *Renderer) shapeRun(text string) shapedRun {
 
 // ligatureMask rasterises every glyph of a shaped run into one mask spanning
 // the run's cells. Glyph outlines may extend into neighbouring cells (Fira
-// Code's composed forms do), so clipping per cell would cut the ligature.
+// Code's composed forms do), so clipping per cell would cut the ligature. The
+// shaped advances are not guaranteed to land exactly on the cell grid either,
+// so the mask is widened when the final glyph's ink would cross the run's cell
+// span; otherwise the last character of a run (a filename, for example) loses
+// its right edge.
 func (r *Renderer) ligatureMask(text string, sr shapedRun) *image.Alpha {
 	lig := r.lig
 	if mask, ok := lig.masks[text]; ok {
@@ -279,10 +284,17 @@ func (r *Renderer) ligatureMask(text string, sr shapedRun) *image.Alpha {
 	if w < 1 {
 		w = 1
 	}
+	ppem := fixed.I(r.fontPx)
+	if overhang := ligatureInkWidth(lig, r.fontPx, sr); overhang > w {
+		if limit := cells*r.cellW + 2*r.cellW; overhang < limit {
+			w = overhang
+		} else {
+			w = limit
+		}
+	}
 	mask := image.NewAlpha(image.Rect(0, 0, w, r.cellH))
 	var rast vector.Rasterizer
 	dotY := fixed.I(r.ascent)
-	ppem := fixed.I(r.fontPx)
 	for _, g := range sr.glyphs {
 		segments, err := lig.sfnt.LoadGlyph(&lig.buf, g.gid, ppem, nil)
 		if err != nil {
@@ -340,4 +352,22 @@ func (r *Renderer) ligatureMask(text string, sr shapedRun) *image.Alpha {
 	}
 	lig.masks[text] = mask
 	return mask
+}
+
+// ligatureInkWidth returns the rightmost ink column of a shaped run in the
+// run's fixed-point coordinates, rounded up to whole pixels. It is used to
+// widen a run mask when the shaped advances overrun the cell grid.
+func ligatureInkWidth(lig *ligatureState, fontPx int, sr shapedRun) int {
+	ppem := fixed.I(fontPx)
+	maxInk := fixed.Int26_6(0)
+	for _, g := range sr.glyphs {
+		bounds, _, err := lig.sfnt.GlyphBounds(&lig.buf, g.gid, ppem, font.HintingNone)
+		if err != nil {
+			continue
+		}
+		if x := g.offset.X + bounds.Max.X; x > maxInk {
+			maxInk = x
+		}
+	}
+	return maxInk.Ceil()
 }

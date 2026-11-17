@@ -287,6 +287,9 @@ in `vt`, `internal/*` and esctest2; this file is the interactive layer.
       `-> => != === www`; the ligatures render as composed shapes, the cell
       grid and cursor stay aligned, and `www`/`===` do not shift following
       text. With `font-ligatures = false` they render as separate glyphs.
+- [ ] With Fira Code ligatures on, `ls -l` a directory whose longest name ends
+      in a stem (`banner-styled.golden`, an archive ending in `.zip`): the
+      final character is complete, not clipped at the run boundary.
 - [ ] Paste `😀 🚀 ❤️ 🇺🇦 👨‍👩‍👧‍👦` with `font-family = "Fira Code"`:
       the emoji render in color, upright and in two cells; the window stays
       responsive while they rasterise. `emoji-font = "Noto Color Emoji"`

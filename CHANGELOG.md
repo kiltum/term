@@ -64,6 +64,10 @@ candidates tagged `-rc.N`.
   the previous renderer and logs a warning instead of closing the window; a
   process-wide closing flag refuses a window registration that races `Cmd+Q`;
   and a dropped session write warns once instead of flooding the log.
+- Ligature runs widen their rasterised mask when shaped advances place the
+  final glyph's ink past the run's cell span, so Fira Code filenames ending in
+  a stem (`banner-styled.golden`, an archive ending in `.zip`) no longer lose
+  the last character at the run boundary.
 
 ## [1.0.0-rc.4] - 2026-11-16
 

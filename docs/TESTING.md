@@ -43,6 +43,8 @@
   `TestRendererOversizedVirtualCell` and
   `TestRendererViewportDamageRowsWhileScrolled` in
   `internal/render/render_test.go`.
+- Ligature run-mask overhang: `TestLigatureMaskIncludesFinalOverhang` in
+  `internal/render/ligature_mask_test.go`.
 - UI lifecycle, pointer and paste: `TestProcessEventsStopsAfterPaneClosed`,
   `TestRegisterWindowRefusedOnceClosingAll`, `TestPasteRemembersTargetPane`,
   `TestPasteDroppedWhenTargetPaneGone`,
