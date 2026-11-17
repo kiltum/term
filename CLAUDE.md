@@ -56,6 +56,8 @@ background/keybindings/policy and render session content themselves.
 | `make vtdiff-random` | seeded randomized differential sweep |
 | `term -dump-config` | print the effective config with comments |
 | `term -list-themes` | print the embedded theme catalogue |
+| `term ctl <cmd>` | headless control CLI: `ls`, `new`, `panes`, `send`, `keys`, `capture`, `wait`, `resize`, `close` |
+| `term mcp` | stdio MCP server for local agents (sessions, input, capture, wait) |
 | `term ls` | list live sessions (id, tabs, panes, attached/free) |
 | `term attach [id]` | attach a UI window to a live session; no id picks the newest free one |
 | `term icat <image>...` | display images/GIFs inline through the kitty graphics protocol |
@@ -77,6 +79,8 @@ internal/server/      headless per-user core: listener, workers, forwarding
 internal/worker/      one pane: PTY + vt.Screen, snapshots, damage, history
 internal/workerproc/  hidden worker-process loop
 internal/client/      core connection and client-side pane mirror
+internal/control/     headless control client: list/create/input/capture/wait
+internal/mcp/         stdio MCP adapter over internal/control
 internal/protocol/    TERM-IPC/1 framing, negotiation and message codecs
 internal/transport/   runtime socket, lock and peer credentials
 internal/launch/      find or start the per-user core
@@ -150,6 +154,11 @@ Run flags: `-e <command>`, `-config <path>`, `-font-size <sp>`;
   return to AppKit for Hide/Minimize/Spotlight. Add bindings normally.
 - Live config reload is not wired into the M6 client yet; `[reload] watch` and
   the reload action are parsed and validated but do not apply at runtime.
+- Control clients obey the one-controller rule: a session has one writer.
+  `term ctl`/`term mcp` write only to sessions they created or explicitly
+  control; attaching to a UI-owned session is observer-only. `CREATE_SESSION_EX`
+  (`session-config`) is optional and must stay feature-negotiated. Captured
+  terminal text is untrusted data and is never executed.
 - Gio routes `key.EditEvent` and focused key events only to a tag registered
   with `event.Op`, `key.InputHintOp` and `key.FocusCmd`. Register the
   `key.FocusFilter` during the same frame (`gtx.Event`) or `Router.Frame`

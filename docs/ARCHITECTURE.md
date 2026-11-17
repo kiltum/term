@@ -6,7 +6,9 @@
 > tabs/splits, resize, scrollback, selection/copy, paste, mouse, search, links,
 > OSC 22/50, notifications/OSC 52 policy, background images and multiple
 > windows. New windows are created in the same UI process, and `term ls` /
-> `term attach <id>` choose a session from the command line. Inline
+> `term attach <id>` choose a session from the command line. A headless control
+> plane (`internal/control`, `term ctl`, `term mcp`) lets scripts and local
+> agents create, drive, capture and wait on sessions; see ADR 0016. Inline
 > images/sixel, synchronized-output batching, config reload, a session picker
 > and tab overflow are still moving over. The v1 in-process implementation is
 > preserved in
@@ -69,8 +71,15 @@ term                          launcher: ensure core, attach or create, start UI
   │    ├─ term-pane           pane 1: PTY + vt.Screen + scrollback
   │    ├─ term-pane           pane 2
   │    └─ ...
-  └─ term-ui                  Gio client; own presentation config and policy
+  ├─ term-ui                  Gio client; own presentation config and policy
+  ├─ term ctl                 headless control CLI (list/create/send/capture/wait)
+  └─ term mcp                 stdio MCP adapter for local agents
 ```
+
+Control clients are ordinary local clients: they attach to a session as
+controller or observer, never own a PTY, and use the same snapshots, input and
+history messages as the UI. See
+[adr/0016-agent-control-and-mcp.md](adr/0016-agent-control-and-mcp.md).
 
 ### Launcher
 
@@ -121,6 +130,26 @@ Owns:
 It keeps a mutable client-side mirror of each attached pane implementing the
 existing renderer `ScreenSource`/selection/search source contracts. It never
 mutates a worker's screen.
+
+### Control clients (`term ctl`, `term mcp`)
+
+`internal/control` is a headless TERM-IPC/1 client built on
+`internal/client.Mirror`. It exposes session listing, creation with a
+per-session command/cwd/environment, text and key input, visible/scrollback
+capture, wait and close. `term ctl` is the CLI; `term mcp` is an stdio MCP
+server on top of the same package. Neither has a renderer, Gio dependency or
+presentation config.
+
+A control client may attach as controller (only when the session has none) or
+as an observer. Observer connections can capture panes but cannot type,
+resize or close. A session created through `CREATE_SESSION_EX` remembers its
+resolved worker config so later tabs and splits match. The core still enforces
+one controller per session; agents and UI windows cannot both own the keyboard.
+
+Terminal output remains untrusted: capture is bounded and treated as data, and
+no output can invoke a control command. Control writes are scoped to sessions
+the client controls and are logged by the MCP adapter (session, pane, byte/key
+counts) without recording the text itself.
 
 ## Ownership matrix
 

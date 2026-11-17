@@ -60,6 +60,56 @@ func DecodeCreateSession(payload []byte) (*CreateSession, error) {
 	return m, nil
 }
 
+// CreateSessionEx creates a session with one pane and an explicit worker
+// configuration. It is the feature-gated form of CreateSession: the core
+// advertises "session-config" before a client sends it.
+type CreateSessionEx struct {
+	// Name is the session display name.
+	Name string
+	// Grid is the initial grid in cells.
+	Grid GridSize
+	// CellPx is the initial cell size in device pixels.
+	CellPx CellSize
+	// Config overrides the core's session config. Empty fields inherit the
+	// core's configured shell, environment, directory and scrollback.
+	Config WorkerSessionConfig
+}
+
+// Type implements [Message].
+func (*CreateSessionEx) Type() MessageType { return TypeCreateSessionEx }
+
+// Encode implements [Message].
+func (m *CreateSessionEx) Encode() ([]byte, error) {
+	enc := &encBuf{}
+	if err := enc.name(m.Name); err != nil {
+		return nil, err
+	}
+	enc.grid(m.Grid)
+	enc.cell(m.CellPx)
+	if err := enc.workerSessionConfig(&m.Config); err != nil {
+		return nil, err
+	}
+	return enc.bounded()
+}
+
+// DecodeCreateSessionEx decodes a CREATE_SESSION_EX payload.
+func DecodeCreateSessionEx(payload []byte) (*CreateSessionEx, error) {
+	dec := newDecBuf(payload)
+	m := &CreateSessionEx{
+		Name:   dec.name(),
+		Grid:   dec.grid(),
+		CellPx: dec.cell(),
+		Config: dec.workerSessionConfig(),
+	}
+	if dec.err != nil {
+		return nil, dec.err
+	}
+	if err := dec.finish(); err != nil {
+		return nil, err
+	}
+	return m, nil
+}
+
 // Attach attaches the client to a session.
 type Attach struct {
 	// SessionID is the session to attach to.
@@ -1181,6 +1231,8 @@ func DecodeMessage(messageType MessageType, payload []byte) (Message, error) {
 		return DecodeListSessions(payload)
 	case TypeCreateSession:
 		return DecodeCreateSession(payload)
+	case TypeCreateSessionEx:
+		return DecodeCreateSessionEx(payload)
 	case TypeAttach:
 		return DecodeAttach(payload)
 	case TypeDetach:

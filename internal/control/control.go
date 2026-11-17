@@ -1,0 +1,691 @@
+// Package control is a headless TERM-IPC/1 client for scripts, tests and the
+// MCP adapter. It owns one connection per session, mirrors pane state, and
+// sends input or reads text without a Gio window or renderer.
+package control
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net"
+	"sync"
+	"time"
+
+	"github.com/kiltum/term/internal/client"
+	"github.com/kiltum/term/internal/protocol"
+	"github.com/kiltum/term/internal/transport"
+	"github.com/kiltum/term/vt"
+)
+
+// Errors returned by control operations.
+var (
+	// ErrClosed reports a session whose core connection ended.
+	ErrClosed = errors.New("control: session closed")
+	// ErrObserver reports a write attempted through an observer connection.
+	ErrObserver = errors.New("control: session is attached read-only")
+	// ErrNoPane reports an unknown pane id.
+	ErrNoPane = errors.New("control: pane not found")
+)
+
+// defaultGrid is used when a caller does not ask for a size.
+var defaultGrid = protocol.GridSize{Cols: 80, Rows: 24}
+
+// defaultCell keeps pixel reports meaningful without a renderer.
+var defaultCell = protocol.CellSize{W: 8, H: 16}
+
+// Manager opens control connections to one core. It is safe for concurrent
+// use; each Session serializes its own state.
+type Manager struct {
+	corePath string
+
+	mu       sync.Mutex
+	sessions map[protocol.SessionID]*Session
+}
+
+// NewManager returns a manager for the given core socket. An empty path uses
+// the per-user runtime socket at dial time.
+func NewManager(corePath string) *Manager {
+	return &Manager{corePath: corePath, sessions: make(map[protocol.SessionID]*Session)}
+}
+
+func (m *Manager) socket() (string, error) {
+	if m.corePath != "" {
+		return m.corePath, nil
+	}
+	return transport.SocketPath()
+}
+
+func controlHello(mode protocol.AttachMode) protocol.Hello {
+	return protocol.Hello{
+		AttachMode: mode,
+		Grid:       defaultGrid,
+		CellPx:     defaultCell,
+		ClientName: "term-control",
+		Features: []protocol.Feature{
+			{Name: protocol.FeatureObserverClient, Version: 1},
+			{Name: protocol.FeatureSessionConfig, Version: 1},
+		},
+	}
+}
+
+func (m *Manager) dial(mode protocol.AttachMode) (*client.Conn, error) {
+	path, err := m.socket()
+	if err != nil {
+		return nil, err
+	}
+	return client.Dial(path, controlHello(mode))
+}
+
+// List returns the core's session summaries without attaching. It never takes
+// a controller slot.
+func (m *Manager) List(ctx context.Context) ([]protocol.SessionSummary, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	conn, err := m.dial(protocol.AttachObserver)
+	if err != nil {
+		var op *net.OpError
+		if errors.As(err, &op) {
+			// No live core means no sessions, matching the launcher's view.
+			return []protocol.SessionSummary{}, nil
+		}
+		return nil, err
+	}
+	defer func() { _ = conn.Close() }()
+	sessions := conn.HelloOK().Sessions
+	if sessions == nil {
+		sessions = []protocol.SessionSummary{}
+	}
+	return sessions, nil
+}
+
+// CreateRequest describes a new session.
+type CreateRequest struct {
+	// Name is the session display name.
+	Name string
+	// Command is a shell command, or the program when Args is non-nil.
+	Command string
+	// Args is an explicit argv. Nil runs Command through /bin/sh -c.
+	Args []string
+	// Dir is the initial working directory; empty inherits the core default.
+	Dir string
+	// Env is the complete child environment; nil inherits the core default.
+	Env []string
+	// Scrollback overrides the retained line count; zero inherits.
+	Scrollback uint32
+	// Grid is the initial size; zero uses 80x24.
+	Grid protocol.GridSize
+	// CellPx is the pixel cell size; zero uses 8x16.
+	CellPx protocol.CellSize
+}
+
+// Create starts a session and returns a controller connection to it.
+func (m *Manager) Create(ctx context.Context, req CreateRequest) (*Session, error) {
+	// CREATE_SESSION attaches the caller with the HELLO attach mode, so a
+	// creating client must introduce itself as the controller even though
+	// read-only attach uses observer mode.
+	conn, err := m.dial(protocol.AttachController)
+	if err != nil {
+		return nil, err
+	}
+	if conn.Supports(protocol.FeatureSessionConfig) == 0 {
+		_ = conn.Close()
+		return nil, errors.New("control: core does not support per-session config")
+	}
+	grid := req.Grid
+	if grid.Cols == 0 || grid.Rows == 0 {
+		grid = defaultGrid
+	}
+	cell := req.CellPx
+	if cell.W == 0 || cell.H == 0 {
+		cell = defaultCell
+	}
+	cfg := protocol.WorkerSessionConfig{Dir: req.Dir, Env: req.Env, Scrollback: req.Scrollback}
+	switch {
+	case req.Command == "":
+		// The core's configured shell.
+	case req.Args != nil:
+		cfg.Name = req.Command
+		cfg.Args = append([]string(nil), req.Args...)
+	default:
+		cfg.Name = "/bin/sh"
+		cfg.Args = []string{"-c", req.Command}
+	}
+	name := req.Name
+	if name == "" {
+		name = "term"
+	}
+	if err := conn.Send(&protocol.CreateSessionEx{Name: name, Grid: grid, CellPx: cell, Config: cfg}); err != nil {
+		_ = conn.Close()
+		return nil, fmt.Errorf("control: create session: %w", err)
+	}
+	attached, pending, err := waitAttached(conn)
+	if err != nil {
+		_ = conn.Close()
+		return nil, err
+	}
+	s := newSession(m, conn, attached, pending, false)
+	m.add(s)
+	if err := s.waitReady(ctx, 5*time.Second); err != nil {
+		_ = s.Close()
+		return nil, err
+	}
+	return s, nil
+}
+
+// Attach joins an existing session. An observer connection can capture panes
+// but cannot send input, resize or close anything.
+func (m *Manager) Attach(ctx context.Context, sid protocol.SessionID, observer bool) (*Session, error) {
+	conn, err := m.dial(protocol.AttachObserver)
+	if err != nil {
+		return nil, err
+	}
+	mode := protocol.AttachController
+	if observer {
+		mode = protocol.AttachObserver
+	}
+	if err := conn.Send(&protocol.Attach{
+		SessionID: sid,
+		Mode:      mode,
+		Grid:      defaultGrid,
+		CellPx:    defaultCell,
+	}); err != nil {
+		_ = conn.Close()
+		return nil, fmt.Errorf("control: attach: %w", err)
+	}
+	attached, pending, err := waitAttached(conn)
+	if err != nil {
+		_ = conn.Close()
+		return nil, err
+	}
+	s := newSession(m, conn, attached, pending, observer)
+	m.add(s)
+	if err := s.waitReady(ctx, 5*time.Second); err != nil {
+		_ = s.Close()
+		return nil, err
+	}
+	return s, nil
+}
+
+func (m *Manager) add(s *Session) {
+	m.mu.Lock()
+	m.sessions[s.id] = s
+	m.mu.Unlock()
+}
+
+func (m *Manager) remove(id protocol.SessionID) {
+	m.mu.Lock()
+	delete(m.sessions, id)
+	m.mu.Unlock()
+}
+
+// Session returns a live controlled or observed session.
+func (m *Manager) Session(id protocol.SessionID) (*Session, bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	s, ok := m.sessions[id]
+	return s, ok
+}
+
+// Sessions returns every session currently connected through this manager.
+func (m *Manager) Sessions() []*Session {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := make([]*Session, 0, len(m.sessions))
+	for _, s := range m.sessions {
+		out = append(out, s)
+	}
+	return out
+}
+
+// Close detaches every connection. Panes keep running in the core.
+func (m *Manager) Close() {
+	for _, s := range m.Sessions() {
+		_ = s.Close()
+	}
+}
+
+// waitAttached reads until ATTACHED, keeping any state that raced ahead.
+func waitAttached(conn *client.Conn) (*protocol.Attached, []protocol.Message, error) {
+	var pending []protocol.Message
+	for i := 0; i < 32; i++ {
+		msg, err := conn.Read()
+		if err != nil {
+			return nil, nil, fmt.Errorf("control: waiting for attach: %w", err)
+		}
+		switch m := msg.(type) {
+		case *protocol.Attached:
+			return m, pending, nil
+		case *protocol.Error:
+			return nil, nil, m
+		default:
+			pending = append(pending, msg)
+		}
+	}
+	return nil, nil, errors.New("control: core did not answer attach")
+}
+
+// PaneInfo is one pane's current state.
+type PaneInfo struct {
+	ID       protocol.PaneID
+	Cols     int
+	Rows     int
+	Title    string
+	CWD      string
+	Alive    bool
+	Cursor   vt.Cursor
+	Modes    vt.Modes
+	Snapshot bool
+}
+
+// Session is one attached core session with client-side pane mirrors. The
+// exported methods are safe for concurrent use; the reader goroutine holds the
+// lock only while applying one message.
+type Session struct {
+	mgr      *Manager
+	conn     *client.Conn
+	id       protocol.SessionID
+	observer bool
+
+	mu sync.Mutex
+	// notify is closed and replaced on every applied message. Waiters take the
+	// current channel and select on it, so a change cannot be missed between
+	// checking state and sleeping.
+	notify    chan struct{}
+	panes     map[protocol.PaneID]*pane
+	order     []protocol.PaneID
+	tabs      []protocol.TabTopology
+	activeTab protocol.TabID
+	closed    bool
+	reason    string
+	lastError string
+
+	// captureMu serializes scrollback fetches so replies cannot cross.
+	captureMu sync.Mutex
+}
+
+type pane struct {
+	id       protocol.PaneID
+	mirror   *client.Mirror
+	alive    bool
+	snapshot bool
+	history  map[int]bool
+	rev      uint64
+}
+
+func newSession(m *Manager, conn *client.Conn, attached *protocol.Attached, pending []protocol.Message, observer bool) *Session {
+	s := &Session{
+		mgr:      m,
+		conn:     conn,
+		id:       attached.SessionID,
+		observer: observer,
+		notify:   make(chan struct{}),
+		panes:    make(map[protocol.PaneID]*pane),
+	}
+	s.applyLocked(attached)
+	s.signalLocked()
+	for _, msg := range pending {
+		s.applyMessageLocked(msg)
+	}
+	if len(pending) > 0 {
+		s.signalLocked()
+	}
+	go s.readLoop()
+	return s
+}
+
+// ID returns the session id.
+func (s *Session) ID() protocol.SessionID { return s.id }
+
+// Observer reports whether this connection is read-only.
+func (s *Session) Observer() bool { return s.observer }
+
+// Closed reports whether the session or connection ended.
+func (s *Session) Closed() (bool, string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.closed, s.reason
+}
+
+// Panes returns every pane in display order.
+func (s *Session) Panes() []PaneInfo {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]PaneInfo, 0, len(s.order))
+	for _, id := range s.order {
+		p := s.panes[id]
+		if p == nil {
+			continue
+		}
+		cols, rows := p.mirror.Size()
+		out = append(out, PaneInfo{
+			ID:       p.id,
+			Cols:     cols,
+			Rows:     rows,
+			Title:    p.mirror.Title(),
+			CWD:      p.mirror.CWD(),
+			Alive:    p.alive,
+			Cursor:   p.mirror.Cursor(),
+			Modes:    p.mirror.Modes(),
+			Snapshot: p.snapshot,
+		})
+	}
+	return out
+}
+
+// Pane returns one pane's info.
+func (s *Session) Pane(id protocol.PaneID) (PaneInfo, bool) {
+	for _, info := range s.Panes() {
+		if info.ID == id {
+			return info, true
+		}
+	}
+	return PaneInfo{}, false
+}
+
+func (s *Session) readLoop() {
+	for {
+		msg, err := s.conn.Read()
+		if err != nil {
+			s.finish(err)
+			return
+		}
+		s.mu.Lock()
+		s.applyMessageLocked(msg)
+		s.signalLocked()
+		s.mu.Unlock()
+	}
+}
+
+func (s *Session) finish(err error) {
+	s.mu.Lock()
+	if !s.closed {
+		s.closed = true
+		if err != nil {
+			s.reason = err.Error()
+		}
+	}
+	s.signalLocked()
+	s.mu.Unlock()
+}
+
+func (s *Session) signalLocked() {
+	close(s.notify)
+	s.notify = make(chan struct{})
+}
+
+func (s *Session) waitChanLocked() <-chan struct{} { return s.notify }
+
+func (s *Session) applyMessageLocked(msg protocol.Message) {
+	if s.closed {
+		return
+	}
+	switch m := msg.(type) {
+	case *protocol.Attached:
+		s.applyLocked(m)
+	case *protocol.Topology:
+		s.applyTopology(m.Tabs, m.ActiveTab)
+	case *protocol.PaneFull:
+		p := s.ensurePane(m.PaneID)
+		p.mirror.ApplyFull(m.Snapshot)
+		p.snapshot = true
+		p.alive = true
+		p.rev++
+	case *protocol.PaneDamageUpdate:
+		p := s.ensurePane(m.PaneID)
+		before := p.mirror.Generation()
+		if p.mirror.ApplyDamage(m.Damage) {
+			if m.Damage.Generation == 0 || before == 0 || m.Damage.Generation == before {
+				p.rev++
+			}
+		}
+	case *protocol.PaneStateUpdate:
+		p := s.ensurePane(m.PaneID)
+		if m.Generation == 0 || p.mirror.Generation() == 0 || m.Generation == p.mirror.Generation() {
+			p.mirror.ApplyState(m.State)
+			p.rev++
+		}
+	case *protocol.PaneRows:
+		p := s.ensurePane(m.PaneID)
+		p.mirror.ApplyHistory(m.History)
+		for _, row := range m.History.Rows {
+			p.history[int(m.History.FirstDocRow)+int(row.Index)] = true
+		}
+		p.rev++
+	case *protocol.PaneChanged:
+		p := s.ensurePane(m.PaneID)
+		p.alive = m.State == protocol.PaneRunning
+		p.rev++
+	case *protocol.SessionClosed:
+		s.closed = true
+		s.reason = m.Reason
+	case *protocol.Event:
+		// Events are presentation policy, not terminal text. Capture reads the
+		// grid and state frames.
+	case *protocol.Error:
+		s.lastError = m.Error()
+	}
+}
+
+func (s *Session) applyLocked(a *protocol.Attached) {
+	s.applyTopology(a.Tabs, a.ActiveTab)
+	for _, id := range a.PaneIDs {
+		s.ensurePane(id)
+	}
+}
+
+func (s *Session) applyTopology(tabs []protocol.TabTopology, active protocol.TabID) {
+	s.tabs = append(s.tabs[:0], tabs...)
+	s.activeTab = active
+	seen := make(map[protocol.PaneID]bool)
+	order := make([]protocol.PaneID, 0, len(s.order))
+	for _, tab := range tabs {
+		for _, pid := range topologyPanes(tab.Root) {
+			s.ensurePane(pid)
+			if !seen[pid] {
+				seen[pid] = true
+				order = append(order, pid)
+			}
+		}
+	}
+	for id := range s.panes {
+		if !seen[id] {
+			delete(s.panes, id)
+		}
+	}
+	s.order = order
+}
+
+func (s *Session) ensurePane(id protocol.PaneID) *pane {
+	if p := s.panes[id]; p != nil {
+		return p
+	}
+	p := &pane{
+		id:      id,
+		mirror:  client.NewMirror(int(defaultGrid.Cols), int(defaultGrid.Rows)),
+		alive:   true,
+		history: make(map[int]bool),
+	}
+	s.panes[id] = p
+	found := false
+	for _, existing := range s.order {
+		if existing == id {
+			found = true
+			break
+		}
+	}
+	if !found {
+		s.order = append(s.order, id)
+	}
+	return p
+}
+
+func (s *Session) waitReady(ctx context.Context, timeout time.Duration) error {
+	deadline := time.NewTimer(timeout)
+	defer deadline.Stop()
+	for {
+		s.mu.Lock()
+		closed := s.closed
+		reason := s.reason
+		ready := true
+		for _, p := range s.panes {
+			if !p.snapshot {
+				ready = false
+				break
+			}
+		}
+		ch := s.waitChanLocked()
+		s.mu.Unlock()
+		if closed {
+			return fmt.Errorf("control: session closed before its snapshot: %s", reason)
+		}
+		if ready {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-deadline.C:
+			return errors.New("control: timed out waiting for pane snapshot")
+		case <-ch:
+		}
+	}
+}
+
+// Send writes already-encoded input bytes to a pane.
+func (s *Session) Send(id protocol.PaneID, data []byte) error {
+	if s.observer {
+		return ErrObserver
+	}
+	s.mu.Lock()
+	closed := s.closed
+	_, ok := s.panes[id]
+	s.mu.Unlock()
+	if closed {
+		return ErrClosed
+	}
+	if !ok {
+		return ErrNoPane
+	}
+	if len(data) == 0 {
+		return nil
+	}
+	return s.conn.Send(&protocol.PaneInput{PaneID: id, Data: append([]byte(nil), data...)})
+}
+
+// SendText types text, optionally pressing Return afterwards.
+func (s *Session) SendText(id protocol.PaneID, text string, enter bool) error {
+	data := []byte(text)
+	if enter {
+		data = append(data, '\r')
+	}
+	return s.Send(id, data)
+}
+
+// Modes returns the pane's current modes for key encoding.
+func (s *Session) Modes(id protocol.PaneID) (vt.Modes, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	p := s.panes[id]
+	if p == nil {
+		return vt.Modes{}, ErrNoPane
+	}
+	return p.mirror.Modes(), nil
+}
+
+// Resize changes a pane's grid. Only a controller connection may do this.
+func (s *Session) Resize(id protocol.PaneID, cols, rows int, cell protocol.CellSize) error {
+	if s.observer {
+		return ErrObserver
+	}
+	if cols < 1 || rows < 1 || cols > 1000 || rows > 500 {
+		return fmt.Errorf("control: invalid size %dx%d", cols, rows)
+	}
+	if cell.W == 0 || cell.H == 0 {
+		cell = defaultCell
+	}
+	return s.conn.Send(&protocol.SetPaneSize{PaneID: id, Cols: uint16(cols), Rows: uint16(rows), CellPx: cell})
+}
+
+// ClosePane closes a pane and its PTY.
+func (s *Session) ClosePane(id protocol.PaneID) error {
+	if s.observer {
+		return ErrObserver
+	}
+	return s.conn.Send(&protocol.ClosePane{PaneID: id})
+}
+
+// CloseSession closes every tab, ending the session and its children.
+func (s *Session) CloseSession() error {
+	if s.observer {
+		return ErrObserver
+	}
+	s.mu.Lock()
+	tabs := append([]protocol.TabTopology(nil), s.tabs...)
+	first := protocol.PaneID(0)
+	if len(s.order) > 0 {
+		first = s.order[0]
+	}
+	s.mu.Unlock()
+	if len(tabs) == 0 {
+		if first == 0 {
+			return nil
+		}
+		return s.ClosePane(first)
+	}
+	for _, tab := range tabs {
+		if err := s.conn.Send(&protocol.CloseTab{TabID: tab.TabID}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// WaitClosed waits until the session ends or the timeout expires.
+func (s *Session) WaitClosed(ctx context.Context, timeout time.Duration) bool {
+	deadline := time.NewTimer(timeout)
+	defer deadline.Stop()
+	for {
+		s.mu.Lock()
+		closed := s.closed
+		ch := s.waitChanLocked()
+		s.mu.Unlock()
+		if closed {
+			return true
+		}
+		select {
+		case <-ctx.Done():
+			return false
+		case <-deadline.C:
+			return false
+		case <-ch:
+		}
+	}
+}
+
+// Close detaches without ending the session.
+func (s *Session) Close() error {
+	s.finish(nil)
+	s.mgr.remove(s.id)
+	_ = s.conn.Send(&protocol.Detach{})
+	return s.conn.Close()
+}
+
+// LastError returns the most recent command error from the core.
+func (s *Session) LastError() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.lastError
+}
+
+// topologyPanes walks a split tree in display order.
+func topologyPanes(node protocol.TopologyNode) []protocol.PaneID {
+	if node.PaneID != 0 {
+		return []protocol.PaneID{node.PaneID}
+	}
+	var out []protocol.PaneID
+	for _, child := range node.Children {
+		out = append(out, topologyPanes(child)...)
+	}
+	return out
+}

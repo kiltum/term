@@ -20,6 +20,8 @@ const (
 const (
 	// FeatureObserverClient marks support for observer attach mode.
 	FeatureObserverClient = "observer-client"
+	// FeatureSessionConfig marks CreateSessionEx: per-session worker config.
+	FeatureSessionConfig = "session-config"
 	// FeatureAgentStatus marks support for agent status fields and events.
 	FeatureAgentStatus = "agent-status"
 	// FeatureFileTransfer marks support for transfer commands and data frames.

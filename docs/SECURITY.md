@@ -174,6 +174,30 @@ clients. Design: [ARCHITECTURE.md](ARCHITECTURE.md),
   into the user's shell without consent.
 - The terminal does not execute anything based on OSC 133 metadata.
 
+## Local control plane and MCP
+
+`term ctl` and `term mcp` are local clients over the same Unix socket. They
+add no network listener and use the existing `0700` runtime directory, `0600`
+socket and same-UID peer check.
+
+- A control client can create a session with its own command, cwd and
+  environment (`CREATE_SESSION_EX`, feature `session-config`). That session is
+  controlled by its creator; later tabs/splits inherit the resolved config.
+- Only the session controller may type, resize or close. Attaching to a
+  session a UI window controls is observer-only: capture is allowed, writes
+  are rejected by the core.
+- The MCP adapter writes only to sessions it controls. Destructive tools
+  (`term_close_session`) are named as such and are not retried automatically.
+- MCP write/resize/close calls log the session, pane and byte/key counts to
+  stderr; the text itself is never logged. Text may still contain secrets, so
+  captured scrollback is bounded but not redacted; agents must treat it as
+  sensitive.
+- No terminal output can invoke a control command or create/close a session.
+  The MCP server never executes captured text.
+- `term mcp` is stdio-only. Its stdout carries protocol JSON; logs go to
+  stderr. Remote/HTTP MCP transports need pairing, authentication and an
+  explicit ADR before they are added.
+
 ## Runtime state
 
 `$XDG_STATE_HOME/term/state.json` (or `~/.local/state/term/state.json`) holds

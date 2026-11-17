@@ -15,6 +15,8 @@
 | Image viewer | GIF composition, fitting, placeholder output and core round-trip | `cmd/term/icat_test.go` |
 | Config | defaults, overrides, validation, theme application, `config.example.toml` dump parity | `internal/config/config_test.go`, `internal/config/example_test.go` |
 | Client | Gio focus/filter delivery of EditEvent and keys; topology application; split layout and directional focus; key routing and bindings; mirror damage; scrollback history requests; paste policy; scrollback search; link lookup | `internal/clientui/clientui_test.go` |
+| Control | create/send/capture/observer against a real core with a fake worker; missing-core listing; key encoding; capture trimming/truncation | `internal/control/control_test.go` |
+| MCP | SDK handshake, tool catalogue/schemas, no-core list/create errors | `internal/mcp/mcp_test.go` |
 | Runtime state | atomic save/load, private permissions, malformed state, XDG path, cwd inheritance | `internal/state`, `internal/platform/cwd_test.go`, `cmd/term/state_test.go` |
 | Benchmarks | throughput, frame time and allocation regressions | `Benchmark*` |
 | Differential | agreement of `vt` with an independently written VT emulator | `tests/tuitest` (separate module) |
@@ -57,6 +59,10 @@
   `TestChooseSession` in `internal/clientui/clientui_test.go`;
   `TestParseSessionID` and `TestWriteSessionTable` in
   `cmd/term/sessions_test.go`.
+- Control and MCP: `TestCreateSendCaptureAndObserve`,
+  `TestListWhenNoCore`, `TestToolsAreListed`,
+  `TestListSessionsWithoutCoreIsEmpty` and `TestCreateWithoutCoreReportsError`
+  in `internal/control` and `internal/mcp`.
 - Config and state: `TestBuildOptionsRejectsBadKeybinding`,
   `TestApplyCLIFontSizeValidates`, `TestLastWorkingDirectory` in `cmd/term`.
 - macOS modified chords: `TestPlatformCtrlChordUsesPhysicalKey` proves Ctrl+D
@@ -405,7 +411,7 @@ These are gates for M6; they are not part of the current v1 suite yet.
 - **tidy** — `go mod tidy -diff`, so `go.mod`/`go.sum` drift fails the build.
 - **test** — macOS runs `go vet ./...`, `go test -race ./...` and
   `go build ./...`. Linux vets and race-tests every portable package:
-  `vt`, `internal/{config,fonts,input,keybind,platform,policy,pty,render,search,selection,session,state,themes,version}`
+  `vt`, `internal/{config,control,fonts,input,keybind,mcp,platform,policy,pty,render,search,selection,session,state,themes,version}`
   and `themes`. `internal/clientui` and `cmd/term` stay macOS-only until the Linux GUI
   dependencies are wired in.
 - **conformance** — `make conformance` on every push.

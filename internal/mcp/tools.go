@@ -1,0 +1,318 @@
+package mcp
+
+import (
+	"context"
+	"fmt"
+	"log/slog"
+	"os"
+	"time"
+
+	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/kiltum/term/internal/control"
+	"github.com/kiltum/term/internal/protocol"
+)
+
+// sessionSummary is a JSON-friendly view of SessionSummary.
+type sessionSummary struct {
+	ID          uint64 `json:"id"`
+	Name        string `json:"name,omitempty"`
+	Tabs        uint16 `json:"tabs"`
+	Panes       uint16 `json:"panes"`
+	Controllers uint16 `json:"controllers"`
+}
+
+// paneSummary is a JSON-friendly view of control.PaneInfo.
+type paneSummary struct {
+	ID       uint64 `json:"id"`
+	Cols     int    `json:"cols"`
+	Rows     int    `json:"rows"`
+	Title    string `json:"title,omitempty"`
+	CWD      string `json:"cwd,omitempty"`
+	Alive    bool   `json:"alive"`
+	Snapshot bool   `json:"snapshot"`
+}
+
+type emptyArgs struct{}
+
+type sessionArgs struct {
+	SessionID uint64 `json:"session_id" jsonschema:"session id from term_list_sessions or term_create_session"`
+}
+
+type createArgs struct {
+	Name       string            `json:"name,omitempty" jsonschema:"session display name"`
+	Command    string            `json:"command,omitempty" jsonschema:"shell command to run instead of the configured shell"`
+	Argv       []string          `json:"argv,omitempty" jsonschema:"explicit argv; the first element is the program"`
+	Cwd        string            `json:"cwd,omitempty" jsonschema:"initial working directory"`
+	Env        map[string]string `json:"env,omitempty" jsonschema:"environment entries added to the MCP server environment; sending env replaces the core default"`
+	Cols       int               `json:"cols,omitempty" jsonschema:"initial columns"`
+	Rows       int               `json:"rows,omitempty" jsonschema:"initial rows"`
+	Scrollback uint32            `json:"scrollback,omitempty" jsonschema:"retained scrollback lines; 0 uses the core default"`
+}
+
+type sendArgs struct {
+	SessionID uint64   `json:"session_id" jsonschema:"session id"`
+	PaneID    uint64   `json:"pane_id" jsonschema:"pane id"`
+	Text      string   `json:"text,omitempty" jsonschema:"text to type"`
+	Enter     bool     `json:"enter,omitempty" jsonschema:"press Return after the text"`
+	Keys      []string `json:"keys,omitempty" jsonschema:"named keys to send after the text, e.g. ctrl+c, escape, up, shift+tab, f5"`
+}
+
+type captureArgs struct {
+	SessionID   uint64 `json:"session_id" jsonschema:"session id"`
+	PaneID      uint64 `json:"pane_id" jsonschema:"pane id"`
+	Scrollback  int    `json:"scrollback,omitempty" jsonschema:"include this many retained rows above the visible screen"`
+	JoinWrapped bool   `json:"join_wrapped,omitempty" jsonschema:"join soft-wrapped rows without a newline"`
+	MaxBytes    int    `json:"max_bytes,omitempty" jsonschema:"maximum returned text bytes"`
+}
+
+type waitArgs struct {
+	SessionID   uint64 `json:"session_id" jsonschema:"session id"`
+	PaneID      uint64 `json:"pane_id" jsonschema:"pane id"`
+	Match       string `json:"match,omitempty" jsonschema:"text or regular expression to wait for"`
+	Regex       bool   `json:"regex,omitempty" jsonschema:"treat match as a regular expression"`
+	QuietMS     int    `json:"quiet_ms,omitempty" jsonschema:"return after this long without output; 0 disables"`
+	TimeoutMS   int    `json:"timeout_ms,omitempty" jsonschema:"overall timeout in milliseconds; default 30000"`
+	JoinWrapped bool   `json:"join_wrapped,omitempty" jsonschema:"join soft-wrapped rows in the returned capture"`
+}
+
+type resizeArgs struct {
+	SessionID uint64 `json:"session_id" jsonschema:"session id"`
+	PaneID    uint64 `json:"pane_id" jsonschema:"pane id"`
+	Cols      int    `json:"cols" jsonschema:"columns"`
+	Rows      int    `json:"rows" jsonschema:"rows"`
+}
+
+// register adds every terminal tool to the SDK server.
+func (s *Server) register(srv *sdk.Server) {
+	sdk.AddTool(srv, &sdk.Tool{
+		Name:        "term_list_sessions",
+		Description: "List live terminal sessions with id, tab/pane counts and whether a controller (UI window or agent) is attached.",
+	}, s.listSessions)
+
+	sdk.AddTool(srv, &sdk.Tool{
+		Name: "term_create_session",
+		Description: "Create a headless terminal session controlled by this MCP server. It keeps running between tool calls. " +
+			"command is a shell command; argv overrides it with an explicit program and arguments.",
+	}, s.createSession)
+
+	sdk.AddTool(srv, &sdk.Tool{
+		Name:        "term_list_panes",
+		Description: "List a session's panes, their sizes, title, cwd and liveness. Attaches read-only.",
+	}, s.listPanes)
+
+	sdk.AddTool(srv, &sdk.Tool{
+		Name: "term_send",
+		Description: "Send text to a pane. Works only when this server controls the session (one created with term_create_session); " +
+			"a pane owned by a UI window is read-only. Set enter to press Return.",
+	}, s.send)
+
+	sdk.AddTool(srv, &sdk.Tool{
+		Name: "term_capture",
+		Description: "Read a pane's text and metadata. scrollback includes up to that many retained rows above the visible screen. " +
+			"The result is JSON with text, cursor and modes.",
+	}, s.capture)
+
+	sdk.AddTool(srv, &sdk.Tool{
+		Name: "term_wait",
+		Description: "Wait for pane output. Returns when the visible text matches (substring or regex), or when output has been quiet " +
+			"for quiet_ms. Use this after sending a command instead of polling.",
+	}, s.wait)
+
+	sdk.AddTool(srv, &sdk.Tool{
+		Name:        "term_resize",
+		Description: "Resize a controlled pane's grid.",
+	}, s.resize)
+
+	sdk.AddTool(srv, &sdk.Tool{
+		Name:        "term_close_session",
+		Description: "Destructive: close every pane and tab in a controlled session, ending its child processes.",
+	}, s.closeSession)
+
+	sdk.AddTool(srv, &sdk.Tool{
+		Name:        "term_observe_session",
+		Description: "Attach read-only to an existing session, including one a UI window controls. Use it to inspect the user's terminal without taking the keyboard.",
+	}, s.observeSession)
+
+	sdk.AddTool(srv, &sdk.Tool{
+		Name:        "term_detach_session",
+		Description: "Drop this server's connection to a session. Panes keep running.",
+	}, s.detachSession)
+}
+
+func (s *Server) listSessions(ctx context.Context, _ *sdk.CallToolRequest, _ emptyArgs) (*sdk.CallToolResult, any, error) {
+	sessions, err := s.manager().List(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	out := make([]sessionSummary, 0, len(sessions))
+	for _, sum := range sessions {
+		out = append(out, sessionSummary{
+			ID: uint64(sum.ID), Name: sum.Name, Tabs: sum.Tabs, Panes: sum.Panes, Controllers: sum.Controllers,
+		})
+	}
+	return jsonResult(out)
+}
+
+func (s *Server) createSession(ctx context.Context, _ *sdk.CallToolRequest, args createArgs) (*sdk.CallToolResult, any, error) {
+	if err := s.readyCore(); err != nil {
+		return nil, nil, fmt.Errorf("start core: %w", err)
+	}
+	req := control.CreateRequest{
+		Name:       args.Name,
+		Command:    args.Command,
+		Dir:        args.Cwd,
+		Scrollback: args.Scrollback,
+	}
+	if args.Argv != nil {
+		if len(args.Argv) == 0 {
+			return nil, nil, fmt.Errorf("argv must name a program")
+		}
+		req.Command = args.Argv[0]
+		req.Args = args.Argv[1:]
+	}
+	if len(args.Env) > 0 {
+		env := os.Environ()
+		for k, v := range args.Env {
+			env = append(env, k+"="+v)
+		}
+		req.Env = env
+	}
+	if args.Cols > 0 || args.Rows > 0 {
+		req.Grid = protocol.GridSize{Cols: uint16(max(1, args.Cols)), Rows: uint16(max(1, args.Rows))}
+	}
+	slog.Info("mcp: create session", "name", req.Name, "command", req.Command != "", "argv", req.Args != nil)
+	sess, err := s.manager().Create(ctx, req)
+	if err != nil {
+		return nil, nil, err
+	}
+	panes := sess.Panes()
+	result := map[string]any{"session_id": sess.ID()}
+	if len(panes) > 0 {
+		result["pane_id"] = panes[0].ID
+		result["cols"] = panes[0].Cols
+		result["rows"] = panes[0].Rows
+	}
+	return jsonResult(result)
+}
+
+func (s *Server) listPanes(ctx context.Context, _ *sdk.CallToolRequest, args sessionArgs) (*sdk.CallToolResult, any, error) {
+	sess, err := s.sessionFor(ctx, protocol.SessionID(args.SessionID), false)
+	if err != nil {
+		return nil, nil, err
+	}
+	return jsonResult(paneSummaries(sess))
+}
+
+func (s *Server) send(ctx context.Context, _ *sdk.CallToolRequest, args sendArgs) (*sdk.CallToolResult, any, error) {
+	if args.Text == "" && len(args.Keys) == 0 {
+		return nil, nil, fmt.Errorf("text or keys is required")
+	}
+	sess, err := s.sessionFor(ctx, protocol.SessionID(args.SessionID), true)
+	if err != nil {
+		return nil, nil, err
+	}
+	slog.Info("mcp: send", "session", args.SessionID, "pane", args.PaneID, "bytes", len(args.Text), "keys", len(args.Keys))
+	if args.Text != "" || args.Enter {
+		if err := sess.SendText(protocol.PaneID(args.PaneID), args.Text, args.Enter); err != nil {
+			return nil, nil, err
+		}
+	}
+	if len(args.Keys) > 0 {
+		if err := sess.SendKeys(protocol.PaneID(args.PaneID), args.Keys); err != nil {
+			return nil, nil, err
+		}
+	}
+	return textResult("sent")
+}
+
+func (s *Server) capture(ctx context.Context, _ *sdk.CallToolRequest, args captureArgs) (*sdk.CallToolResult, any, error) {
+	sess, err := s.sessionFor(ctx, protocol.SessionID(args.SessionID), false)
+	if err != nil {
+		return nil, nil, err
+	}
+	snap, err := sess.Capture(ctx, protocol.PaneID(args.PaneID), control.CaptureOptions{
+		Scrollback: args.Scrollback, JoinWrapped: args.JoinWrapped, MaxBytes: args.MaxBytes,
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	return jsonResult(snap)
+}
+
+func (s *Server) wait(ctx context.Context, _ *sdk.CallToolRequest, args waitArgs) (*sdk.CallToolResult, any, error) {
+	sess, err := s.sessionFor(ctx, protocol.SessionID(args.SessionID), false)
+	if err != nil {
+		return nil, nil, err
+	}
+	quiet := time.Duration(args.QuietMS) * time.Millisecond
+	if args.Match == "" && args.QuietMS == 0 {
+		quiet = 500 * time.Millisecond
+	}
+	timeout := time.Duration(args.TimeoutMS) * time.Millisecond
+	if timeout <= 0 {
+		timeout = 30 * time.Second
+	}
+	res, err := sess.Wait(ctx, protocol.PaneID(args.PaneID), control.WaitOptions{
+		Match: args.Match, Regex: args.Regex, Quiet: quiet, Timeout: timeout, JoinWrapped: args.JoinWrapped,
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	if res.TimedOut {
+		return nil, nil, fmt.Errorf("wait timed out after %s", res.Elapsed.Round(time.Millisecond))
+	}
+	return jsonResult(res)
+}
+
+func (s *Server) resize(ctx context.Context, _ *sdk.CallToolRequest, args resizeArgs) (*sdk.CallToolResult, any, error) {
+	sess, err := s.sessionFor(ctx, protocol.SessionID(args.SessionID), true)
+	if err != nil {
+		return nil, nil, err
+	}
+	slog.Info("mcp: resize", "session", args.SessionID, "pane", args.PaneID, "cols", args.Cols, "rows", args.Rows)
+	if err := sess.Resize(protocol.PaneID(args.PaneID), args.Cols, args.Rows, protocol.CellSize{W: 8, H: 16}); err != nil {
+		return nil, nil, err
+	}
+	return textResult("resized")
+}
+
+func (s *Server) closeSession(ctx context.Context, _ *sdk.CallToolRequest, args sessionArgs) (*sdk.CallToolResult, any, error) {
+	sess, err := s.sessionFor(ctx, protocol.SessionID(args.SessionID), true)
+	if err != nil {
+		return nil, nil, err
+	}
+	slog.Info("mcp: close session", "session", args.SessionID)
+	if err := sess.CloseSession(); err != nil {
+		return nil, nil, err
+	}
+	sess.WaitClosed(ctx, 2*time.Second)
+	return textResult(fmt.Sprintf("closing session %d", args.SessionID))
+}
+
+func (s *Server) observeSession(ctx context.Context, _ *sdk.CallToolRequest, args sessionArgs) (*sdk.CallToolResult, any, error) {
+	sess, err := s.sessionFor(ctx, protocol.SessionID(args.SessionID), false)
+	if err != nil {
+		return nil, nil, err
+	}
+	return jsonResult(paneSummaries(sess))
+}
+
+func (s *Server) detachSession(_ context.Context, _ *sdk.CallToolRequest, args sessionArgs) (*sdk.CallToolResult, any, error) {
+	if sess, ok := s.manager().Session(protocol.SessionID(args.SessionID)); ok {
+		_ = sess.Close()
+		return textResult(fmt.Sprintf("detached from session %d", args.SessionID))
+	}
+	return textResult(fmt.Sprintf("no connection to session %d", args.SessionID))
+}
+
+func paneSummaries(sess *control.Session) []paneSummary {
+	panes := sess.Panes()
+	out := make([]paneSummary, 0, len(panes))
+	for _, p := range panes {
+		out = append(out, paneSummary{
+			ID: uint64(p.ID), Cols: p.Cols, Rows: p.Rows, Title: p.Title, CWD: p.CWD, Alive: p.Alive, Snapshot: p.Snapshot,
+		})
+	}
+	return out
+}

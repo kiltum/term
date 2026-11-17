@@ -78,6 +78,9 @@ const (
 	// TypeSetActiveTab selects the active tab of a session. It is numbered
 	// after the original command block so existing types stay frozen.
 	TypeSetActiveTab MessageType = 22
+	// TypeCreateSessionEx creates a session with an explicit worker config.
+	// The core advertises the "session-config" feature before a client uses it.
+	TypeCreateSessionEx MessageType = 23
 
 	// TypeSessionList is the SESSION_LIST reply.
 	TypeSessionList MessageType = 30
@@ -164,6 +167,7 @@ var messageTypeNames = map[MessageType]string{
 	TypeSetRatio:              "SET_RATIO",
 	TypeSetActivePane:         "SET_ACTIVE_PANE",
 	TypeSetActiveTab:          "SET_ACTIVE_TAB",
+	TypeCreateSessionEx:       "CREATE_SESSION_EX",
 	TypeSetController:         "SET_CONTROLLER",
 	TypeSetPaneSize:           "SET_PANE_SIZE",
 	TypePaneInput:             "PANE_INPUT",

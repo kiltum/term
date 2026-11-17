@@ -1,7 +1,10 @@
 # TERM-IPC/1 — core/client and core/worker protocol
 
-Status: **draft for review (M6)**. Not implemented. The current tree uses
-in-process sessions; see [../archive/ARCHITECTURE-v1-in-process.md](../archive/ARCHITECTURE-v1-in-process.md).
+Status: **implemented (M6) for the local client/core/worker path**. The v1
+in-process implementation is archived at
+[../archive/ARCHITECTURE-v1-in-process.md](../archive/ARCHITECTURE-v1-in-process.md).
+`CREATE_SESSION_EX`, `observer-client` and `session-config` are implemented;
+the registry below marks planned features explicitly.
 
 This document defines the local protocol between the headless core, UI clients
 and pane workers. It is deliberately presentation-neutral: the wire carries
@@ -145,7 +148,8 @@ change gets a new name or a new major.
 
 | Feature | Direction | First shipped | Gates |
 |---|---|---|---|
-| `observer-client` | client → core | 1.1 (planned) | attach mode observer, read-only snapshots |
+| `observer-client` | client → core | 1.0 (implemented) | attach mode observer, read-only snapshots |
+| `session-config` | client → core | 1.0 (implemented) | `CREATE_SESSION_EX`, per-session worker config |
 | `agent-status` | core → client | 1.1 (planned) | status field/events and attention UI |
 | `file-transfer` | both | 1.2 (planned) | transfer commands and data frames |
 | `remote-attach` | client → core | future major/minor | authenticated remote handshake |
@@ -217,6 +221,7 @@ Client → core:
 |---|---|---|
 | `LIST_SESSIONS` | — | returns summaries |
 | `CREATE_SESSION` | name, initial grid/cell size | core starts one pane with server session config and attaches the caller as controller; replies `ATTACHED` |
+| `CREATE_SESSION_EX` | name, grid/cell size, worker config | feature `session-config`: same as `CREATE_SESSION` with per-session executable/argv, environment, cwd and scrollback; empty fields inherit the core session config. Later tabs/splits reuse the resolved config. |
 | `ATTACH` | session_id, attach_mode, grid/cell size, query_baseline? | reply `ATTACHED` + snapshots |
 | `DETACH` | — | closes this client's attachment; no PTY impact |
 | `CREATE_TAB` | session_id | core creates a tab with one pane |

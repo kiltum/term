@@ -17,9 +17,10 @@ A GPU-accelerated terminal emulator written in Go, targeting macOS first.
 > session. The client covers terminal input/render, tabs/splits, resize,
 > scrollback, selection/copy, paste (with unsafe-paste confirmation), mouse
 > reporting, search, links, OSC 22/50, notifications/OSC 52 policy, background
-> images and multiple windows. Inline images/sixel, synchronized-output
-> batching, config reload, a session picker and tab-strip overflow are still
-> moving over. The v1 in-process window has been removed; the core/client path
+> images and multiple windows. The headless control plane adds `term ctl` and
+> a stdio MCP server for local agents (`term mcp`), including session creation,
+> input, capture and waits. Inline images/sixel, synchronized-output batching,
+> config reload, a session picker and tab-strip overflow are still moving over. The v1 in-process window has been removed; the core/client path
 > is the only UI. Developer ID signing/notarization and Linux packaging are
 > paused. See [docs/ROADMAP.md](docs/ROADMAP.md).
 
@@ -51,6 +52,11 @@ make run                # login shell
 ./bin/term icat picture.png   # inline image viewer
 ./bin/term ls                 # list live sessions with their ids
 ./bin/term attach 2           # attach a window to session 2
+./bin/term ctl ls             # same list, scriptable
+./bin/term ctl new --name build
+./bin/term ctl send 2 1 'make test' --enter
+./bin/term ctl capture 2 1    # print the pane's visible text
+./bin/term mcp                # stdio MCP server for local agents
 TERM_DEBUG=1 make run        # event-loop debug logging
 ```
 
@@ -61,6 +67,21 @@ application. Use `term ls` to see which sessions are attached, then
 `term attach` join the newest session that has no controller, or create a new
 session when every one is already attached. `Cmd+N` is a new terminal: it
 always creates a fresh session rather than reattaching to a detached one.
+
+`term ctl` is the headless control CLI (`ls`, `new`, `panes`, `send`, `keys`,
+`capture`, `wait`, `resize`, `close`); a session it creates keeps running after
+the command exits. `term mcp` exposes the same control plane to local agents
+over stdio using the Model Context Protocol. A session created through MCP is
+controlled by that server; attaching to a UI-owned session is read-only. An
+example MCP client configuration:
+
+```json
+{
+  "mcpServers": {
+    "term": { "command": "term", "args": ["mcp"] }
+  }
+}
+```
 
 `term -version` prints the release tag (or `dev`), source commit, build time and
 toolchain. `make build` stamps these automatically; packaging can override them

@@ -53,6 +53,9 @@ type Server struct {
 	workerWG      sync.WaitGroup
 	historyTarget map[protocol.RequestID]protocol.ClientID
 	policyWait    map[protocol.RequestID]policyWait
+	// sessionConfigs holds a per-session worker config created through
+	// CREATE_SESSION_EX; sessions without an entry use opts.Session.
+	sessionConfigs map[core.SessionID]protocol.WorkerSessionConfig
 }
 
 // Start acquires the runtime lock, creates the Unix listener and begins
@@ -80,18 +83,28 @@ func Start(opts Options) (*Server, error) {
 		opts.CoreVersion = "dev"
 	}
 	s := &Server{
-		opts:          opts,
-		ws:            core.NewWorkspace(),
-		ln:            ln,
-		lock:          lock,
-		conns:         make(map[protocol.ClientID]*clientConn),
-		done:          make(chan struct{}),
-		workers:       make(map[core.PaneID]*workerSlot),
-		historyTarget: make(map[protocol.RequestID]protocol.ClientID),
-		policyWait:    make(map[protocol.RequestID]policyWait),
+		opts:           opts,
+		ws:             core.NewWorkspace(),
+		ln:             ln,
+		lock:           lock,
+		conns:          make(map[protocol.ClientID]*clientConn),
+		done:           make(chan struct{}),
+		workers:        make(map[core.PaneID]*workerSlot),
+		historyTarget:  make(map[protocol.RequestID]protocol.ClientID),
+		policyWait:     make(map[protocol.RequestID]policyWait),
+		sessionConfigs: make(map[core.SessionID]protocol.WorkerSessionConfig),
 	}
 	go s.acceptLoop()
 	return s, nil
+}
+
+// coreFeatures lists the optional capabilities this core implements. Clients
+// only send the matching optional messages after negotiation.
+func coreFeatures() []protocol.Feature {
+	return []protocol.Feature{
+		{Name: protocol.FeatureObserverClient, Version: 1},
+		{Name: protocol.FeatureSessionConfig, Version: 1},
+	}
 }
 
 // Done closes when the server has shut down.
@@ -228,7 +241,7 @@ func (c *clientConn) handshake() error {
 	}
 	neg, err := protocol.Negotiate(
 		protocol.Advertisement{Major: hello.Major, Minor: hello.Minor, Features: hello.Features},
-		protocol.Advertisement{Major: protocol.MajorVersion, Minor: protocol.MinorVersion},
+		protocol.Advertisement{Major: protocol.MajorVersion, Minor: protocol.MinorVersion, Features: coreFeatures()},
 	)
 	if err != nil {
 		return err
@@ -241,6 +254,7 @@ func (c *clientConn) handshake() error {
 	okMsg := &protocol.HelloOK{
 		Major:       protocol.MajorVersion,
 		Minor:       protocol.MinorVersion,
+		Features:    coreFeatures(),
 		Limits:      protocol.DefaultLimits(),
 		CoreVersion: c.s.opts.CoreVersion,
 		ClientID:    c.id,
@@ -336,6 +350,8 @@ func (c *clientConn) handle(msg protocol.Message) error {
 		return c.send(&protocol.SessionList{Sessions: summaries(s.ws.Sessions())})
 	case *protocol.CreateSession:
 		return c.createSession(m)
+	case *protocol.CreateSessionEx:
+		return c.createSessionEx(m)
 	case *protocol.Attach:
 		return c.attach(m)
 	case *protocol.Detach:
@@ -413,9 +429,20 @@ func (c *clientConn) ensureController() error {
 }
 
 func (c *clientConn) createSession(m *protocol.CreateSession) error {
+	return c.createSessionWith(m.Name, m.Grid, m.CellPx, nil)
+}
+
+func (c *clientConn) createSessionEx(m *protocol.CreateSessionEx) error {
+	return c.createSessionWith(m.Name, m.Grid, m.CellPx, &m.Config)
+}
+
+// createSessionWith starts one session and its first pane. cfg overrides the
+// core's worker config; empty fields inherit it, and the resolved config is
+// remembered so later tabs and splits in the same session match.
+func (c *clientConn) createSessionWith(name string, grid protocol.GridSize, cell protocol.CellSize, cfg *protocol.WorkerSessionConfig) error {
 	s := c.s
 	c.detach()
-	sid, pid, err := s.ws.CreateSession(m.Name)
+	sid, pid, err := s.ws.CreateSession(name)
 	if err != nil {
 		return err
 	}
@@ -424,7 +451,11 @@ func (c *clientConn) createSession(m *protocol.CreateSession) error {
 		return err
 	}
 	c.setAttachment(protocol.SessionID(sid), coreID, c.hello.AttachMode)
-	if err := s.startWorker(pid, m.Grid, m.CellPx); err != nil {
+	resolved := s.resolveSessionConfig(cfg)
+	s.mu.Lock()
+	s.sessionConfigs[sid] = resolved
+	s.mu.Unlock()
+	if err := s.startWorker(pid, grid, cell, resolved); err != nil {
 		return err
 	}
 	info, ok := s.ws.Session(sid)
@@ -432,6 +463,50 @@ func (c *clientConn) createSession(m *protocol.CreateSession) error {
 		return core.ErrSessionNotFound
 	}
 	return c.send(attached(info))
+}
+
+// resolveSessionConfig fills empty override fields from the core's configured
+// session. A nil override is exactly the configured session.
+func (s *Server) resolveSessionConfig(cfg *protocol.WorkerSessionConfig) protocol.WorkerSessionConfig {
+	base := s.opts.Session
+	if cfg == nil {
+		return base
+	}
+	out := *cfg
+	if out.Name == "" {
+		out.Name = base.Name
+		if len(out.Args) == 0 {
+			out.Args = base.Args
+		}
+	}
+	if out.Env == nil {
+		out.Env = base.Env
+	}
+	if out.Dir == "" {
+		out.Dir = base.Dir
+	}
+	if out.Scrollback == 0 {
+		out.Scrollback = base.Scrollback
+	}
+	return out
+}
+
+// workerConfigFor returns the worker config remembered for a session, or the
+// core default when it was created through the baseline CREATE_SESSION.
+func (s *Server) workerConfigFor(sid core.SessionID) protocol.WorkerSessionConfig {
+	s.mu.Lock()
+	cfg, ok := s.sessionConfigs[sid]
+	s.mu.Unlock()
+	if ok {
+		return cfg
+	}
+	return s.opts.Session
+}
+
+func (s *Server) forgetSessionConfig(sid core.SessionID) {
+	s.mu.Lock()
+	delete(s.sessionConfigs, sid)
+	s.mu.Unlock()
 }
 
 func (c *clientConn) attach(m *protocol.Attach) error {
@@ -482,7 +557,7 @@ func (c *clientConn) createTab(m *protocol.CreateTab) error {
 	if err != nil {
 		return err
 	}
-	if err := c.s.startWorker(pid, c.hello.Grid, c.hello.CellPx); err != nil {
+	if err := c.s.startWorker(pid, c.hello.Grid, c.hello.CellPx, c.s.workerConfigFor(core.SessionID(m.SessionID))); err != nil {
 		return err
 	}
 	return c.broadcastTopology(m.SessionID)
@@ -504,7 +579,7 @@ func (c *clientConn) splitPane(m *protocol.SplitPane) error {
 	if err != nil {
 		return err
 	}
-	if err := c.s.startWorker(pid, c.hello.Grid, c.hello.CellPx); err != nil {
+	if err := c.s.startWorker(pid, c.hello.Grid, c.hello.CellPx, c.s.workerConfigFor(info.SessionID)); err != nil {
 		return err
 	}
 	return c.broadcastTopology(protocol.SessionID(info.SessionID))
@@ -525,6 +600,7 @@ func (c *clientConn) closePane(m *protocol.ClosePane) error {
 		return err
 	}
 	if closed {
+		c.s.forgetSessionConfig(core.SessionID(sid))
 		c.sessionClosed(sid)
 		c.maybeExit()
 		return nil
@@ -549,6 +625,7 @@ func (c *clientConn) closeTab(m *protocol.CloseTab) error {
 		return err
 	}
 	if closed {
+		c.s.forgetSessionConfig(core.SessionID(sid))
 		c.sessionClosed(sid)
 		c.maybeExit()
 		return nil

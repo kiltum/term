@@ -33,6 +33,21 @@ candidates tagged `-rc.N`.
   cache and fallback path; ligature shaping remains on regular-style ASCII
   runs so a shaped mask cannot lose the style.
 
+- Agent control plane: `internal/control` is a headless TERM-IPC/1 client
+  (list, create, attach controller/observer, send text/keys, capture visible and
+  scrollback text, wait, resize, close). `term ctl` exposes it as
+  `ls`, `new`, `panes`, `send`, `keys`, `capture`, `wait`, `resize` and `close`;
+  sessions created by the CLI keep running after it exits.
+- `term mcp` serves the same control plane over stdio for local agents using
+  the official Go MCP SDK. Tools cover session/pane listing, session creation,
+  send, capture, wait, resize, destructive close, read-only observe and detach.
+  Agent-created sessions are controller-owned; attaching to a UI-owned session
+  is read-only and writes are rejected by the core.
+- Protocol: `CREATE_SESSION_EX` behind the `session-config` feature lets a
+  client set a session's executable/argv, environment, cwd and scrollback;
+  empty fields inherit the core config and later tabs/splits reuse it. The core
+  now advertises `observer-client` and `session-config`.
+
 ### Changed
 
 - `term` now launches the new core/client architecture by default: a detached

@@ -51,6 +51,13 @@ func TestMessageRoundTrip(t *testing.T) {
 	cases := []Message{
 		&ListSessions{},
 		&CreateSession{Name: "work", Grid: GridSize{Cols: 120, Rows: 40}, CellPx: CellSize{W: 9, H: 18}},
+		&CreateSessionEx{
+			Name: "agent", Grid: GridSize{Cols: 100, Rows: 30}, CellPx: CellSize{W: 8, H: 16},
+			Config: WorkerSessionConfig{
+				Name: "/bin/sh", Args: []string{"-c", "printf hi"},
+				Env: []string{"TERM=xterm-256color"}, Dir: "/tmp", Scrollback: 1000,
+			},
+		},
 		&Attach{SessionID: 1, Mode: AttachController, Grid: GridSize{Cols: 80, Rows: 24}, CellPx: CellSize{W: 8, H: 16}, QueryBaseline: &QueryBaseline{}},
 		&Attach{SessionID: 2, Mode: AttachObserver, Grid: GridSize{Cols: 80, Rows: 24}, CellPx: CellSize{W: 8, H: 16}},
 		&Detach{},
@@ -500,6 +507,7 @@ func TestClientMessageTypeNumbers(t *testing.T) {
 		name        string
 	}{
 		{TypeSetActiveTab, 22, "SET_ACTIVE_TAB"},
+		{TypeCreateSessionEx, 23, "CREATE_SESSION_EX"},
 		{TypePaneFull, 34, "PANE_FULL"},
 		{TypePaneDamage, 35, "PANE_DAMAGE"},
 		{TypePaneRows, 36, "PANE_ROWS"},
@@ -578,6 +586,7 @@ func FuzzDecodeMessage(f *testing.F) {
 		TypeSetRatio,
 		TypeSetActivePane,
 		TypeSetActiveTab,
+		TypeCreateSessionEx,
 		TypeSetController,
 		TypeSetPaneSize,
 		TypePaneInput,

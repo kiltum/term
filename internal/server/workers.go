@@ -26,7 +26,7 @@ type workerSlot struct {
 
 // startWorker spawns and initializes a pane worker. A nil factory leaves the
 // pane starting, which is useful for topology-only tests.
-func (s *Server) startWorker(pane core.PaneID, grid protocol.GridSize, cell protocol.CellSize) error {
+func (s *Server) startWorker(pane core.PaneID, grid protocol.GridSize, cell protocol.CellSize, cfg protocol.WorkerSessionConfig) error {
 	if s.opts.NewWorker == nil {
 		return nil
 	}
@@ -36,7 +36,7 @@ func (s *Server) startWorker(pane core.PaneID, grid protocol.GridSize, cell prot
 	if cell.W == 0 || cell.H == 0 {
 		cell = protocol.CellSize{W: 8, H: 16}
 	}
-	worker, err := s.opts.NewWorker(protocol.PaneID(pane), grid, cell, s.opts.Session)
+	worker, err := s.opts.NewWorker(protocol.PaneID(pane), grid, cell, cfg)
 	if err != nil {
 		return err
 	}
@@ -55,7 +55,7 @@ func (s *Server) startWorker(pane core.PaneID, grid protocol.GridSize, cell prot
 		Minor:  protocol.MinorVersion,
 		Limits: protocol.DefaultLimits(),
 		PaneID: protocol.PaneID(pane),
-		Config: s.opts.Session,
+		Config: cfg,
 		Grid:   grid,
 		CellPx: cell,
 	}
@@ -198,6 +198,7 @@ func (s *Server) closePaneAfterExit(pane core.PaneID) {
 		return
 	}
 	if closed {
+		s.forgetSessionConfig(core.SessionID(sid))
 		s.broadcastSessionClosed(sid)
 		if s.ws.Empty() {
 			go func() { _ = s.Close() }()

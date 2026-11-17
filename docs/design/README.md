@@ -9,9 +9,11 @@ client also has selection/copy, bracketed paste, mouse reporting, scrollback
 search, background images, OSC 8 links, OSC 22/50 and local OSC 52/notification
 policy. Multiple client windows live in one UI process and attach to free
 sessions or create new ones; `term ls` / `term attach <id>` select a session
-from the CLI. The v1 in-process window has been removed. Remaining client gaps
-are inline images/sixel, synchronized-output batching, live config reload, a
-session picker and tab-strip overflow.
+from the CLI. The v1 in-process window has been removed. The M7 control plane
+foundation is also live: `internal/control`, `term ctl` and the stdio `term mcp`
+adapter create, drive, capture and wait on sessions (ADR 0016). Remaining
+client gaps are inline images/sixel, synchronized-output batching, live config
+reload, a session picker and tab-strip overflow.
 
 | Document | Purpose | Status |
 |---|---|---|

@@ -223,7 +223,18 @@ no client presentation config reaches the core.
 
 Post-M6 capabilities, using the core/client boundary.
 
-- [ ] Local control CLI: list, split, send, capture, run --wait; JSON output.
+- [x] Headless control client (`internal/control`): list/create/attach,
+  send text and keys, capture visible and scrollback text, wait, resize and
+  close. `CREATE_SESSION_EX` (`session-config`) gives a session its own
+  command/cwd/environment; later tabs/splits inherit it.
+- [x] `term ctl`: `ls`, `new`, `panes`, `send`, `keys`, `capture`, `wait`,
+  `resize`, `close`; sessions persist after the CLI exits.
+- [x] `term mcp`: stdio MCP server over the control plane with
+  list/create/send/capture/wait/resize/close/observe/detach tools. Agent
+  sessions are controller-owned; UI-owned sessions are observer-only.
+- [ ] Local control follow-ups: split/move pane commands, `run --wait`,
+  JSON output for every CLI command, controller promotion and multi-agent
+  arbitration.
 - [ ] Agent status: idle/working/blocked/done/error, pane/tab attention UI and
   adapters for coding agents.
 - [ ] Controller/observer clients, session picker and detach/attach UX.
