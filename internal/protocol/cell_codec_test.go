@@ -801,9 +801,9 @@ func TestPaneHistoryRejectsOrderAndCount(t *testing.T) {
 	}
 }
 
-func TestSnapshotEncodeRejectsOversizeFrame(t *testing.T) {
+func TestLargestSnapshotFitsFrame(t *testing.T) {
 	cols := uint16(MaxColumnsPerRow)
-	rows := uint16(150)
+	rows := uint16(MaxGridRows)
 	state := PaneState{Cols: cols, Rows: rows, Cursor: vt.Cursor{Visible: true}, Modes: vt.Modes{}}
 	row := CellRow{Index: 0, Cells: make([]vt.Cell, cols)}
 	for i := range row.Cells {
@@ -817,7 +817,7 @@ func TestSnapshotEncodeRejectsOversizeFrame(t *testing.T) {
 	if err := enc.paneSnapshot(&snapshot); err != nil {
 		t.Fatalf("paneSnapshot: %v", err)
 	}
-	if _, err := enc.bounded(); !errors.Is(err, ErrFrameTooLarge) {
-		t.Fatalf("error = %v, want ErrFrameTooLarge", err)
+	if _, err := enc.bounded(); err != nil {
+		t.Fatalf("largest valid snapshot should fit MaxFrame: %v", err)
 	}
 }

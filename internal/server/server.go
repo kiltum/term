@@ -104,6 +104,7 @@ func coreFeatures() []protocol.Feature {
 	return []protocol.Feature{
 		{Name: protocol.FeatureObserverClient, Version: 1},
 		{Name: protocol.FeatureSessionConfig, Version: 1},
+		{Name: protocol.FeatureInlineImages, Version: 1},
 	}
 }
 

@@ -1,6 +1,10 @@
 package protocol
 
-import "fmt"
+import (
+	"fmt"
+
+	"github.com/kiltum/term/vt"
+)
 
 // EventKind identifies a terminal side effect carried by a worker event. The
 // numeric assignments are part of the wire format and are stable.
@@ -29,8 +33,8 @@ const (
 	// EventAgentStatus reports an agent status update. The wire type is defined
 	// here; mapping terminal input to it is deferred to the worker milestone.
 	EventAgentStatus EventKind = 10
-	// EventImage is reserved for inline-image events. Its payload is deferred
-	// and encodes as [ErrUnsupportedPayload].
+	// EventImage carries an inline-image action: put, delete, move, animation
+	// frame/control or a virtual-placeholder source.
 	EventImage EventKind = 11
 )
 
@@ -128,6 +132,35 @@ type PaneEvent struct {
 	ExitCode   int32
 	// AgentState is set for EventAgentStatus.
 	AgentState AgentState
+	// Image is set for EventImage.
+	Image *ImagePayload
+}
+
+// ImagePayload is one inline-image action from a worker. The core validates
+// the protocol and computes the cell span; decoding pixels is the client's
+// job.
+type ImagePayload struct {
+	Action vt.ImageAction
+
+	Key, ID, PlacementID uint32
+
+	// Data is the encoded image file or raw pixels; Format is "auto", "png",
+	// "rgb" or "rgba".
+	Data   []byte
+	Format string
+
+	Width, Height, DisplayWidth, DisplayHeight int
+	Cols, Rows, Column, DocumentRow            int
+	XOffset, YOffset, Z                        int
+
+	Frame, CurrentFrame, FrameGap  int
+	ImageWidth, ImageHeight        int
+	FrameX, FrameY, FrameW, FrameH int
+	Play, Loop                     int
+}
+
+func validImageAction(a vt.ImageAction) bool {
+	return a >= vt.ImagePut && a <= vt.ImageVirtual
 }
 
 // paneEvent appends one event envelope.
@@ -173,7 +206,35 @@ func (e *encBuf) paneEvent(ev *PaneEvent) error {
 		return e.strLimit(ev.Text, MaxEventTextLen)
 
 	case EventImage:
-		return fmt.Errorf("%w: image events are deferred", ErrUnsupportedPayload)
+		im := ev.Image
+		if im == nil || !validImageAction(im.Action) {
+			return fmt.Errorf("%w: image event", ErrInvalidPayload)
+		}
+		if len(im.Data) > int(MaxImagePayload) {
+			return fmt.Errorf("%w: image payload %d exceeds %d", ErrInvalidPayload, len(im.Data), MaxImagePayload)
+		}
+		e.u8(uint8(im.Action))
+		e.u32(im.Key)
+		e.u32(im.ID)
+		e.u32(im.PlacementID)
+		if err := e.strLimit(im.Format, MaxEventTextLen); err != nil {
+			return err
+		}
+		if err := e.bytes(im.Data); err != nil {
+			return err
+		}
+		for _, v := range []int{
+			im.Width, im.Height, im.DisplayWidth, im.DisplayHeight,
+			im.Cols, im.Rows, im.Column, im.DocumentRow,
+			im.XOffset, im.YOffset, im.Z,
+			im.Frame, im.CurrentFrame, im.FrameGap,
+			im.ImageWidth, im.ImageHeight,
+			im.FrameX, im.FrameY, im.FrameW, im.FrameH,
+			im.Play, im.Loop,
+		} {
+			e.i32(int32(v))
+		}
+		return nil
 
 	default:
 		return fmt.Errorf("%w: event kind %d", ErrInvalidPayload, ev.Kind)
@@ -219,7 +280,32 @@ func (d *decBuf) paneEvent() PaneEvent {
 		ev.AgentState = AgentState(state)
 
 	case EventImage:
-		d.fail(fmt.Errorf("%w: image events are deferred", ErrUnsupportedPayload))
+		im := &ImagePayload{Action: vt.ImageAction(d.u8())}
+		im.Key = d.u32()
+		im.ID = d.u32()
+		im.PlacementID = d.u32()
+		im.Format = d.str(MaxEventTextLen)
+		im.Data = d.bytes()
+		ints := []*int{
+			&im.Width, &im.Height, &im.DisplayWidth, &im.DisplayHeight,
+			&im.Cols, &im.Rows, &im.Column, &im.DocumentRow,
+			&im.XOffset, &im.YOffset, &im.Z,
+			&im.Frame, &im.CurrentFrame, &im.FrameGap,
+			&im.ImageWidth, &im.ImageHeight,
+			&im.FrameX, &im.FrameY, &im.FrameW, &im.FrameH,
+			&im.Play, &im.Loop,
+		}
+		for _, dst := range ints {
+			*dst = int(d.i32())
+		}
+		if d.err == nil {
+			if !validImageAction(im.Action) {
+				d.fail(fmt.Errorf("%w: image action %d", ErrInvalidPayload, im.Action))
+			} else if len(im.Data) > int(MaxImagePayload) {
+				d.fail(fmt.Errorf("%w: image payload %d exceeds %d", ErrInvalidPayload, len(im.Data), MaxImagePayload))
+			}
+		}
+		ev.Image = im
 
 	default:
 		d.fail(fmt.Errorf("%w: event kind %d", ErrInvalidPayload, ev.Kind))

@@ -487,6 +487,11 @@ func TestClientMessageTrailingBytes(t *testing.T) {
 		&PaneStateUpdate{PaneID: 12, Generation: 4, State: samplePaneState(80, 24)},
 		&PaneHistoryReply{PaneID: 12, RequestID: 7, History: sampleHistory()},
 		&Event{PaneID: 12, Event: PaneEvent{Kind: EventBell}},
+		&Event{PaneID: 12, Event: PaneEvent{Kind: EventImage, Image: &ImagePayload{
+			Action: vt.ImagePut, Key: 3, ID: 4, PlacementID: 5,
+			Data: []byte("png"), Format: "png", Width: 10, Height: 20,
+			Cols: 2, Rows: 1, DocumentRow: 7, Z: -1, FrameGap: -2,
+		}}},
 		&PolicyRequest{RequestID: 9, Event: PaneEvent{Kind: EventNotification, Title: "t", Body: "b"}},
 	}
 	for _, message := range messages {
@@ -529,20 +534,9 @@ func TestClientMessageTypeNumbers(t *testing.T) {
 	}
 }
 
-func TestPaneFullRejectsOversizeFrame(t *testing.T) {
-	const cols, rows = MaxColumnsPerRow, 140
-	cells := make([]vt.Cell, cols)
-	for i := range cells {
-		cells[i] = vt.Cell{Rune: 'a', Width: 1}
-	}
-	snapshot := PaneSnapshot{
-		State: PaneState{Cols: cols, Rows: rows, Cursor: vt.Cursor{Visible: true}},
-		Rows:  make([]CellRow, rows),
-	}
-	for i := range snapshot.Rows {
-		snapshot.Rows[i] = CellRow{Index: uint16(i), Cells: cells}
-	}
-	if _, err := (&PaneFull{PaneID: 1, Snapshot: snapshot}).Encode(); !errors.Is(err, ErrFrameTooLarge) {
+func TestBoundedRejectsOversizeFrame(t *testing.T) {
+	enc := &encBuf{b: make([]byte, MaxFrame)}
+	if _, err := enc.bounded(); !errors.Is(err, ErrFrameTooLarge) {
 		t.Fatalf("error = %v, want ErrFrameTooLarge", err)
 	}
 }

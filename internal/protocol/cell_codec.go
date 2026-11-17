@@ -38,6 +38,10 @@ type PaneState struct {
 	Cols, Rows uint16
 	// Scrollback is the number of retained scrollback lines.
 	Scrollback uint32
+	// ScrollbackTotal is the cumulative number of lines pushed into the
+	// scrollback ring. The difference from Scrollback is the evicted count,
+	// which maps monotonic image rows to retained document rows.
+	ScrollbackTotal uint64
 	// CellPx is the controller's cell size in device pixels.
 	CellPx CellSize
 	// Cursor is the cursor position and style.
@@ -696,6 +700,7 @@ func (e *encBuf) paneState(s *PaneState) error {
 	e.u16(s.Cols)
 	e.u16(s.Rows)
 	e.u32(s.Scrollback)
+	e.u64(s.ScrollbackTotal)
 	e.cell(s.CellPx)
 	e.u16(uint16(s.Cursor.X))
 	e.u16(uint16(s.Cursor.Y))
@@ -729,6 +734,7 @@ func (d *decBuf) paneState() PaneState {
 	s.Cols = d.u16()
 	s.Rows = d.u16()
 	s.Scrollback = d.u32()
+	s.ScrollbackTotal = d.u64()
 	s.CellPx = d.cell()
 	x := d.u16()
 	y := d.u16()

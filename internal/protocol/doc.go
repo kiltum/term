@@ -86,10 +86,10 @@
 // # Deferred layers
 //
 // The MOVE_PANE payload (type 11) remains deferred and returns
-// [ErrUnsupportedPayload]. Decoded image data, snapshot image replay and image
-// events ([EventImage]) are deferred, as are file transfer, the remote-attach
-// handshake and observer-controller promotion. None of them is advertised by
-// the feature or message registry today.
+// [ErrUnsupportedPayload]. File transfer, the remote-attach handshake and
+// observer-controller promotion are also deferred. Inline images are
+// implemented as EventImage payloads, but replaying placements that existed
+// before a client attached is deferred.
 //
 // # Wire choices
 //

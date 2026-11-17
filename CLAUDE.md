@@ -9,7 +9,7 @@ scrollback. The v1 release is a single pane; tabs, splits and scrollback search
 landed as post-v1 work, while vi-style copy mode and the remaining ROADMAP M4
 items are future.
 
-## M6 architecture redesign (design phase)
+## M6 architecture (implemented core/client path)
 
 The default launch uses the M6 core/worker/Gio-client path; the v1 in-process
 window has been removed. The accepted target is a headless per-user core, one
@@ -17,7 +17,7 @@ worker process per pane and UI clients that render a session with their own
 fonts, theme and policy. **Read the design before touching session/UI
 ownership:**
 
-- @docs/ARCHITECTURE.md — target architecture (status: design, not implemented)
+- @docs/ARCHITECTURE.md — target architecture and current client parity
 - @docs/design/CORE-PROTOCOL.md — TERM-IPC/1 wire contract
 - @docs/design/CONFIG.md — session config vs client config vs session state
 - @docs/adr/0015-process-architecture.md — decision record

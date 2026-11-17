@@ -217,6 +217,9 @@ in `vt`, `internal/*` and esctest2; this file is the interactive layer.
       opens the prompt.
 - [ ] `copy = "none"` unbinds the action without failing startup; an unknown
       key or action fails startup with a clear message.
+- [ ] With two or more live sessions, running `term` shows the session picker
+      instead of attaching to one: Up/Down choose, Enter attaches, Esc closes
+      the picker, attached rows are marked and `+ New session` starts one.
 - [ ] `cmd+t` opens a second tab with its own shell and the tab bar appears;
       `cmd+shift+left/right` cycles tabs; `cmd+w` on the last pane of the last
       tab closes the window.
@@ -252,7 +255,8 @@ in `vt`, `internal/*` and esctest2; this file is the interactive layer.
 - [ ] `term icat tests/rose_small.jpg`, `term icat tests/rose.jpg` (large,
       fitted) and `term icat tests/horse.gif` (animated, full frames) display
       correctly and leave the prompt below; the image scrolls with its text and
-      can be reached from the scrollback.
+      can be reached from the scrollback. Images placed before a client
+      attaches are not replayed yet.
 - [ ] `term icat --unicode-placeholder tests/rose_small.jpg` draws the image
       through U+10EEEE cells; selecting or scrolling the placeholder rows moves
       or copies the cells without exposing the placeholder character.

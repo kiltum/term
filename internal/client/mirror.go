@@ -77,6 +77,7 @@ type Mirror struct {
 	scrollback  int
 	visible     [][]vt.Cell
 	visibleWrap []bool
+	scrollTotal uint64
 	history     map[int][]vt.Cell
 	historyWrap map[int]bool
 	text        map[uint32]string
@@ -247,6 +248,13 @@ func (m *Mirror) Size() (cols, rows int) { return m.cols, m.rows }
 
 // ScrollbackLen implements render.ScreenSource.
 func (m *Mirror) ScrollbackLen() int { return m.scrollback }
+
+// ScrollbackTotal returns the cumulative number of pushed lines. Together with
+// ScrollbackLen it yields the evicted count image anchors need.
+func (m *Mirror) ScrollbackTotal() uint64 { return m.scrollTotal }
+
+// SetScrollbackTotal updates the cumulative push count.
+func (m *Mirror) SetScrollbackTotal(n uint64) { m.scrollTotal = n }
 
 // Cursor implements render.ScreenSource.
 func (m *Mirror) Cursor() vt.Cursor {

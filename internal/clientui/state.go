@@ -84,6 +84,19 @@ type paneState struct {
 	searchLoaded    int
 	searchRequested int
 
+	// Inline images: decoded placements, animation tables and kitty U=1
+	// virtual sources. All are bounded by the same budgets as the old UI.
+	images        []imagePlacement
+	imagePixels   int
+	nextImageID   uint32
+	animations    map[uint32]*imageAnimation
+	virtual       map[virtualImageKey]virtualImage
+	virtualPixels int
+	// invalidateMedia wakes the window after an image change.
+	invalidate func()
+	// lastAlt tracks the alternate-screen mode for image clearing.
+	lastAlt bool
+
 	// damage accumulates visible-row damage between frames. Full forces a
 	// whole-pane repaint.
 	damage vt.Damage
@@ -114,6 +127,31 @@ type pasteDecision struct {
 	pane  protocol.PaneID
 	data  []byte
 	allow bool
+}
+
+// imagePlacement is one decoded inline image. row is monotonic (scrollback
+// pushes plus the cursor row when the placement arrived).
+type imagePlacement struct {
+	key         uint32
+	imageID     uint32
+	placementID uint32
+	row         int
+	col         int
+	cols, rows  int
+	width       int
+	height      int
+	xoff, yoff  int
+	z           int
+	generation  uint32
+	src         image.Image
+}
+
+// invalidateMedia marks the pane for a full repaint and wakes the window.
+func (p *paneState) invalidateMedia() {
+	p.viewportDirty = true
+	if p.invalidate != nil {
+		p.invalidate()
+	}
 }
 
 func newPaneState(id protocol.PaneID, colors client.Colors) *paneState {
@@ -224,6 +262,13 @@ type clientState struct {
 
 	// win is set by Run before the event loop starts.
 	win *app.Window
+	// corePath is retained so the session picker can attach after the window
+	// exists without a connection.
+	corePath string
+	// picker is non-nil while the window shows the session chooser.
+	picker *pickerState
+	// attachCh carries the result of a picker-initiated attach.
+	attachCh chan attachResult
 	// quitAll closes every window in this process. It is nil in tests that do
 	// not run a window manager.
 	quitAll func()
@@ -299,6 +344,7 @@ func newClientState(conn coreConn, opts presentation.Options) *clientState {
 		focused:        true,
 		keyChords:      make(chan platform.KeyChord, 16),
 		reloadCh:       make(chan presentation.Options, 1),
+		attachCh:       make(chan attachResult, 1),
 		bindings:       bindings,
 		colorGlyph:     makeColorGlyph(opts),
 		bellLimiter:    policy.NewBellLimiter(nil),
@@ -523,6 +569,7 @@ func (st *clientState) paneFor(id protocol.PaneID, fresh map[protocol.PaneID]*pa
 		return p
 	}
 	p := newPaneState(id, st.colors)
+	p.invalidate = st.invalidate
 	p.mirror.SetCursorDefaults(client.CursorDefaults{Style: st.opts.CursorStyle, Blink: st.opts.CursorBlink})
 	fresh[id] = p
 	return p
@@ -628,9 +675,13 @@ func (st *clientState) handleEvent(m *protocol.Event) {
 		st.invalidate()
 	case protocol.EventFont:
 		st.applyOSCFont(p, m.Event.Text)
+	case protocol.EventImage:
+		if m.Event.Image != nil {
+			p.handleImageEvent(protocolImage(m.Event.Image))
+		}
 	case protocol.EventClipboard, protocol.EventShellIntegration,
-		protocol.EventAgentStatus, protocol.EventImage:
-		// TODO(M6.2): shell integration, agent status and images.
+		protocol.EventAgentStatus:
+		// TODO(M6.2): shell integration and agent status.
 		slog.Debug("clientui: event ignored", "kind", m.Event.Kind, "pane", m.PaneID)
 	}
 }

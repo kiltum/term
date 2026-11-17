@@ -9,9 +9,10 @@
 > `term attach <id>` choose a session from the command line. A headless control
 > plane (`internal/control`, `term ctl`, `term mcp`) lets scripts and local
 > agents create, drive, capture and wait on sessions; see ADR 0016. Inline
-> images/sixel and a session picker are still moving over. The client reloads
-> its presentation config live; core-side session settings still need a push
-> path. The v1 in-process implementation is
+> images (iTerm2, kitty, sixel and placeholders) and the session picker are
+> implemented; replaying images to a client that attaches after they were
+> placed is still pending. The client reloads its presentation config live;
+> core-side session settings still need a push path. The v1 in-process implementation is
 > preserved in
 > [archive/ARCHITECTURE-v1-in-process.md](archive/ARCHITECTURE-v1-in-process.md)
 > for parser, renderer, snapshot, image and configuration details that M6

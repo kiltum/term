@@ -42,8 +42,8 @@ u8  reserved[2]        must be 0
 payload[payload_len-4]
 ```
 
-- `payload_len` is bounded by `MaxFrame` (proposed 4 MiB). Larger state is
-  chunked into row/block frames.
+- `payload_len` is bounded by `MaxFrame` (36 MiB, the 32 MiB image payload cap
+  plus metadata). Larger state is chunked into row/block frames.
 - Unknown type or nonzero reserved bits: reject the frame; do not echo it.
 - Strings are `u32 len + UTF-8`. Invalid UTF-8 closes the connection with a
   protocol error.
@@ -150,6 +150,7 @@ change gets a new name or a new major.
 |---|---|---|---|
 | `observer-client` | client → core | 1.0 (implemented) | attach mode observer, read-only snapshots |
 | `session-config` | client → core | 1.0 (implemented) | `CREATE_SESSION_EX`, per-session worker config |
+| `inline-images` | core → client | 1.0 (implemented) | `EVENT` kind image: inline put/delete/move/frame/animate/virtual payloads |
 | `agent-status` | core → client | 1.1 (planned) | status field/events and attention UI |
 | `file-transfer` | both | 1.2 (planned) | transfer commands and data frames |
 | `remote-attach` | client → core | future major/minor | authenticated remote handshake |
@@ -275,7 +276,8 @@ PANE_FULL {
   pane_id: u64
   generation: u64          // increments on full/size change
   cols, rows: u16
-  scrollback: u32
+  scrollback: u32          // retained rows
+  scrollback_total: u64    // cumulative pushed rows; minus scrollback = evicted
   first_doc_row: u64       // absolute document row for row block 0
   cell_size_px: {w,h}
   cursor: {x,y,visible,style,blink}

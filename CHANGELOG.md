@@ -61,6 +61,17 @@ candidates tagged `-rc.N`.
   parse/validation keeps the previous settings; core-side session/worker
   settings are still not pushed.
 
+- Client inline images: iTerm2 OSC 1337, kitty direct data (including animation
+  and Unicode placeholders) and sixel now decode and composite in the Gio
+  client from `EVENT` image payloads. Placement tables, frame data and virtual
+  sources share the same pixel/count budgets as the v1 UI. Image replay to a
+  client that attaches after placements were created is still pending.
+- Session picker: launching `term` with several sessions shows a keyboard and
+  mouse chooser (free, attached and `New session` rows) instead of silently
+  attaching to the newest free one.
+- Protocol: `inline-images` is advertised; `EVENT` image payloads replace the
+  deferred error, and MaxFrame is 36 MiB so a 32 MiB image fits in one frame.
+
 ### Changed
 
 - `term` now launches the new core/client architecture by default: a detached

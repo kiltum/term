@@ -19,8 +19,11 @@ const (
 	// flags and reserved bytes.
 	MinFrameLen = 4
 	// MaxFrame is the absolute cap on payload_len, including the type header.
-	// Larger terminal state is chunked into row or block frames.
-	MaxFrame uint32 = 4 << 20
+	// Larger terminal state is chunked into row or block frames, except one
+	// inline image, which may be up to MaxImagePayload plus metadata.
+	MaxFrame uint32 = 36 << 20
+	// MaxImagePayload matches the vt per-image byte cap.
+	MaxImagePayload uint32 = 32 << 20
 )
 
 // MessageType identifies a protocol message. The values are part of the

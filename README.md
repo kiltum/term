@@ -20,9 +20,10 @@ A GPU-accelerated terminal emulator written in Go, targeting macOS first.
 > images and multiple windows. The headless control plane adds `term ctl` and
 > a stdio MCP server for local agents (`term mcp`), including session creation,
 > input, capture and waits. Client presentation config reloads live (watch,
-> `cmd+alt+r`, SIGHUP). Inline images/sixel and a session picker are still
-> moving over. The v1 in-process window has been removed; the
-> core/client path is the only UI. Developer ID signing/notarization and Linux
+> `cmd+alt+r`, SIGHUP). Inline images (iTerm2, kitty, sixel and placeholders)
+> and the multiple-session picker are implemented; image replay after
+> reattaching to a session that already has images is still pending. The v1
+> in-process window has been removed; the core/client path is the only UI. Developer ID signing/notarization and Linux
 > packaging are paused. See [docs/ROADMAP.md](docs/ROADMAP.md).
 
 ## Goals

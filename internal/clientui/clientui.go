@@ -16,6 +16,7 @@ import (
 	"log/slog"
 	"strings"
 	"sync"
+	"time"
 
 	"gioui.org/app"
 	"gioui.org/io/clipboard"
@@ -90,7 +91,16 @@ func Run(opts Options) error {
 			}
 		}()
 	}
-	if err := m.open(opts.SessionID, false); err != nil {
+	if opts.SessionID == 0 {
+		// With several sessions to choose from, let the user pick instead of
+		// silently attaching to the newest free one. One session (or none)
+		// keeps the direct attach/create path.
+		if sessions, err := listCoreSessions(opts.CorePath); err == nil && len(sessions) >= 2 {
+			m.openPicker(sessions)
+		} else if err := m.open(0, false); err != nil {
+			return err
+		}
+	} else if err := m.open(opts.SessionID, false); err != nil {
 		return err
 	}
 	<-m.done
@@ -149,18 +159,17 @@ func (m *windowManager) open(sessionID protocol.SessionID, create bool) error {
 		st.handleMessage(msg)
 	}
 
+	st.startReader(st.invalidate)
+	m.startWindow(st, ui)
+	return nil
+}
+
+// startWindow creates the Gio window and runs its event loop. The caller has
+// already attached the state (or built a picker with no session).
+func (m *windowManager) startWindow(st *clientState, ui presentation.Options) {
 	w := new(app.Window)
 	st.win = w
 	w.Option(app.Title(ui.Title), app.Size(ui.Width, ui.Height))
-	wake := func() {
-		select {
-		case <-st.done:
-			return
-		default:
-		}
-		w.Invalidate()
-	}
-	st.startReader(wake)
 
 	m.mu.Lock()
 	if m.windows == nil {
@@ -192,7 +201,6 @@ func (m *windowManager) open(sessionID protocol.SessionID, create bool) error {
 			m.doneOnce.Do(func() { close(m.done) })
 		}
 	}()
-	return nil
 }
 
 // Reload replaces the presentation settings of every window. The core and its
@@ -395,6 +403,7 @@ func (st *clientState) eventLoop(w *app.Window) error {
 		opacityDone    = st.opts.Opacity >= 1
 		iconDone       = len(st.opts.AppIcon) == 0
 		closingWindow  bool
+		closingSince   time.Time
 		chordInstalled bool
 	)
 
@@ -414,7 +423,18 @@ func (st *clientState) eventLoop(w *app.Window) error {
 
 		case app.FrameEvent:
 			gtx := app.NewContext(&ops, e)
+			if closingWindow {
+				// performClose can be a no-op while the window is not yet
+				// on screen. Retry briefly, then drop the window from this
+				// process so a session that ended immediately still exits.
+				if gtx.Now.Sub(closingSince) > 1500*time.Millisecond {
+					return nil
+				}
+				go w.Perform(system.ActionClose)
+				gtx.Execute(op.InvalidateCmd{At: gtx.Now.Add(250 * time.Millisecond)})
+			}
 			st.drainReload()
+			st.pollAttach()
 
 			// A focused tag is required for key.EditEvent and for the platform
 			// to consider command keys handled.
@@ -455,12 +475,13 @@ func (st *clientState) eventLoop(w *app.Window) error {
 
 			if closeNow := st.processMessages(); closeNow && !closingWindow {
 				closingWindow = true
+				closingSince = gtx.Now
 				slog.Debug("clientui: closing window after session end")
-				// Perform blocks until the AppKit main thread runs the close;
-				// the confirmed ClosingEvent ends the loop. Calling it from
-				// this goroutine is what makes macOS actually close a window
-				// whose session ended on its own.
+				// Perform blocks until the AppKit main thread runs the close.
+				// The confirmed ClosingEvent closes the window; the retry loop
+				// above covers a close requested before the window is visible.
 				w.Perform(system.ActionClose)
+				gtx.Execute(op.InvalidateCmd{At: gtx.Now.Add(250 * time.Millisecond)})
 			}
 			if err := st.layout(gtx); err != nil {
 				return err
@@ -475,7 +496,11 @@ func (st *clientState) eventLoop(w *app.Window) error {
 				})
 				st.clipboardWrite = ""
 			}
-			st.processEvents(gtx, filters)
+			if st.picker != nil {
+				st.processPickerEvents(gtx, filters)
+			} else {
+				st.processEvents(gtx, filters)
+			}
 			st.pollKeyChords(gtx)
 			st.coalesceHidden()
 			st.draw(gtx)
@@ -497,6 +522,12 @@ func (st *clientState) eventLoop(w *app.Window) error {
 // tabs are laid out and sized too, so a hidden shell keeps the terminal width.
 func (st *clientState) layout(gtx layout.Context) error {
 	size := gtx.Constraints.Max
+	if st.picker != nil {
+		st.tabBarH = 0
+		st.paneGap = 0
+		st.bgRect = image.Rect(0, 0, max(1, size.X), max(1, size.Y))
+		return nil
+	}
 
 	st.tabBarH = 0
 	if len(st.tabs) > 1 {
@@ -579,6 +610,9 @@ func (st *clientState) coalesceHidden() {
 // windowTitle follows the focused pane's OSC 0/2 title, falling back to the
 // configured window title.
 func (st *clientState) windowTitle() string {
+	if st.picker != nil {
+		return "term — select a session"
+	}
 	if p := st.activePane(); p != nil {
 		if title := p.mirror.Title(); title != "" {
 			return title

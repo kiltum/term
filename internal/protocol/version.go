@@ -22,6 +22,8 @@ const (
 	FeatureObserverClient = "observer-client"
 	// FeatureSessionConfig marks CreateSessionEx: per-session worker config.
 	FeatureSessionConfig = "session-config"
+	// FeatureInlineImages marks EventImage inline-image payloads.
+	FeatureInlineImages = "inline-images"
 	// FeatureAgentStatus marks support for agent status fields and events.
 	FeatureAgentStatus = "agent-status"
 	// FeatureFileTransfer marks support for transfer commands and data frames.

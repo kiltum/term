@@ -192,7 +192,12 @@ The v1 implementation is preserved in
   process so macOS keeps one application entry; each window starts a new
   session and is its own controller. `term ls` and `term attach <id>` choose a
   detached session from the CLI.
-- [ ] Client parity: inline images/sixel and a session picker.
+- [x] Client inline images: iTerm2 OSC 1337, kitty direct data, animation,
+  Unicode placeholders and sixel, decoded and composited client-side.
+- [x] Session picker: with several sessions, a launch shows a keyboard/mouse
+  chooser (free, attached and `New session` rows) instead of attaching to the
+  newest free one.
+- [ ] Image replay to a client that attaches after placements were created.
 - [x] Client presentation reload: `[reload] watch`, `cmd+alt+r` and SIGHUP
   rebuild fonts, theme, padding, opacity, background, tab bar, keybindings and
   policy without restarting sessions. Core-side session/worker settings
@@ -213,9 +218,11 @@ The v1 implementation is preserved in
 - [ ] Config split: core reads session/worker settings; client reads
   presentation/policy settings; live reload on both sides; no client config on
   the wire.
-- [ ] Feature parity: tabs/splits, search, selection/copy, inline images,
-  sixel, kitty graphics, OSC 52/8/9/777/50/22 policy, shell integration,
-  synchronized output and font/theme reload.
+- [x] Feature parity: tabs/splits, search, selection/copy, inline images,
+  sixel, kitty graphics, OSC 52/8/9/777/50/22 policy, synchronized output and
+  font/theme reload. Shell integration UI and image replay remain.
+- [ ] Image replay for panes that already have placements when a client
+  attaches.
 - [ ] Failure hardening: worker crash, client crash, core crash, stale socket,
   app-update protocol mismatch, policy timeout/cancel.
 - [ ] Performance and test gates: protocol golden/fuzz, detach/attach,

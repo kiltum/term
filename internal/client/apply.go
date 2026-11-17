@@ -45,6 +45,7 @@ func (m *Mirror) ApplyState(s protocol.PaneState) { m.applyState(s) }
 
 func (m *Mirror) applyState(s protocol.PaneState) {
 	m.SetScrollback(int(s.Scrollback))
+	m.SetScrollbackTotal(s.ScrollbackTotal)
 	m.SetModes(s.Modes)
 	m.SetReverseVideo(s.Reverse)
 	m.SetTitle(s.Title)

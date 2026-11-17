@@ -1,0 +1,96 @@
+package clientui
+
+import (
+	"image"
+	"image/color"
+	"strings"
+	"testing"
+
+	"gioui.org/io/key"
+	"golang.org/x/image/font"
+	"golang.org/x/image/font/gofont/gomono"
+	"golang.org/x/image/font/opentype"
+
+	"github.com/kiltum/term/internal/protocol"
+)
+
+func pickerSessions() []protocol.SessionSummary {
+	return []protocol.SessionSummary{
+		{ID: 1, Name: "one", Controllers: 1},
+		{ID: 2, Name: "two"},
+		{ID: 3, Name: "three"},
+	}
+}
+
+func TestFirstPickIndex(t *testing.T) {
+	if got := firstPickIndex(pickerSessions()); got != 1 {
+		t.Fatalf("first free index = %d, want 1", got)
+	}
+	allAttached := []protocol.SessionSummary{{ID: 1, Controllers: 1}}
+	if got := firstPickIndex(allAttached); got != 1 {
+		t.Fatalf("all attached index = %d, want the new-session row", got)
+	}
+}
+
+func TestPickerNavigationAndAttachedError(t *testing.T) {
+	st := newClientState(&fakeConn{}, presentationOptions())
+	sessions := pickerSessions()
+	st.picker = &pickerState{sessions: sessions, index: 1}
+	st.handlePickerKey(key.Event{Name: key.NameDownArrow, State: key.Press})
+	if st.picker.index != 2 {
+		t.Fatalf("down index = %d, want 2", st.picker.index)
+	}
+	st.handlePickerKey(key.Event{Name: key.NameDownArrow, State: key.Press})
+	if st.picker.index != 3 {
+		t.Fatalf("new-session index = %d, want 3", st.picker.index)
+	}
+	st.handlePickerKey(key.Event{Name: key.NameUpArrow, State: key.Press})
+	if st.picker.index != 2 {
+		t.Fatalf("up index = %d, want 2", st.picker.index)
+	}
+	st.picker.index = 0
+	st.handlePickerKey(key.Event{Name: key.NameReturn, State: key.Press})
+	if st.picker.loading {
+		t.Fatal("attached row started an attach")
+	}
+	if !strings.Contains(st.picker.err, "already attached") {
+		t.Fatalf("attached row error = %q", st.picker.err)
+	}
+}
+
+func TestPickerRowsMatchSessionsAndNew(t *testing.T) {
+	p := &pickerState{sessions: pickerSessions(), index: 1}
+	size := image.Pt(900, 600)
+	rows := pickerRows(size, p, 14)
+	if len(rows) != len(p.sessions)+1 {
+		t.Fatalf("rows = %d, want %d", len(rows), len(p.sessions)+1)
+	}
+	for i := 1; i < len(rows); i++ {
+		if rows[i].Min.Y < rows[i-1].Max.Y {
+			t.Fatalf("rows overlap: %+v %+v", rows[i-1], rows[i])
+		}
+	}
+	img := renderPicker(900, 600, p, tabStyle{
+		bg:       color.NRGBA{R: 0x10, G: 0x10, B: 0x10, A: 255},
+		fg:       color.NRGBA{R: 0xe0, G: 0xe0, B: 0xe0, A: 255},
+		activeBG: color.NRGBA{R: 0x30, G: 0x30, B: 0x30, A: 255},
+		accent:   color.NRGBA{R: 0x3b, G: 0x82, B: 0xf6, A: 255},
+	}, testPickerFace(t))
+	if img.Bounds().Dx() != 900 || img.Bounds().Dy() != 600 {
+		t.Fatalf("picker image = %v", img.Bounds())
+	}
+}
+
+func testPickerFace(t *testing.T) font.Face {
+	t.Helper()
+	f, err := opentype.Parse(gomono.TTF)
+	if err != nil {
+		t.Fatal(err)
+	}
+	face, err := opentype.NewFace(f, &opentype.FaceOptions{Size: 14, DPI: 72, Hinting: font.HintingFull})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = face.Close() })
+	return face
+}

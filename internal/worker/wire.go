@@ -11,6 +11,7 @@ func (f *Frame) ProtocolState() protocol.PaneState {
 		Cols:            uint16(f.Cols),
 		Rows:            uint16(f.Rows),
 		Scrollback:      uint32(f.Scrollback),
+		ScrollbackTotal: f.ScrollbackTotal,
 		CellPx:          protocol.CellSize{W: uint16(f.CellW), H: uint16(f.CellH)},
 		Cursor:          f.Cursor,
 		CursorOverrides: f.CursorOverrides,
@@ -88,9 +89,7 @@ func (h *History) WorkerRows(paneID uint64, requestID uint64) *protocol.WorkerRo
 }
 
 // ProtocolEvent maps one vt event to the presentation-neutral wire envelope.
-// ok is false for event kinds whose wire payload is not implemented yet
-// (inline images). Clipboard events receive requestID so a client can answer
-// with POLICY_REPLY.
+// Clipboard events receive requestID so a client can answer with POLICY_REPLY.
 func ProtocolEvent(ev vt.Event, requestID protocol.RequestID) (protocol.PaneEvent, bool) {
 	switch ev.Kind {
 	case vt.EventTitle:
@@ -122,7 +121,25 @@ func ProtocolEvent(ev vt.Event, requestID protocol.RequestID) (protocol.PaneEven
 	case vt.EventFont:
 		return protocol.PaneEvent{Kind: protocol.EventFont, Text: ev.Text}, true
 	case vt.EventImage:
-		return protocol.PaneEvent{}, false
+		if ev.Image == nil {
+			return protocol.PaneEvent{}, false
+		}
+		im := ev.Image
+		return protocol.PaneEvent{
+			Kind: protocol.EventImage,
+			Image: &protocol.ImagePayload{
+				Action: im.Action, Key: im.Key, ID: im.ID, PlacementID: im.PlacementID,
+				Data: im.Data, Format: im.Format,
+				Width: im.Width, Height: im.Height,
+				DisplayWidth: im.DisplayWidth, DisplayHeight: im.DisplayHeight,
+				Cols: im.Cols, Rows: im.Rows, Column: im.Column, DocumentRow: im.DocumentRow,
+				XOffset: im.XOffset, YOffset: im.YOffset, Z: im.Z,
+				Frame: im.Frame, CurrentFrame: im.CurrentFrame, FrameGap: im.FrameGap,
+				ImageWidth: im.ImageWidth, ImageHeight: im.ImageHeight,
+				FrameX: im.FrameX, FrameY: im.FrameY, FrameW: im.FrameW, FrameH: im.FrameH,
+				Play: im.Play, Loop: im.Loop,
+			},
+		}, true
 	default:
 		return protocol.PaneEvent{}, false
 	}

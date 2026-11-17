@@ -93,7 +93,12 @@ func TestProtocolEventMapping(t *testing.T) {
 	if !ok || ev.Kind != protocol.EventClipboard || ev.RequestID != 12 || ev.Data != "aGk=" {
 		t.Fatalf("clipboard = %+v %v", ev, ok)
 	}
-	if _, ok := ProtocolEvent(vt.Event{Kind: vt.EventImage}, 0); ok {
-		t.Fatal("image event mapped before its wire payload exists")
+	image, ok := ProtocolEvent(vt.Event{Kind: vt.EventImage, Image: &vt.ImageEvent{
+		Action: vt.ImagePut, Key: 3, ID: 4, PlacementID: 5, Format: "png", Data: []byte("x"),
+		Width: 10, Height: 20, Cols: 2, Rows: 1, DocumentRow: 7, Z: -1,
+	}}, 0)
+	if !ok || image.Kind != protocol.EventImage || image.Image == nil ||
+		image.Image.Key != 3 || image.Image.ID != 4 || image.Image.DocumentRow != 7 || image.Image.Z != -1 {
+		t.Fatalf("image = %+v %v", image, ok)
 	}
 }

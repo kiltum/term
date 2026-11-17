@@ -343,16 +343,29 @@ func TestPaneEventClipboardRequiresRequestID(t *testing.T) {
 	}
 }
 
-func TestPaneEventImageDeferred(t *testing.T) {
-	ev := PaneEvent{Kind: EventImage}
-	if _, err := (&WorkerEvent{PaneID: 1, Event: ev}).Encode(); !errors.Is(err, ErrUnsupportedPayload) {
-		t.Fatalf("encode error = %v, want ErrUnsupportedPayload", err)
+func TestPaneEventImagePayload(t *testing.T) {
+	if _, err := (&WorkerEvent{PaneID: 1, Event: PaneEvent{Kind: EventImage}}).Encode(); !errors.Is(err, ErrInvalidPayload) {
+		t.Fatalf("encode without payload error = %v, want ErrInvalidPayload", err)
 	}
 	enc := &encBuf{}
 	enc.u64(1)
 	enc.u8(uint8(EventImage))
-	if _, err := DecodeWorkerEvent(enc.b); !errors.Is(err, ErrUnsupportedPayload) {
-		t.Fatalf("decode error = %v, want ErrUnsupportedPayload", err)
+	if _, err := DecodeWorkerEvent(enc.b); !errors.Is(err, ErrInvalidPayload) {
+		t.Fatalf("decode truncated error = %v, want ErrInvalidPayload", err)
+	}
+	payload, err := (&WorkerEvent{PaneID: 1, Event: PaneEvent{Kind: EventImage, Image: &ImagePayload{
+		Action: vt.ImagePut, Key: 2, Format: "rgba", Data: []byte{1, 2, 3, 4}, Width: 1, Height: 1,
+	}}}).Encode()
+	if err != nil {
+		t.Fatalf("encode: %v", err)
+	}
+	back, err := DecodeWorkerEvent(payload)
+	if err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	ev := back.Event
+	if ev.Image == nil || ev.Image.Key != 2 || ev.Image.Width != 1 || len(ev.Image.Data) != 4 {
+		t.Fatalf("decoded image = %+v", ev.Image)
 	}
 }
 

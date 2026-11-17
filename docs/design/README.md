@@ -1,18 +1,14 @@
 # M6 design documents
 
-Status: **foundation and first Gio client implemented.** The default `term`
-launch now uses the core/worker/client path. The first client supports attach,
-detach/reattach, tabs/splits, rendering, input, resize, scrollback fetching,
-bell/title and font zoom; selection/copy, mouse reporting, search, clipboard
-policy, notifications, images and reload are the next parity slice. The first
-client also has selection/copy, bracketed paste, mouse reporting, scrollback
-search, background images, OSC 8 links, OSC 22/50 and local OSC 52/notification
-policy. Multiple client windows live in one UI process and attach to free
-sessions or create new ones; `term ls` / `term attach <id>` select a session
-from the CLI. The v1 in-process window has been removed. The M7 control plane
-foundation is also live: `internal/control`, `term ctl` and the stdio `term mcp`
-adapter create, drive, capture and wait on sessions (ADR 0016). Remaining client gaps are inline images/sixel, live config reload and a
-session picker.
+Status: **core/worker/client path is the default and feature parity is complete
+except image replay.** The client covers attach/detach, tabs/splits, rendering,
+input, resize, scrollback, selection/copy, paste, mouse, search, links, OSC
+22/50, notification/OSC 52 policy, background and inline images (iTerm2, kitty,
+sixel, animation and placeholders), synchronized output, live presentation
+reload and a multiple-session picker. Multiple windows live in one UI process.
+The M7 control plane is live through `internal/control`, `term ctl` and the
+stdio `term mcp` adapter (ADR 0016). Remaining client work is replaying image
+placements to a client that attaches after they were created.
 
 | Document | Purpose | Status |
 |---|---|---|

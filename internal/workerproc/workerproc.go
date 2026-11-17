@@ -190,8 +190,8 @@ func Run(rw io.ReadWriter) error {
 }
 
 // sendEvents forwards presentation-neutral terminal side effects. Clipboard
-// requests get a fresh correlation id; images are deferred until the wire has
-// an image payload.
+// requests get a fresh correlation id; image actions carry their placement
+// payload.
 func sendEvents(send func(protocol.Message) error, f *worker.Frame, next *atomic.Uint64) error {
 	for _, ev := range f.Events {
 		var id protocol.RequestID

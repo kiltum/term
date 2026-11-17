@@ -17,6 +17,8 @@
 | Client | Gio focus/filter delivery of EditEvent and keys; topology application; split layout and directional focus; key routing and bindings; mirror damage; scrollback history requests; paste policy; scrollback search; link lookup | `internal/clientui/clientui_test.go` |
 | Control | create/send/capture/observer against a real core with a fake worker; missing-core listing; key encoding; capture trimming/truncation | `internal/control/control_test.go` |
 | MCP | SDK handshake, tool catalogue/schemas, no-core list/create errors | `internal/mcp/mcp_test.go` |
+| Inline images | placement decoding, delete/delete-all, document-row mapping, virtual sources, renderer compositing | `internal/clientui/image_test.go`, `internal/render/render_test.go` |
+| Protocol images | image event round-trip, payload validation and size caps | `internal/protocol/messages_test.go`, `internal/protocol/worker_test.go` |
 | Runtime state | atomic save/load, private permissions, malformed state, XDG path, cwd inheritance | `internal/state`, `internal/platform/cwd_test.go`, `cmd/term/state_test.go` |
 | Benchmarks | throughput, frame time and allocation regressions | `Benchmark*` |
 | Differential | agreement of `vt` with an independently written VT emulator | `tests/tuitest` (separate module) |
@@ -58,7 +60,9 @@
   `TestSearchReceivesHistoryAndFindsMatch`, `TestLinkAtDocument` and
   `TestChooseSession`, `TestSyncFrameBatching`,
   `TestTabScrollAndHitTest` and `TestApplyPresentationReload` in
-  `internal/clientui/clientui_test.go`;
+  `internal/clientui/clientui_test.go`; image handling in
+  `TestImagePlacementAndDocumentMapping`, `TestVirtualImage` and
+  `TestImageClearOnDeleteAll` in `internal/clientui/image_test.go`;
   `TestParseSessionID` and `TestWriteSessionTable` in
   `cmd/term/sessions_test.go`.
 - Control and MCP: `TestCreateSendCaptureAndObserve`,

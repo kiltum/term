@@ -223,6 +223,10 @@ func (st *clientState) invalidate() {
 func (st *clientState) draw(gtx layout.Context) {
 	paint.Fill(gtx.Ops, chromeBackground(st.opts.BackgroundColor))
 	st.paintBackground(gtx, st.bgRect)
+	if st.picker != nil {
+		st.drawPicker(gtx)
+		return
+	}
 	tab := st.activeTabState()
 	if tab == nil {
 		return
@@ -300,6 +304,11 @@ func (st *clientState) drawPane(gtx layout.Context, p *paneState, focused bool) 
 	if force {
 		p.damage = vt.Damage{Full: true}
 	}
+	p.tickAnimations(gtx)
+	if alt := p.mirror.Modes().AlternateScreen; alt != p.lastAlt {
+		p.lastAlt = alt
+		p.clearImages()
+	}
 	d := p.takeDamage()
 	cur := p.mirror.Cursor()
 	blinkOn := true
@@ -325,6 +334,8 @@ func (st *clientState) drawPane(gtx layout.Context, p *paneState, focused bool) 
 		SelectionColor:        st.selectionColor,
 		Search:                p.searchMatches,
 		SearchCurrent:         current,
+		Images:                p.renderImages(p.mirror),
+		VirtualImages:         p.renderVirtualImages(),
 		TransparentBackground: st.opts.Background != nil,
 	}
 	p.rnd.Draw(p.mirror, d, view)

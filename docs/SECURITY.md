@@ -160,8 +160,9 @@ clients. Design: [ARCHITECTURE.md](ARCHITECTURE.md),
   sandbox. A compromised worker still has the user's shell permissions; OS
   sandboxing is a separate future decision.
 - Frame lengths, strings, row counts, snapshots and policy payloads are bounded
-  and fuzzed. Unknown or oversized frames close the connection without
-  reflection.
+  and fuzzed. One frame may be up to 36 MiB so a 32 MiB inline image fits; every
+  other message is chunked. Unknown or oversized frames close the connection
+  without reflection.
 - Remote attach is explicitly out of scope until pairing, authentication,
   encryption and authorization have their own ADR. SSH/Tailscale transport is a
   design preference, not a substitute for those checks.

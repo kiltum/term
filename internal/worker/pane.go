@@ -103,14 +103,15 @@ type Row struct {
 // row; a damage frame contains the rows named by Damage and the always-current
 // state. Clusters and Links cover only the rows in this frame.
 type Frame struct {
-	PaneID       uint64
-	Cols, Rows   int
-	CellW, CellH int
-	Scrollback   int
-	Damage       vt.Damage
-	UpdateRows   []Row
-	Clusters     map[uint32]string
-	Links        map[uint32]vt.Hyperlink
+	PaneID          uint64
+	Cols, Rows      int
+	CellW, CellH    int
+	Scrollback      int
+	ScrollbackTotal uint64
+	Damage          vt.Damage
+	UpdateRows      []Row
+	Clusters        map[uint32]string
+	Links           map[uint32]vt.Hyperlink
 
 	Cursor          vt.Cursor
 	CursorOverrides vt.CursorOverrides
@@ -136,6 +137,7 @@ func (p *Pane) TakeFrame(full bool) *Frame {
 		f.Cols, f.Rows = cols, rows
 		f.CellW, f.CellH = p.cellW, p.cellH
 		f.Scrollback = sc.ScrollbackLen()
+		f.ScrollbackTotal = uint64(max(0, sc.ScrollbackTotal()))
 		f.Damage = d
 		if full {
 			f.Damage = vt.Damage{Full: true}
