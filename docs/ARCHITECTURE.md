@@ -207,8 +207,9 @@ resize without undoing a deliberate manual scroll.
 With one tab and one pane the grid follows the window, and a core-initiated
 window operation (DECCOLM, `CSI 8/4 t`, maximize) resizes the window as before.
 With splits, the split geometry owns the grid: a core resize applies to its pane
-and the next frame restores the pane's laid-out size. Named layout profiles and
-per-pane font sizes are future work.
+and the next frame restores the pane's laid-out size. Named layout profiles
+remain future work; per-pane font sizes are part of the macOS polish milestone
+(M5).
 
 ### Responses
 
@@ -709,8 +710,9 @@ partial frames.
   untouched. Existing children are never restarted; shell/env changes affect
   only panes opened after the reload, while theme, scrollback, fonts, ligatures
   and UI settings apply live. Initial geometry, quit-on-last-close and the icon
-  remain startup settings. Padding/opacity/background images, per-style font
-  families and keybinding profiles are future work.
+  remain startup settings. Padding, opacity and background images, per-style
+  font families and per-pane font sizes are the macOS polish milestone (M5);
+  keybinding profiles remain future work.
 - `internal/config` uses `vt.ParseColor` and `vt.DefaultScrollback`, which the
   layering allows. The coupling means a `vt` color-parser API change is also a
   config change; record it in the ADR before stabilising `vt`.

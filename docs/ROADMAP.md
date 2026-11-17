@@ -3,6 +3,12 @@
 Each milestone ends with a demoable state and a test suite that covers it.
 Checklist items land with their `docs/PROTOCOL.md` row and tests.
 
+## Current priority
+
+macOS developer polish comes first. Developer ID signing/notarization and the
+Linux port are paused; unsigned macOS builds are the current distribution. The
+next milestone is M5.
+
 ## M0 — Foundations
 
 - [x] Repository scaffolding: module, docs, CI, lint, Makefile
@@ -121,14 +127,31 @@ no known protocol gaps in the matrix.
 - [x] Pointer shapes (OSC 22) and opt-in OSC 50 font changes
 - [x] Config reload from disk (`cmd+alt+r` and SIGHUP) for theme, fonts,
   ligatures, tab bar, keybindings and policy settings
-- [ ] Theme auto-discovery and per-style font variants
+- [ ] Theme auto-discovery
 - [ ] Accessibility: VoiceOver, high contrast, reduced motion
 - [x] Session state: seed new sessions from the last directory, and inherit
   the focused pane's shell cwd
 - [x] macOS packaging: universal unsigned `.app`, `Info.plist`, icon and zip;
   optional `make sign` / `make notarize`
-- [ ] Developer ID signing and notarization (requires an Apple Developer key)
-- [ ] Linux port and Linux packaging
+
+## M5 — macOS developer polish (next)
+
+- [ ] Padding, opacity and background images. Window padding and image
+  compositing live in the UI/renderer; opacity is a macOS window property.
+- [ ] Per-pane font sizes, with the pane's cell metrics and PTY size following
+  the change.
+- [ ] Per-style font families: regular, bold, italic and bold-italic faces,
+  with fallback and ligature interaction.
+
+## Paused
+
+These are deliberate decisions, not forgotten work.
+
+- **Developer ID signing and notarization** — paused; unsigned macOS builds are
+  used internally and distributed manually.
+- **Linux port and Linux packaging** — paused while macOS developer polish
+  lands. The VT core, session, renderer and input layers remain portable; the
+  platform effects and Gio UI are the missing pieces.
 
 ## Performance budgets
 
