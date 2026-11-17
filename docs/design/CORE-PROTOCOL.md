@@ -49,15 +49,52 @@ payload[payload_len-4]
 
 ## 3. Handshake and versioning
 
-### Client → core
+The protocol uses **major.minor** plus explicit **feature negotiation**. Version
+numbers are the compatibility frame; feature names are the authority for
+optional capabilities. A client and core with different minors must still run
+the common baseline, and a new feature is never attempted unless both sides
+advertised it.
+
+### Version semantics
+
+- **Major** changes for incompatible framing, baseline message layout or
+  meaning. Peers must have the same major to connect.
+- **Minor** increments only for additive, optional capabilities. The baseline
+  message set and the meaning of existing messages are frozen within a major.
+- A new minor may add new message types and features. It may not change an
+  existing message's binary layout or semantics. If an existing message must
+  gain a field or change meaning, bump the major or define a new optional
+  message behind a feature.
+- Patch/build numbers are not on the wire; `core_version` is diagnostic only.
+- The effective minor is `min(client.minor, core.minor)`. It is informational:
+  optional behavior is still gated by the negotiated feature set.
+- An unknown feature in either handshake is ignored. It is not an error.
+
+### Handshake
+
+```text
+Feature { name: string, version: u16 }   // e.g. "file-transfer", 1
+Limits {
+  max_frame: u32
+  max_rows_per_frame: u16
+  max_snapshot_bytes: u32
+  max_image_bytes: u32
+  image_formats: u32                     // bit flags; 0 = core/baseline only
+}
+```
+
+`Feature.version` is additive. If both sides advertise the same name, the common
+version is the lower one. A feature name identifies a contract; an incompatible
+change gets a new feature name or a new major.
 
 ```text
 HELLO {
   magic: "TERMIPC\0"
-  protocol: u16 = 1
-  min_version: u16
+  major: u16 = 1
+  minor: u16 = 0
+  features: [Feature]       // bounded; unknown names ignored
+  limits: Limits            // what this client can receive
   client_id: u64            0 = assign one
-  capabilities: u32         bit flags
   attach_mode: u8           0 = controller, 1 = observer
   grid: {cols: u16, rows: u16}
   cell_px: {w: u16, h: u16}
@@ -71,27 +108,83 @@ default cursor style/blink for answering application color and cursor queries.
 It is not used to render other clients or stored as UI config. An observer may
 omit it; the controller should provide it.
 
-### Core → client
-
 ```text
 HELLO_OK {
-  protocol: u16
-  core_version: string
-  features: u32
+  major: u16
+  minor: u16
+  features: [Feature]       // what the core can provide/understand
+  limits: Limits            // what the core can receive
+  core_version: string      // diagnostic
   client_id: u64
   sessions: [SessionSummary]
 }
 ```
 
-Version mismatch: core returns `ERROR{code=unsupported_version, supported=[..]}`
-and keeps the connection open only long enough to read the error. No partial
-protocol fallback.
+Each side must respect the peer's `limits` when sending and must enforce its
+own limits when receiving. Limit violations are protocol errors; they are not
+silently truncated.
+
+### Compatibility examples
+
+- **Client 1.5, core 1.0.** Common major 1, effective minor 1.0, common features
+  empty. File transfer is unavailable and the client disables or hides it.
+  Basic terminal, tabs, panes, input, resize and snapshots work.
+- **Client 1.0, core 1.5.** Core sees no client file-transfer feature, so it
+  does not offer file transfer and sends only baseline messages the client
+  knows. The core must remain usable with old clients.
+- **Both 1.5 with `file-transfer` v1.** The feature is usable; the client may
+  send its commands and the core may reply.
+- **Client 1.5, core 1.3 with a backported feature.** The feature bit wins over
+  the minor number. Minor is not a substitute for negotiation.
+
+### Feature registry
+
+Feature names are lowercase kebab-case. A feature entry must name its direction
+and the messages it gates. This registry grows by minor version; an incompatible
+change gets a new name or a new major.
+
+| Feature | Direction | First shipped | Gates |
+|---|---|---|---|
+| `observer-client` | client → core | 1.1 (planned) | attach mode observer, read-only snapshots |
+| `agent-status` | core → client | 1.1 (planned) | status field/events and attention UI |
+| `file-transfer` | both | 1.2 (planned) | transfer commands and data frames |
+| `remote-attach` | client → core | future major/minor | authenticated remote handshake |
+
+The baseline 1.0 message set is the tables below; it is not feature-gated. A
+feature may add messages, not change baseline message layout.
+
+### Unknown commands and forward compatibility
+
+Feature negotiation is the primary mechanism. Ignoring unknown commands is only
+a safety valve, because silently ignoring a request can leave the sender
+waiting and can desynchronize state.
+
+- An optional message for a feature that was not negotiated must **not** be
+  sent. If one arrives:
+  - request-like: reply `ERROR{code=unsupported_feature, request_id, ...}` and
+    keep the connection usable where possible;
+  - event-like: ignore it, count/log it, and continue. Events must not change
+    state required to parse later frames.
+- A message type that is not part of the negotiated baseline and is not tied to
+  a negotiated feature is a protocol error: send `ERROR{code=unsupported_message}`
+  and close the connection.
+- Unknown fields inside a future extension block are skipped only when the block
+  is length-prefixed and the negotiated baseline defines it as skippable.
+- Malformed framing, impossible IDs, oversized lengths and invalid UTF-8 close
+  the connection; they are never ignored as "unknown".
+
+`ERROR` carries `code`, `message`, optional `request_id`, and optional
+`retryable`. The connection survives a recoverable unsupported-feature error;
+fatal framing errors close it.
 
 ### Core → worker
 
 ```text
 WORKER_INIT {
-  protocol: u16
+  major: u16
+  minor: u16
+  features: [Feature]
+  limits: Limits
   pane_id: u64
   config: SessionConfig     // shell, args, env, cwd, scrollback, term
   grid: {cols,rows}
@@ -100,8 +193,10 @@ WORKER_INIT {
 }
 ```
 
-Worker replies `WORKER_READY{pane_id, pid, protocol}` or `WORKER_FATAL{code,
-message}`. Workers never load config files.
+Worker replies `WORKER_READY{pane_id, pid, major, minor, features}` or
+`WORKER_FATAL{code, message}`. Core and worker ship together, but they use the
+same handshake so a mixed old/new helper fails cleanly rather than misparsing.
+Workers never load config files.
 
 ## 4. Identifiers and terminology
 
@@ -330,9 +425,9 @@ continues to parse PTY output. On attach, core requests a full snapshot.
 ### Attach
 
 ```text
-client: HELLO(capabilities, grid, cell_px, query_baseline)
+client: HELLO(major/minor, features, limits, grid, cell_px, query_baseline)
 core:   HELLO_OK(sessions)
-client: ATTACH(session, controller, size, baseline)
+client: ATTACH(session, controller, size, query_baseline)
 core:   ATTACHED(topology)
 core:   PANE_FULL(pane 1), PANE_FULL(pane 2) ...
 client: PANE_INPUT / SET_PANE_SIZE / ...

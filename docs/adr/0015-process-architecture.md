@@ -82,6 +82,11 @@ files; core passes their settings at spawn.
 
 - Client ↔ core: Unix `SOCK_STREAM` in a `0700` runtime directory, `0600`
   socket, same-UID peer check, versioned binary framing.
+- Compatibility is `major.minor` plus a bounded list of named features with
+  additive versions. Both sides advertise; only the intersection is used.
+  Minor adds optional messages, never changes an existing message layout or
+  meaning. Ignoring unknown commands is a safety valve for events, not the
+  compatibility mechanism.
 - Core ↔ worker: socketpair/pipes passed at spawn; no filesystem endpoint.
 - Full pane snapshot on attach; damaged rows and state changes afterwards.
 - Damage is coalesced by the worker. With no interested client, a worker keeps

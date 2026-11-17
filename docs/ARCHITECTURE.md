@@ -251,6 +251,14 @@ peer check (macOS `LOCAL_PEERCRED`, Linux `SO_PEERCRED`). Framing is
 length-prefixed binary; see [design/CORE-PROTOCOL.md](design/CORE-PROTOCOL.md).
 
 - No TCP listener in stage 1.
+- Protocol compatibility is major.minor plus named feature negotiation. New
+  optional features are used only when both sides advertise them; a minor
+  version alone never implies support, and baseline message layouts are frozen
+  within a major. Client 1.5 against core 1.0 keeps the 1.0 terminal contract and
+  simply hides/refuses newer features.
+- Unnegotiated optional requests get an `unsupported_feature` error; unnegotiated
+  events may be ignored; unknown baseline messages and malformed framing close
+  the connection.
 - Control commands are local-client only; terminal output cannot invoke them.
 - Worker channels are inherited socketpairs/pipes, not filesystem endpoints.
 - Workers validate frame sizes and never reflect unbounded input.

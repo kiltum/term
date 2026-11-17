@@ -30,4 +30,7 @@ The v1 architecture is preserved in
       session.
 - [ ] Local-only stage 1 has no network listener and no remote auth story
       half-built.
+- [ ] Protocol compatibility uses major.minor plus feature intersection;
+      optional requests are feature-gated and unknown optional events are
+      ignored rather than silently treating a server as newer.
 - [ ] Every M6 milestone has a parity gate and a rollback point.
