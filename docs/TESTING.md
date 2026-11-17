@@ -362,9 +362,14 @@ independently; they are not wired into `cmd/term` yet.
   topology and baseline messages; snapshot/worker codecs are a later layer.
 - `internal/core` — pure workspace topology/liveness/attach model.
 - `internal/client` — pane mirror implementing renderer/selection/search
-  sources, plus the core connection handshake.
+  sources, snapshot application, plus the core connection handshake.
 - `internal/worker` — headless PTY + vt.Screen pane, full/damage frames,
-  history pages and events.
+  history pages and events, plus worker/core wire conversion.
+- `internal/server` — local core listener, workspace dispatch, worker
+  supervision and process spawn.
+- `internal/workerproc` — hidden worker-process loop and frame/event pump.
+- `cmd/term __core` / `__worker` — hidden local roles used by the new
+  architecture; the default window path is still v1.
 - `vt` now tracks application-set palette/default colors, cursor style and
   blink separately from client defaults (`TestColorOverrides*`,
   `TestCursorOverrides`).

@@ -15,6 +15,9 @@ import (
 type Config struct {
 	// PaneID is the core's stable pane identifier. Zero is allowed in tests.
 	PaneID uint64
+	// CellW/CellH are the controller's cell metrics in device pixels. They
+	// seed XTWINOPS pixel reports; zero uses the session defaults.
+	CellW, CellH int
 	// Session configures the PTY and initial screen. Init may apply session
 	// color/scrollback defaults before output is read.
 	Session session.Config
@@ -23,8 +26,9 @@ type Config struct {
 // Pane is one PTY-backed terminal pane. It is not safe for concurrent calls;
 // the worker process or test loop drives it.
 type Pane struct {
-	id   uint64
-	sess *session.Session
+	id           uint64
+	sess         *session.Session
+	cellW, cellH int
 }
 
 // Start starts the pane's PTY and reader loop.
@@ -33,7 +37,11 @@ func Start(cfg Config) (*Pane, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Pane{id: cfg.PaneID, sess: sess}, nil
+	p := &Pane{id: cfg.PaneID, sess: sess, cellW: cfg.CellW, cellH: cfg.CellH}
+	if p.cellW > 0 && p.cellH > 0 {
+		sess.WithScreen(func(sc *vt.Screen) { sc.SetCellSize(p.cellW, p.cellH) })
+	}
+	return p, nil
 }
 
 // ID returns the core pane identifier.
@@ -47,8 +55,14 @@ func (p *Pane) Resize(cols, rows int) error { return p.sess.Resize(cols, rows) }
 
 // ResizePixels updates the TIOCSWINSZ pixel dimensions.
 func (p *Pane) ResizePixels(cols, rows, pxW, pxH int) error {
+	if cols > 0 && rows > 0 {
+		p.cellW, p.cellH = pxW/cols, pxH/rows
+	}
 	return p.sess.ResizePixels(cols, rows, pxW, pxH)
 }
+
+// CellSize returns the last known cell metrics in device pixels.
+func (p *Pane) CellSize() (w, h int) { return p.cellW, p.cellH }
 
 // Size returns the current PTY grid.
 func (p *Pane) Size() (cols, rows int) { return p.sess.Size() }
@@ -89,13 +103,14 @@ type Row struct {
 // row; a damage frame contains the rows named by Damage and the always-current
 // state. Clusters and Links cover only the rows in this frame.
 type Frame struct {
-	PaneID     uint64
-	Cols, Rows int
-	Scrollback int
-	Damage     vt.Damage
-	UpdateRows []Row
-	Clusters   map[uint32]string
-	Links      map[uint32]vt.Hyperlink
+	PaneID       uint64
+	Cols, Rows   int
+	CellW, CellH int
+	Scrollback   int
+	Damage       vt.Damage
+	UpdateRows   []Row
+	Clusters     map[uint32]string
+	Links        map[uint32]vt.Hyperlink
 
 	Cursor          vt.Cursor
 	CursorOverrides vt.CursorOverrides
@@ -119,6 +134,7 @@ func (p *Pane) TakeFrame(full bool) *Frame {
 			full = true
 		}
 		f.Cols, f.Rows = cols, rows
+		f.CellW, f.CellH = p.cellW, p.cellH
 		f.Scrollback = sc.ScrollbackLen()
 		f.Damage = d
 		if full {

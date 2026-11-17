@@ -8,12 +8,12 @@ import (
 	"github.com/kiltum/term/vt"
 )
 
-func startPane(t *testing.T, script string, cols, rows int) *Pane {
+func startPane(t *testing.T, script string, rows int) *Pane {
 	t.Helper()
 	p, err := Start(Config{PaneID: 42, Session: session.Config{
 		Name: "/bin/sh",
 		Args: []string{"-c", script},
-		Cols: cols,
+		Cols: 10,
 		Rows: rows,
 	}})
 	if err != nil {
@@ -44,7 +44,7 @@ func firstText(f *Frame) rune {
 }
 
 func TestTakeFrameFullStateAndEvents(t *testing.T) {
-	p := startPane(t, "printf '\\033]2;hello\\033\\\\\\033[4 q\\033]4;1;rgb:11/22/33\\033\\\\x'", 10, 3)
+	p := startPane(t, "printf '\\033]2;hello\\033\\\\\\033[4 q\\033]4;1;rgb:11/22/33\\033\\\\x'", 3)
 	waitExit(t, p)
 
 	f := p.TakeFrame(true)
@@ -87,7 +87,7 @@ func TestTakeFrameFullStateAndEvents(t *testing.T) {
 }
 
 func TestTakeHistory(t *testing.T) {
-	p := startPane(t, "printf '1\\n2\\n3\\n4\\n5\\n'", 10, 2)
+	p := startPane(t, "printf '1\\n2\\n3\\n4\\n5\\n'", 2)
 	waitExit(t, p)
 	f := p.TakeFrame(true)
 	if f.Scrollback < 1 {

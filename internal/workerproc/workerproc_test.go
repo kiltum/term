@@ -1,0 +1,73 @@
+package workerproc
+
+import (
+	"net"
+	"testing"
+	"time"
+
+	"github.com/kiltum/term/internal/protocol"
+)
+
+func TestWorkerProcessSnapshotAndShutdown(t *testing.T) {
+	client, server := net.Pipe()
+	defer client.Close()
+	done := make(chan error, 1)
+	go func() { done <- Run(server) }()
+
+	w := protocol.NewWriter(client, protocol.DefaultLimits())
+	r := protocol.NewReader(client, protocol.DefaultLimits())
+	if err := w.WriteMessage(&protocol.WorkerInit{
+		Major:  protocol.MajorVersion,
+		Minor:  protocol.MinorVersion,
+		Limits: protocol.DefaultLimits(),
+		PaneID: 9,
+		Config: protocol.WorkerSessionConfig{
+			Name: "/bin/sh",
+			Args: []string{"-c", "printf 'hi'; sleep 10"},
+		},
+		Grid:   protocol.GridSize{Cols: 10, Rows: 3},
+		CellPx: protocol.CellSize{W: 8, H: 16},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	msg, err := r.ReadMessage()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ready, ok := msg.(*protocol.WorkerReady); !ok || ready.PaneID != 9 || ready.PID <= 0 {
+		t.Fatalf("ready = %+v", msg)
+	}
+	if err := w.WriteMessage(&protocol.WorkerSnapshotRequest{PaneID: 9, Generation: 5}); err != nil {
+		t.Fatal(err)
+	}
+	var full *protocol.WorkerFull
+	deadline := time.Now().Add(3 * time.Second)
+	_ = client.SetReadDeadline(deadline)
+	for full == nil {
+		msg, err := r.ReadMessage()
+		if err != nil {
+			t.Fatalf("read snapshot: %v", err)
+		}
+		if f, ok := msg.(*protocol.WorkerFull); ok {
+			full = f
+		}
+	}
+	if full.PaneID != 9 || full.Snapshot.Generation != 5 || len(full.Snapshot.Rows) != 3 {
+		t.Fatalf("full = %+v", full)
+	}
+	if full.Snapshot.State.Rows != 3 || full.Snapshot.State.Cols != 10 {
+		t.Fatalf("state = %+v", full.Snapshot.State)
+	}
+
+	if err := w.WriteMessage(&protocol.WorkerShutdown{}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("worker did not stop")
+	}
+}

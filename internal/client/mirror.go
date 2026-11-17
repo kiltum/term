@@ -82,6 +82,7 @@ type Mirror struct {
 	text        map[uint32]string
 	links       map[uint32]vt.Hyperlink
 
+	generation     uint64
 	cursor         CursorState
 	cursorDefaults CursorDefaults
 	modes          vt.Modes
@@ -123,6 +124,7 @@ func (m *Mirror) Reset(cols, rows int) {
 	}
 	m.cols, m.rows = cols, rows
 	m.scrollback = 0
+	m.generation = 0
 	m.visible = make([][]vt.Cell, rows)
 	m.visibleWrap = make([]bool, rows)
 	m.history = make(map[int][]vt.Cell)

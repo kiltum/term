@@ -1,0 +1,226 @@
+// Package workerproc runs one pane worker process. It reads WORKER_INIT from
+// the inherited channel, starts internal/worker.Pane and translates terminal
+// frames/events to TERM-IPC/1 worker messages. It does not read config files.
+package workerproc
+
+import (
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"os"
+	"os/exec"
+	"sync"
+	"sync/atomic"
+	"syscall"
+
+	"github.com/kiltum/term/internal/protocol"
+	"github.com/kiltum/term/internal/session"
+	"github.com/kiltum/term/internal/worker"
+	"github.com/kiltum/term/vt"
+)
+
+// Run serves one worker connection until shutdown or child exit.
+func Run(rw io.ReadWriter) error {
+	r := protocol.NewReader(rw, protocol.DefaultLimits())
+	first, err := r.ReadMessage()
+	if err != nil {
+		return fmt.Errorf("worker: read init: %w", err)
+	}
+	init, ok := first.(*protocol.WorkerInit)
+	if !ok {
+		return fmt.Errorf("worker: expected WORKER_INIT, got %s", first.Type())
+	}
+	if init.Major != protocol.MajorVersion {
+		return fmt.Errorf("worker: major mismatch: core %d worker %d", init.Major, protocol.MajorVersion)
+	}
+	w := protocol.NewWriter(rw, init.Limits)
+	send := func(m protocol.Message) error {
+		if err := w.WriteMessage(m); err != nil {
+			return fmt.Errorf("worker: send %s: %w", m.Type(), err)
+		}
+		return nil
+	}
+
+	p, err := worker.Start(worker.Config{
+		PaneID: uint64(init.PaneID),
+		CellW:  int(init.CellPx.W),
+		CellH:  int(init.CellPx.H),
+		Session: session.Config{
+			Name:       init.Config.Name,
+			Args:       append([]string(nil), init.Config.Args...),
+			Env:        append([]string(nil), init.Config.Env...),
+			Dir:        init.Config.Dir,
+			Cols:       int(init.Grid.Cols),
+			Rows:       int(init.Grid.Rows),
+			Scrollback: int(init.Config.Scrollback),
+		},
+	})
+	if err != nil {
+		_ = send(&protocol.WorkerFatal{Code: protocol.CodeInternal, Message: err.Error()})
+		return err
+	}
+	defer p.Close()
+	if err := send(&protocol.WorkerReady{
+		PaneID:   init.PaneID,
+		PID:      int32(p.PID()),
+		Major:    protocol.MajorVersion,
+		Minor:    protocol.MinorVersion,
+		Features: nil,
+	}); err != nil {
+		return err
+	}
+
+	var (
+		interest atomic.Bool
+		gen      atomic.Uint64
+		nextReq  atomic.Uint64
+		stop     = make(chan struct{})
+		stopOnce sync.Once
+	)
+	gen.Store(1)
+	stopWorker := func() {
+		stopOnce.Do(func() {
+			close(stop)
+			p.Close()
+		})
+	}
+
+	// Reader: commands from core.
+	go func() {
+		for {
+			msg, err := r.ReadMessage()
+			if err != nil {
+				if !errors.Is(err, io.EOF) && !errors.Is(err, os.ErrClosed) {
+					slog.Debug("worker read", "err", err)
+				}
+				stopWorker()
+				return
+			}
+			switch m := msg.(type) {
+			case *protocol.WorkerInput:
+				if err := p.Write(m.Data); err != nil {
+					_ = send(&protocol.WorkerError{Code: protocol.CodeInternal, Message: err.Error()})
+				}
+			case *protocol.WorkerResize:
+				cw, ch := p.CellSize()
+				if m.CellPx.W > 0 {
+					cw = int(m.CellPx.W)
+				}
+				if m.CellPx.H > 0 {
+					ch = int(m.CellPx.H)
+				}
+				if err := p.ResizePixels(int(m.Cols), int(m.Rows), int(m.Cols)*cw, int(m.Rows)*ch); err != nil {
+					_ = send(&protocol.WorkerError{Code: protocol.CodeInternal, Message: err.Error()})
+				}
+			case *protocol.WorkerSnapshotRequest:
+				gen.Store(m.Generation)
+				f := p.TakeFrame(true)
+				if err := send(f.WorkerFull(m.Generation)); err != nil {
+					stopWorker()
+					return
+				}
+				if err := sendEvents(send, f, &nextReq); err != nil {
+					slog.Debug("worker snapshot events", "err", err)
+					stopWorker()
+					return
+				}
+			case *protocol.WorkerHistoryRequest:
+				h, err := p.TakeHistory(int(m.First), int(m.Count))
+				if err != nil {
+					_ = send(&protocol.WorkerError{Code: protocol.CodeBadRequest, Message: err.Error(), RequestID: m.RequestID})
+					continue
+				}
+				if err := send(h.WorkerRows(uint64(init.PaneID), uint64(m.RequestID))); err != nil {
+					stopWorker()
+					return
+				}
+			case *protocol.WorkerSetInterest:
+				interest.Store(m.WantDamage)
+			case *protocol.WorkerPolicyReply:
+				// OSC 52 writes are client effects; no PTY response is needed.
+			case *protocol.WorkerShutdown:
+				stopWorker()
+				return
+			}
+		}
+	}()
+
+	// Output: coalesced damage and state, plus side-effect events.
+	for {
+		select {
+		case <-stop:
+			return nil
+		case <-p.Done():
+			status, signal := exitStatus(p.Err())
+			_ = send(&protocol.WorkerExit{PaneID: init.PaneID, Status: status, Signal: signal})
+			return nil
+		case <-p.Damage():
+			f := p.TakeFrame(false)
+			g := gen.Load()
+			if interest.Load() {
+				switch {
+				case f.Damage.Full:
+					g = gen.Add(1)
+					if err := send(f.WorkerFull(g)); err != nil {
+						stopWorker()
+						return err
+					}
+				case len(f.Damage.Rows) > 0:
+					if err := send(f.WorkerDamage(g)); err != nil {
+						stopWorker()
+						return err
+					}
+				default:
+					if err := send(f.WorkerState(g)); err != nil {
+						stopWorker()
+						return err
+					}
+				}
+			} else if err := send(f.WorkerState(g)); err != nil {
+				stopWorker()
+				return err
+			}
+			if err := sendEvents(send, f, &nextReq); err != nil {
+				stopWorker()
+				return err
+			}
+		}
+	}
+}
+
+// sendEvents forwards presentation-neutral terminal side effects. Clipboard
+// requests get a fresh correlation id; images are deferred until the wire has
+// an image payload.
+func sendEvents(send func(protocol.Message) error, f *worker.Frame, next *atomic.Uint64) error {
+	for _, ev := range f.Events {
+		var id protocol.RequestID
+		if ev.Kind == vt.EventClipboard {
+			id = protocol.RequestID(next.Add(1))
+		}
+		pe, ok := worker.ProtocolEvent(ev, id)
+		if !ok {
+			continue
+		}
+		if err := send(&protocol.WorkerEvent{PaneID: protocol.PaneID(f.PaneID), Event: pe}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func exitStatus(err error) (status, signal int32) {
+	if err == nil {
+		return 0, 0
+	}
+	var ee *exec.ExitError
+	if errors.As(err, &ee) {
+		if ws, ok := ee.Sys().(syscall.WaitStatus); ok {
+			if ws.Signaled() {
+				return 0, int32(ws.Signal())
+			}
+			return int32(ws.ExitStatus()), 0
+		}
+	}
+	return -1, 0
+}

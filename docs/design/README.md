@@ -1,8 +1,9 @@
 # M6 design documents
 
-Status: **design phase**. The current tree still runs the v1 in-process
-architecture. These documents define the target for review before code is
-written.
+Status: **foundation implemented; UI cutover pending.** The transport,
+protocol, core workspace, pane worker process, server and client mirror are in
+the tree with headless tests. The default UI still runs the v1 in-process
+architecture. These documents remain the target contract.
 
 | Document | Purpose | Status |
 |---|---|---|

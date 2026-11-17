@@ -1,0 +1,137 @@
+package client
+
+import (
+	"errors"
+	"net"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/kiltum/term/internal/protocol"
+)
+
+func TestDialHandshakeAndList(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "core.sock")
+	ln, err := net.ListenUnix("unix", &net.UnixAddr{Name: path, Net: "unix"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+
+	serverErr := make(chan error, 1)
+	go func() {
+		conn, err := ln.AcceptUnix()
+		if err != nil {
+			serverErr <- err
+			return
+		}
+		defer conn.Close()
+		r := protocol.NewReader(conn, protocol.DefaultLimits())
+		w := protocol.NewWriter(conn, protocol.DefaultLimits())
+		first, err := r.ReadMessage()
+		if err != nil {
+			serverErr <- err
+			return
+		}
+		hello, ok := first.(*protocol.Hello)
+		if !ok {
+			serverErr <- errors.New("expected hello")
+			return
+		}
+		if hello.Major != protocol.MajorVersion {
+			serverErr <- errors.New("wrong major")
+			return
+		}
+		if err := w.WriteMessage(&protocol.HelloOK{
+			Major:       protocol.MajorVersion,
+			Minor:       protocol.MinorVersion,
+			Limits:      protocol.DefaultLimits(),
+			CoreVersion: "test",
+			ClientID:    7,
+			Sessions:    []protocol.SessionSummary{{ID: 1, Name: "main", Tabs: 1, Panes: 1, Controllers: 0}},
+		}); err != nil {
+			serverErr <- err
+			return
+		}
+		msg, err := r.ReadMessage()
+		if err != nil {
+			serverErr <- err
+			return
+		}
+		if _, ok := msg.(*protocol.ListSessions); !ok {
+			serverErr <- errors.New("expected list")
+			return
+		}
+		if err := w.WriteMessage(&protocol.SessionList{Sessions: []protocol.SessionSummary{{ID: 1, Name: "main", Tabs: 1, Panes: 1}}}); err != nil {
+			serverErr <- err
+			return
+		}
+		serverErr <- nil
+	}()
+
+	c, err := Dial(path, protocol.Hello{ClientName: "test", AttachMode: protocol.AttachController})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	if c.ClientID() != 7 || c.HelloOK().CoreVersion != "test" {
+		t.Fatalf("hello = %+v clientID=%d", c.HelloOK(), c.ClientID())
+	}
+	if c.Negotiated().Major != protocol.MajorVersion {
+		t.Fatalf("negotiated = %+v", c.Negotiated())
+	}
+	if err := c.Send(&protocol.ListSessions{}); err != nil {
+		t.Fatal(err)
+	}
+	msg, err := c.Read()
+	if err != nil {
+		t.Fatal(err)
+	}
+	list, ok := msg.(*protocol.SessionList)
+	if !ok || len(list.Sessions) != 1 || list.Sessions[0].Name != "main" {
+		t.Fatalf("list = %+v", msg)
+	}
+	select {
+	case err := <-serverErr:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("server did not finish")
+	}
+}
+
+func TestDialMajorMismatch(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "core.sock")
+	ln, err := net.ListenUnix("unix", &net.UnixAddr{Name: path, Net: "unix"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go func() {
+		conn, err := ln.AcceptUnix()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		r := protocol.NewReader(conn, protocol.DefaultLimits())
+		w := protocol.NewWriter(conn, protocol.DefaultLimits())
+		_, _ = r.ReadMessage()
+		_ = w.WriteMessage(&protocol.HelloOK{Major: protocol.MajorVersion + 1, Minor: 0, Limits: protocol.DefaultLimits()})
+	}()
+	if _, err := Dial(path, protocol.Hello{Major: protocol.MajorVersion, Limits: protocol.DefaultLimits()}); err == nil {
+		t.Fatal("major mismatch accepted")
+	}
+}
+
+func TestConnCloseIdempotent(t *testing.T) {
+	c := &Conn{closed: true}
+	if err := c.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Read(); !errors.Is(err, ErrClosed) {
+		t.Fatalf("read after close = %v", err)
+	}
+}

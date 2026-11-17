@@ -23,15 +23,39 @@ import (
 	"github.com/kiltum/term/internal/fonts"
 	"github.com/kiltum/term/internal/keybind"
 	"github.com/kiltum/term/internal/platform"
+	"github.com/kiltum/term/internal/protocol"
 	"github.com/kiltum/term/internal/render"
+	"github.com/kiltum/term/internal/server"
 	"github.com/kiltum/term/internal/session"
 	"github.com/kiltum/term/internal/themes"
 	"github.com/kiltum/term/internal/ui"
 	"github.com/kiltum/term/internal/version"
+	"github.com/kiltum/term/internal/workerproc"
 	"github.com/kiltum/term/vt"
 )
 
 func main() {
+	// Hidden pane-worker role: the core passes a socketpair as fd 3 and the
+	// worker reads WORKER_INIT from it.
+	if len(os.Args) > 1 && os.Args[1] == "__worker" {
+		f := os.NewFile(3, "worker")
+		if f == nil {
+			fmt.Fprintln(os.Stderr, "term worker: missing inherited channel")
+			os.Exit(1)
+		}
+		if err := workerproc.Run(f); err != nil {
+			fmt.Fprintf(os.Stderr, "term worker: %v\n", err)
+			os.Exit(1)
+		}
+		return
+	}
+	if len(os.Args) > 1 && os.Args[1] == "__core" {
+		if err := runCore(os.Args[2:]); err != nil {
+			fmt.Fprintf(os.Stderr, "term core: %v\n", err)
+			os.Exit(1)
+		}
+		return
+	}
 	if len(os.Args) > 1 && os.Args[1] == "icat" {
 		if err := runICat(os.Args[2:]); err != nil && !errors.Is(err, flag.ErrHelp) {
 			fmt.Fprintf(os.Stderr, "term icat: %v\n", err)
@@ -750,4 +774,49 @@ func shellCommand(execCmd string, execArgs []string, cfg config.Shell) (string, 
 		}
 	}
 	return prog, append([]string(nil), cfg.Args...)
+}
+
+// runCore is the hidden headless-core role. It loads only session/worker
+// configuration and serves local clients; presentation config belongs to each
+// UI client.
+func runCore(args []string) error {
+	fs := flag.NewFlagSet("__core", flag.ContinueOnError)
+	configPath := fs.String("config", "", "config file")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	cfg, err := config.Load(*configPath)
+	if err != nil {
+		return err
+	}
+	sess := cfg.SessionSettings()
+	prog, progArgs := shellCommand("", nil, sess.Shell)
+	dir := sess.Shell.WorkingDirectory
+	if dir == "" {
+		dir = loadRuntimeState().lastDirectory()
+	}
+	s, err := server.Start(server.Options{
+		CoreVersion: version.Terminal(),
+		Session: protocol.WorkerSessionConfig{
+			Name:       prog,
+			Args:       progArgs,
+			Env:        mergedEnv(sess.Env),
+			Dir:        dir,
+			Scrollback: uint32(sess.Scrollback),
+		},
+		NewWorker: server.NewProcessWorker,
+	})
+	if err != nil {
+		return err
+	}
+	defer func() { _ = s.Close() }()
+	signals := make(chan os.Signal, 1)
+	signal.Notify(signals, os.Interrupt, syscall.SIGTERM)
+	defer signal.Stop(signals)
+	select {
+	case <-s.Done():
+		return nil
+	case <-signals:
+		return s.Close()
+	}
 }

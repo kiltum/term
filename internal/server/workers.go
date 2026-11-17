@@ -1,0 +1,374 @@
+package server
+
+import (
+	"log/slog"
+	"sync"
+
+	"github.com/kiltum/term/internal/core"
+	"github.com/kiltum/term/internal/protocol"
+)
+
+// Worker is one pane worker connection. The production implementation spawns a
+// child process; tests can provide an in-process fake.
+type Worker interface {
+	Send(protocol.Message) error
+	Recv() (protocol.Message, error)
+	Close() error
+	Done() <-chan struct{}
+}
+
+type workerSlot struct {
+	pane   core.PaneID
+	worker Worker
+	stop   chan struct{}
+	once   sync.Once
+}
+
+// startWorker spawns and initializes a pane worker. A nil factory leaves the
+// pane starting, which is useful for topology-only tests.
+func (s *Server) startWorker(pane core.PaneID, grid protocol.GridSize, cell protocol.CellSize) error {
+	if s.opts.NewWorker == nil {
+		return nil
+	}
+	if grid.Cols == 0 || grid.Rows == 0 {
+		grid = protocol.GridSize{Cols: 80, Rows: 24}
+	}
+	if cell.W == 0 || cell.H == 0 {
+		cell = protocol.CellSize{W: 8, H: 16}
+	}
+	worker, err := s.opts.NewWorker(protocol.PaneID(pane), grid, cell, s.opts.Session)
+	if err != nil {
+		return err
+	}
+	slot := &workerSlot{pane: pane, worker: worker, stop: make(chan struct{})}
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		_ = worker.Close()
+		return nil
+	}
+	s.workers[pane] = slot
+	s.workerWG.Add(1)
+	s.mu.Unlock()
+	init := &protocol.WorkerInit{
+		Major:  protocol.MajorVersion,
+		Minor:  protocol.MinorVersion,
+		Limits: protocol.DefaultLimits(),
+		PaneID: protocol.PaneID(pane),
+		Config: s.opts.Session,
+		Grid:   grid,
+		CellPx: cell,
+	}
+	if err := worker.Send(init); err != nil {
+		s.removeWorker(pane)
+		_ = worker.Close()
+		return err
+	}
+	go s.readWorker(slot)
+	return nil
+}
+
+func (s *Server) readWorker(slot *workerSlot) {
+	defer s.workerWG.Done()
+	defer s.removeWorker(slot.pane)
+	for {
+		select {
+		case <-slot.stop:
+			return
+		case <-slot.worker.Done():
+			s.paneCrashed(slot.pane, "worker exited")
+			return
+		default:
+		}
+		msg, err := slot.worker.Recv()
+		if err != nil {
+			select {
+			case <-slot.stop:
+				return
+			default:
+			}
+			slog.Debug("worker read", "pane", slot.pane, "err", err)
+			s.paneCrashed(slot.pane, "worker connection lost")
+			return
+		}
+		switch m := msg.(type) {
+		case *protocol.WorkerReady:
+			pane := core.PaneID(m.PaneID)
+			if err := s.ws.MarkPaneRunning(pane); err != nil {
+				slog.Debug("worker ready", "pane", m.PaneID, "err", err)
+				continue
+			}
+			s.broadcastPaneChanged(pane)
+			want := s.sessionHasClientsForPane(pane)
+			_ = s.sendWorker(pane, &protocol.WorkerSetInterest{PaneID: m.PaneID, WantDamage: want})
+			if want {
+				s.requestSnapshot(pane)
+			}
+		case *protocol.WorkerExit:
+			s.paneExited(core.PaneID(m.PaneID), int(m.Status))
+			return
+		case *protocol.WorkerFatal:
+			slog.Warn("worker fatal", "pane", slot.pane, "message", m.Message)
+			s.paneCrashed(slot.pane, m.Message)
+			return
+		case *protocol.WorkerError:
+			slog.Debug("worker error", "pane", slot.pane, "message", m.Message)
+		case *protocol.WorkerFull:
+			s.broadcastToPane(slot.pane, &protocol.PaneFull{PaneID: m.PaneID, Snapshot: m.Snapshot})
+		case *protocol.WorkerDamage:
+			s.broadcastToPane(slot.pane, &protocol.PaneDamageUpdate{PaneID: m.PaneID, Damage: m.Damage})
+		case *protocol.WorkerState:
+			s.broadcastToPane(slot.pane, &protocol.PaneStateUpdate{PaneID: m.PaneID, Generation: m.Generation, State: m.State})
+		case *protocol.WorkerRows:
+			s.historyReply(slot.pane, m)
+		case *protocol.WorkerEvent:
+			s.workerEvent(slot.pane, m.Event)
+		}
+	}
+}
+
+func (s *Server) stopWorker(pane core.PaneID) {
+	s.mu.Lock()
+	slot := s.workers[pane]
+	s.mu.Unlock()
+	if slot == nil {
+		return
+	}
+	s.removeWorker(pane)
+	slot.once.Do(func() { close(slot.stop) })
+	_ = slot.worker.Send(&protocol.WorkerShutdown{})
+	_ = slot.worker.Close()
+}
+
+func (s *Server) removeWorker(pane core.PaneID) {
+	s.mu.Lock()
+	delete(s.workers, pane)
+	s.mu.Unlock()
+}
+
+func (s *Server) stopAllWorkers() {
+	s.mu.Lock()
+	slots := make([]*workerSlot, 0, len(s.workers))
+	for _, slot := range s.workers {
+		slots = append(slots, slot)
+	}
+	s.workers = map[core.PaneID]*workerSlot{}
+	s.mu.Unlock()
+	for _, slot := range slots {
+		slot.once.Do(func() { close(slot.stop) })
+		_ = slot.worker.Send(&protocol.WorkerShutdown{})
+		_ = slot.worker.Close()
+	}
+	s.workerWG.Wait()
+}
+
+func (s *Server) sendWorker(pane core.PaneID, msg protocol.Message) error {
+	s.mu.Lock()
+	slot := s.workers[pane]
+	s.mu.Unlock()
+	if slot == nil {
+		return nil
+	}
+	return slot.worker.Send(msg)
+}
+
+func (s *Server) paneExited(pane core.PaneID, status int) {
+	_ = s.ws.MarkPaneExited(pane, status)
+	s.broadcastPaneChanged(pane)
+	s.closePaneAfterExit(pane)
+}
+
+func (s *Server) paneCrashed(pane core.PaneID, reason string) {
+	slog.Debug("pane crashed", "pane", pane, "reason", reason)
+	_ = s.ws.MarkPaneCrashed(pane, -1)
+	s.broadcastPaneChanged(pane)
+	s.closePaneAfterExit(pane)
+}
+
+func (s *Server) closePaneAfterExit(pane core.PaneID) {
+	info, ok := s.ws.Pane(pane)
+	if !ok {
+		return
+	}
+	sid := protocol.SessionID(info.SessionID)
+	s.stopWorker(pane)
+	closed, err := s.ws.ClosePane(pane)
+	if err != nil {
+		return
+	}
+	if closed {
+		s.broadcastSessionClosed(sid)
+		if s.ws.Empty() {
+			go func() { _ = s.Close() }()
+		}
+		return
+	}
+	if info, ok := s.ws.Session(core.SessionID(sid)); ok {
+		s.broadcastTopologyMessage(sid, topology(info))
+	}
+}
+
+func (s *Server) broadcastPaneChanged(pane core.PaneID) {
+	info, ok := s.ws.Pane(pane)
+	if !ok {
+		return
+	}
+	pl := protocol.PaneRunning
+	switch info.State {
+	case core.PaneStarting, core.PaneRunning:
+		pl = protocol.PaneRunning
+	case core.PaneExited:
+		pl = protocol.PaneExited
+	case core.PaneCrashed:
+		pl = protocol.PaneCrashed
+	}
+	msg := &protocol.PaneChanged{
+		PaneID:   protocol.PaneID(pane),
+		State:    pl,
+		ExitCode: int32(info.ExitCode),
+	}
+	s.broadcastToSession(protocol.SessionID(info.SessionID), msg)
+}
+
+func (s *Server) broadcastSessionClosed(sid protocol.SessionID) {
+	s.broadcastToSession(sid, &protocol.SessionClosed{SessionID: sid, Reason: "session ended"})
+}
+
+func (s *Server) broadcastTopologyMessage(sid protocol.SessionID, msg protocol.Topology) {
+	s.broadcastToSession(sid, &msg)
+}
+
+func (s *Server) broadcastToSession(sid protocol.SessionID, msg protocol.Message) {
+	s.mu.Lock()
+	conns := make([]*clientConn, 0, len(s.conns))
+	for _, c := range s.conns {
+		conns = append(conns, c)
+	}
+	s.mu.Unlock()
+	for _, c := range conns {
+		if c.sessionID() == sid {
+			_ = c.send(msg)
+		}
+	}
+}
+
+func (s *Server) sessionHasClientsForPane(pane core.PaneID) bool {
+	info, ok := s.ws.Pane(pane)
+	if !ok {
+		return false
+	}
+	sess, ok := s.ws.Session(info.SessionID)
+	return ok && len(sess.Clients) > 0
+}
+
+func panesOfSession(s *Server, sid protocol.SessionID) []core.PaneID {
+	info, ok := s.ws.Session(core.SessionID(sid))
+	if !ok {
+		return nil
+	}
+	var out []core.PaneID
+	for _, tab := range info.Tabs {
+		out = append(out, tab.Root.Panes()...)
+	}
+	return out
+}
+
+func (s *Server) requestSnapshot(pane core.PaneID) {
+	if s.opts.NewWorker == nil {
+		return
+	}
+	g := s.nextGen.Add(1)
+	_ = s.sendWorker(pane, &protocol.WorkerSnapshotRequest{PaneID: protocol.PaneID(pane), Generation: g})
+}
+
+func (s *Server) broadcastToPane(pane core.PaneID, msg protocol.Message) {
+	info, ok := s.ws.Pane(pane)
+	if !ok {
+		return
+	}
+	s.broadcastToSession(protocol.SessionID(info.SessionID), msg)
+}
+
+func (s *Server) workerEvent(pane core.PaneID, ev protocol.PaneEvent) {
+	if ev.Kind == protocol.EventClipboard {
+		target := s.controllerForPane(pane)
+		if target == nil {
+			return
+		}
+		s.mu.Lock()
+		s.policyTarget[ev.RequestID] = pane
+		s.mu.Unlock()
+		_ = target.send(&protocol.PolicyRequest{RequestID: ev.RequestID, Event: ev})
+		return
+	}
+	if ev.Kind == protocol.EventTitle {
+		_ = s.ws.SetPaneTitle(pane, ev.Text)
+	}
+	s.broadcastToPane(pane, &protocol.Event{PaneID: protocol.PaneID(pane), Event: ev})
+}
+
+func (s *Server) controllerForPane(pane core.PaneID) *clientConn {
+	info, ok := s.ws.Pane(pane)
+	if !ok {
+		return nil
+	}
+	sess, ok := s.ws.Session(info.SessionID)
+	if !ok || sess.Controller == 0 {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, c := range s.conns {
+		_, coreID, mode := c.attachment()
+		if coreID == sess.Controller && mode == protocol.AttachController {
+			return c
+		}
+	}
+	return nil
+}
+
+func (s *Server) historyReply(pane core.PaneID, m *protocol.WorkerRows) {
+	msg := &protocol.PaneRows{PaneID: m.PaneID, RequestID: m.RequestID, History: m.History}
+	s.mu.Lock()
+	target, hasTarget := s.historyTarget[m.RequestID]
+	delete(s.historyTarget, m.RequestID)
+	var conn *clientConn
+	if hasTarget {
+		conn = s.conns[target]
+	}
+	s.mu.Unlock()
+	if hasTarget {
+		if conn != nil {
+			_ = conn.send(msg)
+		}
+		return
+	}
+	s.broadcastToPane(pane, msg)
+}
+
+func (c *clientConn) scrollRequest(m *protocol.PaneScrollRequest) error {
+	pane := core.PaneID(m.PaneID)
+	if _, ok := c.s.ws.Pane(pane); !ok {
+		return core.ErrPaneNotFound
+	}
+	req := protocol.RequestID(c.s.nextReq.Add(1))
+	c.s.mu.Lock()
+	c.s.historyTarget[req] = c.id
+	c.s.mu.Unlock()
+	return c.s.sendWorker(pane, &protocol.WorkerHistoryRequest{
+		PaneID: m.PaneID, RequestID: req, First: m.FirstDocRow, Count: m.MaxRows,
+	})
+}
+
+func (c *clientConn) policyReply(m *protocol.PolicyReply) error {
+	c.s.mu.Lock()
+	pane, ok := c.s.policyTarget[m.RequestID]
+	delete(c.s.policyTarget, m.RequestID)
+	c.s.mu.Unlock()
+	if !ok {
+		return nil
+	}
+	return c.s.sendWorker(pane, &protocol.WorkerPolicyReply{
+		RequestID: m.RequestID, Allowed: m.Allowed, Data: m.Data,
+	})
+}

@@ -1,0 +1,405 @@
+package protocol
+
+import (
+	"encoding/binary"
+	"fmt"
+	"io"
+	"sync"
+)
+
+// Wire framing constants.
+const (
+	// Magic marks the start of every HELLO payload. It is not a frame-level
+	// marker and is never sent before other message types.
+	Magic = "TERMIPC\x00"
+	// HeaderLen is the fixed frame header size: a u32 payload length followed
+	// by u8 type, u8 flags and two reserved bytes.
+	HeaderLen = 8
+	// MinFrameLen is the smallest valid payload length. It covers the type,
+	// flags and reserved bytes.
+	MinFrameLen = 4
+	// MaxFrame is the absolute cap on payload_len, including the type header.
+	// Larger terminal state is chunked into row or block frames.
+	MaxFrame uint32 = 4 << 20
+)
+
+// MessageType identifies a protocol message. The values are part of the
+// baseline and are frozen within a major version.
+type MessageType uint8
+
+// Message type registry. Client-to-core commands are grouped first, then
+// core-to-client messages.
+const (
+	// MessageInvalid is not a valid message type.
+	MessageInvalid MessageType = 0
+
+	// TypeHello opens a client/core handshake.
+	TypeHello MessageType = 1
+	// TypeHelloOK answers a HELLO.
+	TypeHelloOK MessageType = 2
+	// TypeListSessions requests session summaries.
+	TypeListSessions MessageType = 3
+	// TypeCreateSession creates a session with one pane.
+	TypeCreateSession MessageType = 4
+	// TypeAttach attaches this client to a session.
+	TypeAttach MessageType = 5
+	// TypeDetach detaches this client without touching the PTY.
+	TypeDetach MessageType = 6
+	// TypeCreateTab creates a tab with one pane.
+	TypeCreateTab MessageType = 7
+	// TypeSplitPane splits a pane.
+	TypeSplitPane MessageType = 8
+	// TypeClosePane closes a pane and its PTY.
+	TypeClosePane MessageType = 9
+	// TypeCloseTab closes a tab and its panes.
+	TypeCloseTab MessageType = 10
+	// TypeMovePane moves a pane to another tab. Optional in M6.1.
+	TypeMovePane MessageType = 11
+	// TypeSetRatio updates a split ratio.
+	TypeSetRatio MessageType = 12
+	// TypeSetActivePane selects the active pane of a session.
+	TypeSetActivePane MessageType = 13
+	// TypeSetController promotes a client to controller.
+	TypeSetController MessageType = 14
+	// TypeSetPaneSize resizes a pane's grid.
+	TypeSetPaneSize MessageType = 15
+	// TypePaneInput writes encoded input bytes to a pane.
+	TypePaneInput MessageType = 16
+	// TypePaneFocus reports pane focus.
+	TypePaneFocus MessageType = 17
+	// TypeSetQueryBaseline updates the controller's query baseline.
+	TypeSetQueryBaseline MessageType = 18
+	// TypePaneScrollRequest requests scrollback rows.
+	TypePaneScrollRequest MessageType = 19
+	// TypePolicyReply answers a POLICY_REQUEST.
+	TypePolicyReply MessageType = 20
+	// TypeShutdown ends sessions and exits the core.
+	TypeShutdown MessageType = 21
+	// TypeSetActiveTab selects the active tab of a session. It is numbered
+	// after the original command block so existing types stay frozen.
+	TypeSetActiveTab MessageType = 22
+
+	// TypeSessionList is the SESSION_LIST reply.
+	TypeSessionList MessageType = 30
+	// TypeAttached is the ATTACHED reply.
+	TypeAttached MessageType = 31
+	// TypeTopology is a full tab/pane tree update.
+	TypeTopology MessageType = 32
+	// TypePaneChanged reports pane liveness.
+	TypePaneChanged MessageType = 33
+	// TypePaneFull starts a full pane snapshot.
+	TypePaneFull MessageType = 34
+	// TypePaneDamage reports damaged rows.
+	TypePaneDamage MessageType = 35
+	// TypePaneRows carries row blocks.
+	TypePaneRows MessageType = 36
+	// TypePaneState carries cursor/mode/palette deltas.
+	TypePaneState MessageType = 37
+	// TypePaneHistory carries scrollback rows.
+	TypePaneHistory MessageType = 38
+	// TypeEvent carries a pane event.
+	TypeEvent MessageType = 39
+	// TypePolicyRequest asks the controller for a policy decision.
+	TypePolicyRequest MessageType = 40
+	// TypeSessionClosed reports that a session ended.
+	TypeSessionClosed MessageType = 41
+	// TypeError is a protocol or command failure.
+	TypeError MessageType = 42
+
+	// Core ↔ worker messages occupy the 64..80 block. It is deliberately
+	// disjoint from the client/core block above (1..42), so one registry can
+	// describe both directions without renumbering existing messages. Worker
+	// connections use the same framing and limit rules.
+
+	// TypeWorkerInit starts a pane worker and carries its session config.
+	TypeWorkerInit MessageType = 64
+	// TypeWorkerReady reports that the worker's PTY started.
+	TypeWorkerReady MessageType = 65
+	// TypeWorkerInput writes encoded input bytes to the worker's PTY.
+	TypeWorkerInput MessageType = 66
+	// TypeWorkerResize resizes the worker's grid and pixel dimensions.
+	TypeWorkerResize MessageType = 67
+	// TypeWorkerSnapshotRequest asks for a full pane snapshot.
+	TypeWorkerSnapshotRequest MessageType = 68
+	// TypeWorkerHistoryRequest asks for a page of scrollback rows.
+	TypeWorkerHistoryRequest MessageType = 69
+	// TypeWorkerPolicyReply answers an event that requested a policy decision.
+	TypeWorkerPolicyReply MessageType = 70
+	// TypeWorkerSetInterest turns the damage stream on or off.
+	TypeWorkerSetInterest MessageType = 71
+	// TypeWorkerShutdown asks the worker to close its PTY and exit.
+	TypeWorkerShutdown MessageType = 72
+	// TypeWorkerFull is a complete pane snapshot.
+	TypeWorkerFull MessageType = 73
+	// TypeWorkerDamage carries damaged visible rows and current state.
+	TypeWorkerDamage MessageType = 74
+	// TypeWorkerRows carries a history page or additional rows.
+	TypeWorkerRows MessageType = 75
+	// TypeWorkerState carries state with no row data.
+	TypeWorkerState MessageType = 76
+	// TypeWorkerEvent carries a terminal side effect for the core/client.
+	TypeWorkerEvent MessageType = 77
+	// TypeWorkerExit reports the child's exit status and signal.
+	TypeWorkerExit MessageType = 78
+	// TypeWorkerError reports a recoverable worker failure.
+	TypeWorkerError MessageType = 79
+	// TypeWorkerFatal reports a startup failure; the worker then exits.
+	TypeWorkerFatal MessageType = 80
+)
+
+// messageTypeNames maps a registered type to its protocol name. It is immutable
+// after package initialization.
+var messageTypeNames = map[MessageType]string{
+	TypeHello:                 "HELLO",
+	TypeHelloOK:               "HELLO_OK",
+	TypeListSessions:          "LIST_SESSIONS",
+	TypeCreateSession:         "CREATE_SESSION",
+	TypeAttach:                "ATTACH",
+	TypeDetach:                "DETACH",
+	TypeCreateTab:             "CREATE_TAB",
+	TypeSplitPane:             "SPLIT_PANE",
+	TypeClosePane:             "CLOSE_PANE",
+	TypeCloseTab:              "CLOSE_TAB",
+	TypeMovePane:              "MOVE_PANE",
+	TypeSetRatio:              "SET_RATIO",
+	TypeSetActivePane:         "SET_ACTIVE_PANE",
+	TypeSetActiveTab:          "SET_ACTIVE_TAB",
+	TypeSetController:         "SET_CONTROLLER",
+	TypeSetPaneSize:           "SET_PANE_SIZE",
+	TypePaneInput:             "PANE_INPUT",
+	TypePaneFocus:             "PANE_FOCUS",
+	TypeSetQueryBaseline:      "SET_QUERY_BASELINE",
+	TypePaneScrollRequest:     "PANE_SCROLL_REQUEST",
+	TypePolicyReply:           "POLICY_REPLY",
+	TypeShutdown:              "SHUTDOWN",
+	TypeSessionList:           "SESSION_LIST",
+	TypeAttached:              "ATTACHED",
+	TypeTopology:              "TOPOLOGY",
+	TypePaneChanged:           "PANE_CHANGED",
+	TypePaneFull:              "PANE_FULL",
+	TypePaneDamage:            "PANE_DAMAGE",
+	TypePaneRows:              "PANE_ROWS",
+	TypePaneState:             "PANE_STATE",
+	TypePaneHistory:           "PANE_HISTORY",
+	TypeEvent:                 "EVENT",
+	TypePolicyRequest:         "POLICY_REQUEST",
+	TypeSessionClosed:         "SESSION_CLOSED",
+	TypeError:                 "ERROR",
+	TypeWorkerInit:            "WORKER_INIT",
+	TypeWorkerReady:           "WORKER_READY",
+	TypeWorkerInput:           "WORKER_INPUT",
+	TypeWorkerResize:          "WORKER_RESIZE",
+	TypeWorkerSnapshotRequest: "WORKER_SNAPSHOT_REQUEST",
+	TypeWorkerHistoryRequest:  "WORKER_HISTORY_REQUEST",
+	TypeWorkerPolicyReply:     "WORKER_POLICY_REPLY",
+	TypeWorkerSetInterest:     "WORKER_SET_INTEREST",
+	TypeWorkerShutdown:        "WORKER_SHUTDOWN",
+	TypeWorkerFull:            "WORKER_FULL",
+	TypeWorkerDamage:          "WORKER_DAMAGE",
+	TypeWorkerRows:            "WORKER_ROWS",
+	TypeWorkerState:           "WORKER_STATE",
+	TypeWorkerEvent:           "WORKER_EVENT",
+	TypeWorkerExit:            "WORKER_EXIT",
+	TypeWorkerError:           "WORKER_ERROR",
+	TypeWorkerFatal:           "WORKER_FATAL",
+}
+
+// Valid reports whether the type is registered in the protocol.
+func (t MessageType) Valid() bool {
+	_, ok := messageTypeNames[t]
+	return ok
+}
+
+// String returns the protocol name of the message type, or a numeric value for
+// an unregistered type.
+func (t MessageType) String() string {
+	if name, ok := messageTypeNames[t]; ok {
+		return name
+	}
+	return fmt.Sprintf("MessageType(%d)", uint8(t))
+}
+
+// Message is a protocol payload with a stable message type. Encode returns the
+// payload only; the frame header is added by [Writer].
+type Message interface {
+	// Type returns the message type this payload travels in.
+	Type() MessageType
+	// Encode serializes the payload. The result is bounded by the caller's
+	// frame limit when written.
+	Encode() ([]byte, error)
+}
+
+// Frame is one decoded wire frame. Flags is always zero for a frame accepted by
+// [Reader], because non-zero flags and reserved bytes are rejected.
+type Frame struct {
+	// Type is the message type.
+	Type MessageType
+	// Flags is the flags byte. It must be zero.
+	Flags uint8
+	// Payload is the message payload without the type header.
+	Payload []byte
+}
+
+// Reader reads frames from a stream. It is not safe for concurrent use.
+type Reader struct {
+	r            io.Reader
+	maxFrame     uint32
+	allowUnknown bool
+}
+
+// NewReader returns a Reader that enforces the frame limit in limits. A zero or
+// over-large limit is clamped to [MaxFrame].
+func NewReader(r io.Reader, limits Limits) *Reader {
+	return &Reader{r: r, maxFrame: effectiveMaxFrame(limits.MaxFrame)}
+}
+
+// SetAllowUnknownTypes controls whether an unregistered message type is
+// accepted. It is false by default, because an unknown type is a protocol
+// error; it exists for diagnostics and forward-compatible probes.
+func (r *Reader) SetAllowUnknownTypes(allow bool) { r.allowUnknown = allow }
+
+// MaxFrame returns the frame limit this Reader enforces.
+func (r *Reader) MaxFrame() uint32 { return r.maxFrame }
+
+// ReadFrame reads the next frame. A clean end of stream returns io.EOF. Short
+// headers and bodies return an error wrapping [ErrTruncatedFrame]; an
+// out-of-range length returns [ErrFrameTooLarge]; non-zero flags or reserved
+// bytes return [ErrMalformedFrame]; an unregistered type returns
+// [ErrUnknownMessage] unless unknown types were allowed.
+func (r *Reader) ReadFrame() (Frame, error) {
+	var header [HeaderLen]byte
+
+	if _, err := io.ReadFull(r.r, header[:4]); err != nil {
+		if err == io.EOF {
+			return Frame{}, io.EOF
+		}
+		if err == io.ErrUnexpectedEOF {
+			return Frame{}, fmt.Errorf("%w: length header", ErrTruncatedFrame)
+		}
+		return Frame{}, fmt.Errorf("protocol: read frame length: %w", err)
+	}
+
+	length := binary.LittleEndian.Uint32(header[:4])
+	if length < MinFrameLen {
+		return Frame{}, fmt.Errorf("%w: length %d below minimum %d", ErrMalformedFrame, length, MinFrameLen)
+	}
+	if length > r.maxFrame {
+		return Frame{}, fmt.Errorf("%w: length %d exceeds limit %d", ErrFrameTooLarge, length, r.maxFrame)
+	}
+
+	if _, err := io.ReadFull(r.r, header[4:]); err != nil {
+		if err == io.EOF || err == io.ErrUnexpectedEOF {
+			return Frame{}, fmt.Errorf("%w: type header", ErrTruncatedFrame)
+		}
+		return Frame{}, fmt.Errorf("protocol: read frame type: %w", err)
+	}
+
+	flags := header[5]
+	if flags != 0 || header[6] != 0 || header[7] != 0 {
+		return Frame{}, fmt.Errorf("%w: flags or reserved bytes set", ErrMalformedFrame)
+	}
+
+	messageType := MessageType(header[4])
+	if !r.allowUnknown && !messageType.Valid() {
+		return Frame{}, fmt.Errorf("%w: %d", ErrUnknownMessage, uint8(messageType))
+	}
+
+	payload := make([]byte, int(length-MinFrameLen))
+	if _, err := io.ReadFull(r.r, payload); err != nil {
+		if err == io.EOF || err == io.ErrUnexpectedEOF {
+			return Frame{}, fmt.Errorf("%w: body", ErrTruncatedFrame)
+		}
+		return Frame{}, fmt.Errorf("protocol: read frame body: %w", err)
+	}
+
+	return Frame{Type: messageType, Flags: flags, Payload: payload}, nil
+}
+
+// ReadMessage reads one frame and decodes its payload with [DecodeMessage].
+func (r *Reader) ReadMessage() (Message, error) {
+	frame, err := r.ReadFrame()
+	if err != nil {
+		return nil, err
+	}
+	return DecodeMessage(frame.Type, frame.Payload)
+}
+
+// Writer writes frames to a stream. It serializes whole frames, so concurrent
+// callers cannot interleave a header and payload.
+type Writer struct {
+	mu       sync.Mutex
+	w        io.Writer
+	maxFrame uint32
+}
+
+// NewWriter returns a Writer that respects the peer's frame limit. A zero or
+// over-large limit is clamped to [MaxFrame].
+func NewWriter(w io.Writer, limits Limits) *Writer {
+	return &Writer{w: w, maxFrame: effectiveMaxFrame(limits.MaxFrame)}
+}
+
+// MaxFrame returns the frame limit this Writer enforces.
+func (w *Writer) MaxFrame() uint32 { return w.maxFrame }
+
+// WriteFrame writes one frame with zero flags and reserved bytes. It rejects an
+// unregistered type and a payload that would exceed the frame limit.
+func (w *Writer) WriteFrame(messageType MessageType, payload []byte) error {
+	if !messageType.Valid() {
+		return fmt.Errorf("%w: %d", ErrUnknownMessage, uint8(messageType))
+	}
+	frameLen := uint64(len(payload)) + MinFrameLen
+	if frameLen > uint64(w.maxFrame) {
+		return fmt.Errorf("%w: length %d exceeds limit %d", ErrFrameTooLarge, frameLen, w.maxFrame)
+	}
+
+	var header [HeaderLen]byte
+	binary.LittleEndian.PutUint32(header[:4], uint32(frameLen))
+	header[4] = byte(messageType)
+
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if err := writeFull(w.w, header[:]); err != nil {
+		return fmt.Errorf("protocol: write frame header: %w", err)
+	}
+	if err := writeFull(w.w, payload); err != nil {
+		return fmt.Errorf("protocol: write frame payload: %w", err)
+	}
+	return nil
+}
+
+// WriteMessage encodes and writes a message.
+func (w *Writer) WriteMessage(m Message) error {
+	if m == nil {
+		return ErrNilMessage
+	}
+	payload, err := m.Encode()
+	if err != nil {
+		return err
+	}
+	return w.WriteFrame(m.Type(), payload)
+}
+
+// effectiveMaxFrame clamps a peer limit to the absolute frame cap.
+func effectiveMaxFrame(limit uint32) uint32 {
+	if limit == 0 || limit > MaxFrame {
+		return MaxFrame
+	}
+	return limit
+}
+
+// writeFull writes all of b, handling short writes from the underlying stream.
+func writeFull(w io.Writer, b []byte) error {
+	for len(b) > 0 {
+		n, err := w.Write(b)
+		if n > 0 {
+			b = b[n:]
+		}
+		if err != nil {
+			return err
+		}
+		if n == 0 {
+			return io.ErrShortWrite
+		}
+	}
+	return nil
+}

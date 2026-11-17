@@ -1,0 +1,601 @@
+// Package server hosts the local core: it accepts authenticated UI clients,
+// owns the workspace topology and dispatches TERM-IPC/1 commands. Pane worker
+// processes and snapshot streaming are layered on top of this server.
+package server
+
+import (
+	"errors"
+	"fmt"
+	"log/slog"
+	"net"
+	"path/filepath"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/kiltum/term/internal/core"
+	"github.com/kiltum/term/internal/protocol"
+	"github.com/kiltum/term/internal/transport"
+)
+
+// Options configures the local core server.
+type Options struct {
+	// Path is the Unix socket path. Empty uses transport.SocketPath.
+	Path string
+	// CoreVersion is a diagnostic string sent in HELLO_OK.
+	CoreVersion string
+	// Session is the session/worker configuration passed to new panes.
+	Session protocol.WorkerSessionConfig
+	// NewWorker starts one pane worker. Nil leaves panes in the starting state
+	// (used by headless topology tests and before the production factory is
+	// wired).
+	NewWorker func(paneID protocol.PaneID, grid protocol.GridSize, cell protocol.CellSize, cfg protocol.WorkerSessionConfig) (Worker, error)
+}
+
+// Server is one per-user core. It owns the workspace and the local socket.
+type Server struct {
+	opts Options
+	ws   *core.Workspace
+
+	ln   *net.UnixListener
+	lock *transport.Lock
+
+	mu      sync.Mutex
+	conns   map[protocol.ClientID]*clientConn
+	nextID  atomic.Uint64
+	nextReq atomic.Uint64
+	nextGen atomic.Uint64
+	closed  bool
+	done    chan struct{}
+	once    sync.Once
+
+	workers       map[core.PaneID]*workerSlot
+	workerWG      sync.WaitGroup
+	historyTarget map[protocol.RequestID]protocol.ClientID
+	policyTarget  map[protocol.RequestID]core.PaneID
+}
+
+// Start acquires the runtime lock, creates the Unix listener and begins
+// accepting clients. A live core at the same path returns transport.ErrInUse.
+func Start(opts Options) (*Server, error) {
+	path := opts.Path
+	if path == "" {
+		var err error
+		path, err = transport.SocketPath()
+		if err != nil {
+			return nil, err
+		}
+	}
+	dir := filepath.Dir(path)
+	lock, err := transport.AcquireLock(dir)
+	if err != nil {
+		return nil, err
+	}
+	ln, err := transport.Listen(path)
+	if err != nil {
+		_ = lock.Close()
+		return nil, err
+	}
+	if opts.CoreVersion == "" {
+		opts.CoreVersion = "dev"
+	}
+	s := &Server{
+		opts:          opts,
+		ws:            core.NewWorkspace(),
+		ln:            ln,
+		lock:          lock,
+		conns:         make(map[protocol.ClientID]*clientConn),
+		done:          make(chan struct{}),
+		workers:       make(map[core.PaneID]*workerSlot),
+		historyTarget: make(map[protocol.RequestID]protocol.ClientID),
+		policyTarget:  make(map[protocol.RequestID]core.PaneID),
+	}
+	go s.acceptLoop()
+	return s, nil
+}
+
+// Done closes when the server has shut down.
+func (s *Server) Done() <-chan struct{} { return s.done }
+
+// Workspace exposes the topology for tests and the worker supervisor.
+func (s *Server) Workspace() *core.Workspace { return s.ws }
+
+// Close stops accepting, detaches clients and releases the socket and lock.
+func (s *Server) Close() error {
+	var err error
+	s.once.Do(func() {
+		s.mu.Lock()
+		s.closed = true
+		conns := make([]*clientConn, 0, len(s.conns))
+		for _, c := range s.conns {
+			conns = append(conns, c)
+		}
+		s.conns = map[protocol.ClientID]*clientConn{}
+		s.mu.Unlock()
+
+		if s.ln != nil {
+			err = s.ln.Close()
+		}
+		for _, c := range conns {
+			_ = c.Close()
+		}
+		s.stopAllWorkers()
+		if s.lock != nil {
+			if lerr := s.lock.Close(); err == nil {
+				err = lerr
+			}
+		}
+		close(s.done)
+	})
+	return err
+}
+
+func (s *Server) acceptLoop() {
+	for {
+		conn, err := s.ln.AcceptUnix()
+		if err != nil {
+			s.mu.Lock()
+			closed := s.closed
+			s.mu.Unlock()
+			if closed {
+				return
+			}
+			slog.Warn("core accept", "err", err)
+			continue
+		}
+		if err := transport.CheckPeer(conn); err != nil {
+			slog.Warn("core peer rejected", "err", err)
+			_ = conn.Close()
+			continue
+		}
+		go s.serveConn(conn)
+	}
+}
+
+type clientConn struct {
+	s  *Server
+	nc *net.UnixConn
+	r  *protocol.Reader
+	w  *protocol.Writer
+
+	id    protocol.ClientID
+	mu    sync.RWMutex
+	core  core.ClientID
+	sid   protocol.SessionID
+	mode  protocol.AttachMode
+	hello protocol.Hello
+}
+
+func (s *Server) serveConn(nc *net.UnixConn) {
+	c := &clientConn{s: s, nc: nc}
+	if err := c.handshake(); err != nil {
+		slog.Debug("core handshake", "err", err)
+		_ = nc.Close()
+		return
+	}
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		_ = nc.Close()
+		return
+	}
+	s.conns[c.id] = c
+	s.mu.Unlock()
+	defer s.dropConn(c)
+
+	for {
+		msg, err := c.r.ReadMessage()
+		if err != nil {
+			if !errors.Is(err, net.ErrClosed) {
+				slog.Debug("core client read", "err", err)
+			}
+			return
+		}
+		if err := c.handle(msg); err != nil {
+			if errors.Is(err, errCloseConn) {
+				return
+			}
+			var perr *protocol.Error
+			if errors.As(err, &perr) {
+				_ = c.send(perr)
+				continue
+			}
+			_ = c.send(&protocol.Error{Code: codeFor(err), Message: err.Error()})
+		}
+	}
+}
+
+var errCloseConn = errors.New("close connection")
+
+func (c *clientConn) handshake() error {
+	_ = c.nc.SetDeadline(time.Now().Add(5 * time.Second))
+	c.r = protocol.NewReader(c.nc, protocol.DefaultLimits())
+	c.w = protocol.NewWriter(c.nc, protocol.DefaultLimits())
+	first, err := c.r.ReadMessage()
+	if err != nil {
+		return err
+	}
+	hello, ok := first.(*protocol.Hello)
+	if !ok {
+		return fmt.Errorf("expected HELLO, got %s", first.Type())
+	}
+	neg, err := protocol.Negotiate(
+		protocol.Advertisement{Major: hello.Major, Minor: hello.Minor, Features: hello.Features},
+		protocol.Advertisement{Major: protocol.MajorVersion, Minor: protocol.MinorVersion},
+	)
+	if err != nil {
+		return err
+	}
+	_ = neg
+	c.hello = *hello
+	c.id = protocol.ClientID(c.s.nextID.Add(1))
+	c.w = protocol.NewWriter(c.nc, hello.Limits)
+	sessions := summaries(c.s.ws.Sessions())
+	okMsg := &protocol.HelloOK{
+		Major:       protocol.MajorVersion,
+		Minor:       protocol.MinorVersion,
+		Limits:      protocol.DefaultLimits(),
+		CoreVersion: c.s.opts.CoreVersion,
+		ClientID:    c.id,
+		Sessions:    sessions,
+	}
+	if err := c.w.WriteMessage(okMsg); err != nil {
+		return err
+	}
+	_ = c.nc.SetDeadline(time.Time{})
+	return nil
+}
+
+func (c *clientConn) send(m protocol.Message) error {
+	return c.w.WriteMessage(m)
+}
+
+// Close closes the underlying client socket. The serve loop reaps the
+// connection and its core attachment.
+func (c *clientConn) Close() error { return c.nc.Close() }
+
+func (c *clientConn) attachment() (protocol.SessionID, core.ClientID, protocol.AttachMode) {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.sid, c.core, c.mode
+}
+
+func (c *clientConn) setAttachment(sid protocol.SessionID, coreID core.ClientID, mode protocol.AttachMode) {
+	c.mu.Lock()
+	c.sid, c.core, c.mode = sid, coreID, mode
+	c.mu.Unlock()
+}
+
+func (s *Server) dropConn(c *clientConn) {
+	s.mu.Lock()
+	delete(s.conns, c.id)
+	s.mu.Unlock()
+	sid, coreID, _ := c.attachment()
+	if coreID != 0 && sid != 0 {
+		if err := s.ws.DetachClient(coreID); err != nil {
+			slog.Debug("core detach client", "err", err)
+		}
+	}
+	_ = c.nc.Close()
+}
+
+func (c *clientConn) handle(msg protocol.Message) error {
+	s := c.s
+	switch m := msg.(type) {
+	case *protocol.ListSessions:
+		return c.send(&protocol.SessionList{Sessions: summaries(s.ws.Sessions())})
+	case *protocol.CreateSession:
+		return c.createSession(m)
+	case *protocol.Attach:
+		return c.attach(m)
+	case *protocol.Detach:
+		c.detach()
+		return nil
+	case *protocol.CreateTab:
+		return c.createTab(m)
+	case *protocol.SplitPane:
+		return c.splitPane(m)
+	case *protocol.ClosePane:
+		return c.closePane(m)
+	case *protocol.CloseTab:
+		return c.closeTab(m)
+	case *protocol.SetRatio:
+		if err := c.ensureController(); err != nil {
+			return err
+		}
+		if err := s.ws.SetRatio(core.NodeID(m.NodeID), float64(m.Ratio)/10000); err != nil {
+			return err
+		}
+		return c.broadcastTopology(c.sessionID())
+	case *protocol.SetActiveTab:
+		if err := c.ensureController(); err != nil {
+			return err
+		}
+		if err := s.ws.SetActiveTab(core.TabID(m.TabID)); err != nil {
+			return err
+		}
+		return c.broadcastTopology(c.sessionID())
+	case *protocol.SetActivePane:
+		if err := c.ensureController(); err != nil {
+			return err
+		}
+		if err := s.ws.SetActivePane(core.PaneID(m.PaneID)); err != nil {
+			return err
+		}
+		return c.broadcastTopology(c.sessionID())
+	case *protocol.SetController:
+		return c.setController(m)
+	case *protocol.SetPaneSize:
+		if err := c.ensureController(); err != nil {
+			return err
+		}
+		return s.sendWorker(core.PaneID(m.PaneID), &protocol.WorkerResize{
+			PaneID: m.PaneID, Cols: m.Cols, Rows: m.Rows, CellPx: m.CellPx,
+		})
+	case *protocol.PaneInput:
+		if err := c.ensureController(); err != nil {
+			return err
+		}
+		return s.sendWorker(core.PaneID(m.PaneID), &protocol.WorkerInput{PaneID: m.PaneID, Data: m.Data})
+	case *protocol.PaneFocus:
+		return nil
+	case *protocol.Shutdown:
+		go func() { _ = s.Close() }()
+		return errCloseConn
+	case *protocol.SetQueryBaseline:
+		// Query baseline belongs to the worker once it exists.
+		return nil
+	case *protocol.PaneScrollRequest:
+		return c.scrollRequest(m)
+	case *protocol.PolicyReply:
+		return c.policyReply(m)
+	default:
+		return &protocol.Error{Code: protocol.CodeUnsupportedMessage, Message: "unsupported message"}
+	}
+}
+
+func (c *clientConn) ensureController() error {
+	_, coreID, mode := c.attachment()
+	if coreID == 0 || mode != protocol.AttachController {
+		return &protocol.Error{Code: protocol.CodeNotController, Message: "client is not the session controller"}
+	}
+	return nil
+}
+
+func (c *clientConn) createSession(m *protocol.CreateSession) error {
+	s := c.s
+	c.detach()
+	sid, pid, err := s.ws.CreateSession(m.Name)
+	if err != nil {
+		return err
+	}
+	coreID, err := s.ws.AttachClient(sid, c.hello.ClientName, modeToCore(c.hello.AttachMode))
+	if err != nil {
+		return err
+	}
+	c.setAttachment(protocol.SessionID(sid), coreID, c.hello.AttachMode)
+	if err := s.startWorker(pid, m.Grid, m.CellPx); err != nil {
+		return err
+	}
+	info, ok := s.ws.Session(sid)
+	if !ok {
+		return core.ErrSessionNotFound
+	}
+	return c.send(attached(info))
+}
+
+func (c *clientConn) attach(m *protocol.Attach) error {
+	s := c.s
+	c.detach()
+	sid := core.SessionID(m.SessionID)
+	coreID, err := s.ws.AttachClient(sid, c.hello.ClientName, modeToCore(m.Mode))
+	if err != nil {
+		return err
+	}
+	c.setAttachment(m.SessionID, coreID, m.Mode)
+	for _, pane := range panesOfSession(s, protocol.SessionID(sid)) {
+		_ = s.sendWorker(pane, &protocol.WorkerSetInterest{PaneID: protocol.PaneID(pane), WantDamage: true})
+	}
+	info, ok := s.ws.Session(sid)
+	if !ok {
+		_ = s.ws.DetachClient(coreID)
+		return core.ErrSessionNotFound
+	}
+	if err := c.send(attached(info)); err != nil {
+		return err
+	}
+	for _, pane := range panesOfSession(s, m.SessionID) {
+		_ = s.sendWorker(pane, &protocol.WorkerSetInterest{PaneID: protocol.PaneID(pane), WantDamage: true})
+		s.requestSnapshot(pane)
+	}
+	return nil
+}
+
+func (c *clientConn) detach() {
+	sid, coreID, _ := c.attachment()
+	if coreID != 0 {
+		_ = c.s.ws.DetachClient(coreID)
+	}
+	if sid != 0 {
+		for _, pane := range panesOfSession(c.s, sid) {
+			_ = c.s.sendWorker(pane, &protocol.WorkerSetInterest{PaneID: protocol.PaneID(pane), WantDamage: false})
+		}
+	}
+	c.setAttachment(0, 0, c.hello.AttachMode)
+}
+
+func (c *clientConn) createTab(m *protocol.CreateTab) error {
+	if err := c.ensureController(); err != nil {
+		return err
+	}
+	_, pid, err := c.s.ws.CreateTab(core.SessionID(m.SessionID))
+	if err != nil {
+		return err
+	}
+	if err := c.s.startWorker(pid, c.hello.Grid, c.hello.CellPx); err != nil {
+		return err
+	}
+	return c.broadcastTopology(m.SessionID)
+}
+
+func (c *clientConn) splitPane(m *protocol.SplitPane) error {
+	if err := c.ensureController(); err != nil {
+		return err
+	}
+	info, ok := c.s.ws.Pane(core.PaneID(m.PaneID))
+	if !ok {
+		return core.ErrPaneNotFound
+	}
+	dir := core.SplitRight
+	if m.Direction == protocol.SplitDown {
+		dir = core.SplitDown
+	}
+	pid, _, err := c.s.ws.SplitPane(core.PaneID(m.PaneID), dir)
+	if err != nil {
+		return err
+	}
+	if err := c.s.startWorker(pid, c.hello.Grid, c.hello.CellPx); err != nil {
+		return err
+	}
+	return c.broadcastTopology(protocol.SessionID(info.SessionID))
+}
+
+func (c *clientConn) closePane(m *protocol.ClosePane) error {
+	if err := c.ensureController(); err != nil {
+		return err
+	}
+	info, ok := c.s.ws.Pane(core.PaneID(m.PaneID))
+	if !ok {
+		return core.ErrPaneNotFound
+	}
+	sid := protocol.SessionID(info.SessionID)
+	c.s.stopWorker(core.PaneID(m.PaneID))
+	closed, err := c.s.ws.ClosePane(core.PaneID(m.PaneID))
+	if err != nil {
+		return err
+	}
+	if closed {
+		c.sessionClosed(sid)
+		c.maybeExit()
+		return nil
+	}
+	return c.broadcastTopology(sid)
+}
+
+func (c *clientConn) closeTab(m *protocol.CloseTab) error {
+	if err := c.ensureController(); err != nil {
+		return err
+	}
+	info, ok := c.s.ws.Tab(core.TabID(m.TabID))
+	if !ok {
+		return core.ErrTabNotFound
+	}
+	sid := protocol.SessionID(info.SessionID)
+	for _, pid := range info.Root.Panes() {
+		c.s.stopWorker(pid)
+	}
+	closed, err := c.s.ws.CloseTab(core.TabID(m.TabID))
+	if err != nil {
+		return err
+	}
+	if closed {
+		c.sessionClosed(sid)
+		c.maybeExit()
+		return nil
+	}
+	return c.broadcastTopology(sid)
+}
+
+func (c *clientConn) setController(m *protocol.SetController) error {
+	if err := c.ensureController(); err != nil {
+		return err
+	}
+	sid, _, _ := c.attachment()
+	if sid == 0 {
+		return core.ErrSessionNotFound
+	}
+	c.s.mu.Lock()
+	target := c.s.conns[m.ClientID]
+	c.s.mu.Unlock()
+	if target == nil {
+		return core.ErrClientNotFound
+	}
+	_, targetCore, _ := target.attachment()
+	if targetCore == 0 {
+		return core.ErrClientNotFound
+	}
+	return c.s.ws.SetController(core.SessionID(sid), targetCore)
+}
+
+func (c *clientConn) sessionID() protocol.SessionID {
+	sid, _, _ := c.attachment()
+	return sid
+}
+
+func (c *clientConn) broadcastTopology(sid protocol.SessionID) error {
+	info, ok := c.s.ws.Session(core.SessionID(sid))
+	if !ok {
+		return nil
+	}
+	msg := topology(info)
+	c.s.mu.Lock()
+	conns := make([]*clientConn, 0, len(c.s.conns))
+	for _, other := range c.s.conns {
+		conns = append(conns, other)
+	}
+	c.s.mu.Unlock()
+	for _, other := range conns {
+		if other.sessionID() != sid {
+			continue
+		}
+		if err := other.send(&msg); err != nil {
+			slog.Debug("core topology send", "err", err)
+		}
+	}
+	return nil
+}
+
+func (c *clientConn) maybeExit() {
+	if !c.s.ws.Empty() {
+		return
+	}
+	go func() { _ = c.s.Close() }()
+}
+
+func (c *clientConn) sessionClosed(sid protocol.SessionID) {
+	msg := &protocol.SessionClosed{SessionID: sid, Reason: "session ended"}
+	c.s.mu.Lock()
+	conns := make([]*clientConn, 0, len(c.s.conns))
+	for _, other := range c.s.conns {
+		conns = append(conns, other)
+	}
+	c.s.mu.Unlock()
+	for _, other := range conns {
+		if other.sessionID() != sid {
+			continue
+		}
+		_ = other.send(msg)
+		other.setAttachment(0, 0, other.hello.AttachMode)
+	}
+}
+
+func modeToCore(m protocol.AttachMode) core.AttachMode {
+	if m == protocol.AttachObserver {
+		return core.AttachObserver
+	}
+	return core.AttachController
+}
+
+func codeFor(err error) protocol.ErrorCode {
+	switch {
+	case errors.Is(err, core.ErrSessionNotFound), errors.Is(err, core.ErrPaneNotFound),
+		errors.Is(err, core.ErrTabNotFound), errors.Is(err, core.ErrClientNotFound):
+		return protocol.CodeNotFound
+	case errors.Is(err, core.ErrControllerExists), errors.Is(err, core.ErrClientNotAttached):
+		return protocol.CodeNotController
+	case errors.Is(err, protocol.ErrUnsupportedPayload), errors.Is(err, protocol.ErrUnknownMessage):
+		return protocol.CodeUnsupportedMessage
+	default:
+		return protocol.CodeBadRequest
+	}
+}

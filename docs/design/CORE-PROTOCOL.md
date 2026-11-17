@@ -216,7 +216,7 @@ Client → core:
 | Message | Fields | Notes |
 |---|---|---|
 | `LIST_SESSIONS` | — | returns summaries |
-| `CREATE_SESSION` | name, initial grid/cell size | core starts one pane with server session config |
+| `CREATE_SESSION` | name, initial grid/cell size | core starts one pane with server session config and attaches the caller as controller; replies `ATTACHED` |
 | `ATTACH` | session_id, attach_mode, grid/cell size, query_baseline? | reply `ATTACHED` + snapshots |
 | `DETACH` | — | closes this client's attachment; no PTY impact |
 | `CREATE_TAB` | session_id | core creates a tab with one pane |
@@ -240,8 +240,8 @@ Core → client:
 | Message | Fields | Notes |
 |---|---|---|
 | `SESSION_LIST` | summaries | includes attached controller count |
-| `ATTACHED` | session_id, topology, pane IDs | then full snapshots |
-| `TOPOLOGY` | full tab/pane tree, ratios, active | on change |
+| `ATTACHED` | session_id, tabs, active_tab, pane IDs | then full snapshots |
+| `TOPOLOGY` | session_id, tabs, active_tab | on change |
 | `PANE_CHANGED` | pane_id, state running/exited/crashed, exit code | liveness |
 | `PANE_FULL` | pane_id, snapshot block(s) | full state on attach/resync |
 | `PANE_DAMAGE` | pane_id, rows, cursor/modes flags | damaged rows follow in `PANE_ROWS` |
@@ -260,6 +260,10 @@ them.
 ## 6. Pane snapshots
 
 ### Full snapshot
+
+A `Tab { id, root, active_pane }` wraps one split tree. `root` is the
+`TopologyNode` tree for that tab; `active_tab` selects the visible one. A
+session always has at least one tab.
 
 ```text
 PANE_FULL {

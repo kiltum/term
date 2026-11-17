@@ -1,7 +1,10 @@
 # Architecture — M6 headless core and clients
 
-> **Status: target design (M6), not implemented.** The current tree still runs
-> the v1 in-process architecture. That implementation is preserved in
+> **Status: M6 foundation implemented; UI cutover pending.** The new
+> protocol, core workspace, transport, pane worker process, server and client
+> mirror exist and have headless integration tests. The default `term` UI still
+> runs the v1 in-process architecture until the client UI is cut over. The v1
+> implementation is preserved in
 > [archive/ARCHITECTURE-v1-in-process.md](archive/ARCHITECTURE-v1-in-process.md)
 > for parser, renderer, snapshot, image and configuration details that M6
 > reuses. This document is the review target for the rewrite; see

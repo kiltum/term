@@ -35,6 +35,13 @@ candidates tagged `-rc.N`.
 
 ### Changed
 
+- The M6 headless architecture now has implemented foundations: local
+  transport, TERM-IPC/1 protocol with feature negotiation and pane snapshots,
+  pure workspace topology, per-pane worker processes, core server, client
+  connection/mirror and hidden `__core`/`__worker` roles. Headless
+  core→worker→client tests pass. The default window still uses the v1
+  in-process path until the UI client is cut over.
+
 - Documented the M6 target architecture: a headless per-user core, one worker
   process per pane and UI clients that render a session with their own fonts,
   theme and policy. The proposal keeps session/worker config, client config and
