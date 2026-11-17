@@ -351,6 +351,24 @@ manager behavior only show up interactively.
   subset into `vt/testdata` with provenance before claiming conformance.
 - `libvterm` tests target its own C API and are not directly reusable.
 
+## M6 implementation foundations (in tree)
+
+The design is moving into code. These packages exist now and are covered
+independently; they are not wired into `cmd/term` yet.
+
+- `internal/transport` — private runtime dir, Unix socket, stale cleanup,
+  same-UID peer credentials and the single-core lock.
+- `internal/protocol` — TERM-IPC/1 framing/handshake/feature negotiation,
+  topology and baseline messages; snapshot/worker codecs are a later layer.
+- `internal/core` — pure workspace topology/liveness/attach model.
+- `internal/client` — pane mirror implementing renderer/selection/search
+  sources, plus the core connection handshake.
+- `internal/worker` — headless PTY + vt.Screen pane, full/damage frames,
+  history pages and events.
+- `vt` now tracks application-set palette/default colors, cursor style and
+  blink separately from client defaults (`TestColorOverrides*`,
+  `TestCursorOverrides`).
+
 ## M6 core/client architecture tests (planned)
 
 Before the rewrite cutover, the design in [ARCHITECTURE.md](ARCHITECTURE.md) and
