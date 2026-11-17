@@ -131,6 +131,7 @@ func main() {
 			fmt.Fprintf(os.Stderr, "term: %v\n", err)
 			os.Exit(1)
 		}
+		opts.NewWindow = func(string) { go startClientProcess(*configPath) }
 		if err := clientui.Run(clientui.Options{CorePath: corePath, UI: opts}); err != nil {
 			fmt.Fprintf(os.Stderr, "term: %v\n", err)
 			os.Exit(1)
@@ -811,6 +812,26 @@ func shellCommand(execCmd string, execArgs []string, cfg config.Shell) (string, 
 		}
 	}
 	return prog, append([]string(nil), cfg.Args...)
+}
+
+// startClientProcess opens another client window as a separate process. The
+// new process attaches to the same core (or creates a session if the existing
+// ones are controlled), so it does not need the old window group machinery.
+func startClientProcess(configPath string) {
+	exe, err := os.Executable()
+	if err != nil {
+		return
+	}
+	args := []string{}
+	if configPath != "" {
+		args = append(args, "-config", configPath)
+	}
+	cmd := exec.Command(exe, args...)
+	if err := cmd.Start(); err != nil {
+		slog.Debug("new window", "err", err)
+		return
+	}
+	_ = cmd.Process.Release()
 }
 
 // runCore is the hidden headless-core role. It loads only session/worker

@@ -123,29 +123,46 @@ func normalizeOptions(o ui.Options) ui.Options {
 // are returned so the caller can replay them once the topology exists.
 func attachSession(conn *client.Conn, hello protocol.Hello) (*protocol.Attached, []protocol.Message, error) {
 	ok := conn.HelloOK()
-	if len(ok.Sessions) > 0 {
-		sid := ok.Sessions[len(ok.Sessions)-1].ID
-		if err := conn.Send(&protocol.Attach{
-			SessionID:     sid,
-			Mode:          protocol.AttachController,
-			Grid:          hello.Grid,
-			CellPx:        hello.CellPx,
-			QueryBaseline: hello.QueryBaseline,
-		}); err != nil {
-			return nil, nil, fmt.Errorf("clientui: attach: %w", err)
-		}
-	} else {
-		if err := conn.Send(&protocol.CreateSession{
-			Name:   "term",
-			Grid:   hello.Grid,
-			CellPx: hello.CellPx,
-		}); err != nil {
-			return nil, nil, fmt.Errorf("clientui: create session: %w", err)
+	sid := protocol.SessionID(0)
+	for i := len(ok.Sessions) - 1; i >= 0; i-- {
+		if ok.Sessions[i].Controllers == 0 {
+			sid = ok.Sessions[i].ID
+			break
 		}
 	}
+	if sid == 0 {
+		return createAttached(conn, hello)
+	}
+	if err := conn.Send(&protocol.Attach{
+		SessionID:     sid,
+		Mode:          protocol.AttachController,
+		Grid:          hello.Grid,
+		CellPx:        hello.CellPx,
+		QueryBaseline: hello.QueryBaseline,
+	}); err != nil {
+		return nil, nil, fmt.Errorf("clientui: attach: %w", err)
+	}
+	attached, pending, err := waitAttached(conn)
+	if err == nil {
+		return attached, pending, nil
+	}
+	var perr *protocol.Error
+	if errors.As(err, &perr) && perr.Code == protocol.CodeNotController {
+		// Another window won the controller slot; open a new session rather
+		// than refusing to start.
+		return createAttached(conn, hello)
+	}
+	return nil, nil, err
+}
 
-	// ATTACHED is the core's direct reply; pane snapshots may follow or, when a
-	// worker is fast, arrive first.
+func createAttached(conn *client.Conn, hello protocol.Hello) (*protocol.Attached, []protocol.Message, error) {
+	if err := conn.Send(&protocol.CreateSession{Name: "term", Grid: hello.Grid, CellPx: hello.CellPx}); err != nil {
+		return nil, nil, fmt.Errorf("clientui: create session: %w", err)
+	}
+	return waitAttached(conn)
+}
+
+func waitAttached(conn *client.Conn) (*protocol.Attached, []protocol.Message, error) {
 	var pending []protocol.Message
 	for i := 0; i < 16; i++ {
 		m, err := conn.Read()
@@ -156,7 +173,7 @@ func attachSession(conn *client.Conn, hello protocol.Hello) (*protocol.Attached,
 		case *protocol.Attached:
 			return m, pending, nil
 		case *protocol.Error:
-			return nil, nil, fmt.Errorf("clientui: core rejected attach: %s", m.Message)
+			return nil, nil, m
 		default:
 			pending = append(pending, m)
 		}

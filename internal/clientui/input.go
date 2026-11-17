@@ -759,8 +759,12 @@ func (st *clientState) runAction(gtx layout.Context, action keybind.Action) {
 		st.searchNext(-1)
 	case keybind.ActionClearSearch:
 		st.clearSearch()
-	case keybind.ActionNewWindow, keybind.ActionReload:
-		// TODO(M6.2): extra windows and live config reload.
+	case keybind.ActionNewWindow:
+		if st.opts.NewWindow != nil {
+			st.opts.NewWindow("")
+		}
+	case keybind.ActionReload:
+		// TODO(M6.2): live config reload.
 	case keybind.ActionNone:
 	}
 }

@@ -184,8 +184,11 @@ The v1 implementation is preserved in
   and highlight navigation.
 - [x] Client OSC 8 link confirmation/opening, OSC 22 pointer shapes, OSC 50
   font requests and unsafe-paste confirmation.
+- [x] Extra client windows: `new-window` starts another client process; it
+  attaches to a free session or creates one when all existing sessions already
+  have a controller.
 - [ ] Client parity: inline images/sixel, synchronized-output batching, config
-  reload, extra windows, session picker and tab-strip overflow.
+  reload, session picker and tab-strip overflow.
 - [ ] Core lifecycle: per-user socket, detached spawn, stale-socket recovery,
   version handshake, auto-exit when no sessions remain.
 - [ ] Workspace model: sessions, tabs, split tree, ratios, active pane,
