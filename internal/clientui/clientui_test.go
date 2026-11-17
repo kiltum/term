@@ -6,6 +6,8 @@ import (
 	"reflect"
 	"testing"
 
+	"github.com/kiltum/term/internal/selection"
+
 	"gioui.org/io/key"
 	"gioui.org/layout"
 
@@ -569,5 +571,52 @@ func TestNormalizeOptions(t *testing.T) {
 	}
 	if o.Opacity != 1 {
 		t.Fatalf("opacity = %v, want 1", o.Opacity)
+	}
+}
+
+func TestDocPointAndSelectionText(t *testing.T) {
+	st := newClientState(&fakeConn{}, ui.Options{})
+	st.applyTopology(sampleTabs()[:1], 10)
+	p := st.activePane()
+	p.rect = image.Rect(10, 20, 210, 200)
+	p.cellW, p.cellH = 10, 10
+	p.mirror.ApplyFull(protocol.PaneSnapshot{
+		Generation: 1,
+		State:      protocol.PaneState{Cols: 20, Rows: 10, Scrollback: 5},
+		Rows: []protocol.CellRow{
+			{Index: 0, Cells: []vt.Cell{{Rune: 'a', Width: 1}, {Rune: 'b', Width: 1}}},
+			{Index: 1, Cells: []vt.Cell{{Rune: 'c', Width: 1}}},
+		},
+	})
+	if got := p.docPoint(image.Pt(10, 20)); got != (selection.Point{Row: 5, Col: 0}) {
+		t.Fatalf("docPoint top = %+v", got)
+	}
+	if got := p.docPoint(image.Pt(25, 35)); got != (selection.Point{Row: 6, Col: 1}) {
+		t.Fatalf("docPoint cell = %+v", got)
+	}
+	p.sel.Start(st.selectionSource(p), selection.Char, selection.Point{Row: 5, Col: 0})
+	p.sel.Extend(st.selectionSource(p), selection.Point{Row: 5, Col: 1})
+	if got := selection.Text(p.sel.Range.Anchor, p.sel.Range.Focus, p.sel.Mode, p.mirror.DocumentRow, p.mirror.CellText, p.mirror.Wrapped); got != "ab" {
+		t.Fatalf("selection text = %q", got)
+	}
+}
+
+func TestPasteTextBracketsAndCaps(t *testing.T) {
+	fake := &fakeConn{}
+	st := newClientState(fake, ui.Options{PasteMaxBytes: 8})
+	st.applyTopology(sampleTabs()[:1], 10)
+	p := st.activePane()
+	p.mirror.SetModes(vt.Modes{BracketedPaste: true})
+	st.pasteText(layout.Context{}, "hello world")
+	if len(fake.sent) != 1 {
+		t.Fatalf("paste sent %d messages", len(fake.sent))
+	}
+	in, ok := fake.sent[0].(*protocol.PaneInput)
+	if !ok {
+		t.Fatalf("paste sent %#v", fake.sent[0])
+	}
+	want := "\x1b[200~hello wo\x1b[201~"
+	if string(in.Data) != want {
+		t.Fatalf("paste data = %q, want %q", in.Data, want)
 	}
 }

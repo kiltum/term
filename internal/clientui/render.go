@@ -21,6 +21,7 @@ import (
 	"github.com/kiltum/term/internal/platform"
 	"github.com/kiltum/term/internal/protocol"
 	"github.com/kiltum/term/internal/render"
+	"github.com/kiltum/term/internal/selection"
 	"github.com/kiltum/term/internal/ui"
 	"github.com/kiltum/term/vt"
 )
@@ -211,10 +212,16 @@ func (st *clientState) drawPane(gtx layout.Context, p *paneState, focused bool) 
 		blinkOn = blinkPhase(gtx.Now)
 		gtx.Execute(op.InvalidateCmd{At: nextBlink(gtx.Now)})
 	}
+	var sel *selection.Range
+	if !p.sel.Empty() {
+		r := p.sel.Range
+		sel = &r
+	}
 	view := render.View{
 		ScrollOffset:   p.scrollOffset,
 		CursorOn:       blinkOn,
 		CursorHollow:   !focused,
+		Selection:      sel,
 		SelectionColor: st.selectionColor,
 	}
 	p.rnd.Draw(p.mirror, d, view)

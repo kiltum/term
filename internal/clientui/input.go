@@ -2,13 +2,16 @@ package clientui
 
 import (
 	"image"
+	"io"
 	"strings"
 	"unicode"
 
+	"gioui.org/io/clipboard"
 	"gioui.org/io/event"
 	"gioui.org/io/key"
 	"gioui.org/io/pointer"
 	"gioui.org/io/system"
+	"gioui.org/io/transfer"
 	"gioui.org/layout"
 
 	"github.com/kiltum/term/internal/input"
@@ -80,6 +83,7 @@ func inputFilters(tag event.Tag) []event.Filter {
 		ScrollX: pointer.ScrollRange{Min: -1 << 30, Max: 1 << 30},
 		ScrollY: pointer.ScrollRange{Min: -1 << 30, Max: 1 << 30},
 	})
+	filters = append(filters, transfer.TargetFilter{Target: tag, Type: "application/text"})
 	return filters
 }
 
@@ -336,6 +340,30 @@ func (st *clientState) processEvents(gtx layout.Context, filters []event.Filter)
 			claimEdit = false
 			st.flushHeld(&held)
 			st.handlePointer(gtx, ev)
+		case transfer.DataEvent:
+			if ev.Type != "application/text" {
+				continue
+			}
+			limit := st.opts.PasteMaxBytes
+			if limit <= 0 {
+				limit = 1 << 20
+			}
+			if limit > maxPasteSize {
+				limit = maxPasteSize
+			}
+			rc := ev.Open()
+			if rc == nil {
+				continue
+			}
+			data, err := io.ReadAll(io.LimitReader(rc, int64(limit)+1))
+			_ = rc.Close()
+			if err != nil {
+				continue
+			}
+			if len(data) > limit {
+				data = data[:limit]
+			}
+			st.pasteText(gtx, string(data))
 		}
 	}
 	st.flushHeld(&held)
@@ -418,31 +446,126 @@ func (st *clientState) handlePointer(gtx layout.Context, ev pointer.Event) {
 	if tab == nil {
 		return
 	}
+	p := tab.paneAt(pt)
+	if p == nil {
+		p = tab.active
+	}
+	if p == nil {
+		return
+	}
+	modes := p.mirror.Modes()
+	mods := convertMods(ev.Modifiers)
+	cellX := max(0, (pt.X-p.rect.Min.X)/max(1, p.cellW))
+	cellY := max(0, (pt.Y-p.rect.Min.Y)/max(1, p.cellH))
+	cols, rows := p.mirror.Size()
+	cellX = min(max(cellX, 0), cols-1)
+	cellY = min(max(cellY, 0), rows-1)
+
+	// An active selection owns drag/release/move until it ends.
+	if p := st.selPane; p != nil && p.selSelecting {
+		switch ev.Kind {
+		case pointer.Drag, pointer.Move:
+			if ev.Buttons.Contain(pointer.ButtonPrimary) {
+				st.extendSelection(p, pt)
+			}
+			return
+		case pointer.Release, pointer.Cancel:
+			if ev.Kind == pointer.Cancel {
+				st.cancelSelection()
+			} else {
+				st.finishSelection(gtx)
+			}
+			return
+		case pointer.Press, pointer.Enter, pointer.Leave, pointer.Scroll:
+			return
+		}
+	}
+
 	switch ev.Kind {
 	case pointer.Press:
+		gtx.Execute(key.FocusCmd{Tag: st.tag})
+		if target := tab.paneAt(pt); target != nil && target != tab.active {
+			st.send(&protocol.SetActivePane{PaneID: target.id})
+		}
 		if !ev.Buttons.Contain(pointer.ButtonPrimary) {
-			return
-		}
-		if p := tab.paneAt(pt); p != nil {
-			gtx.Execute(key.FocusCmd{Tag: st.tag})
-			if p != tab.active {
-				st.send(&protocol.SetActivePane{PaneID: p.id})
+			if modes.MouseMode != vt.MouseOff {
+				st.lastMouse = buttonFromButtons(ev.Buttons)
+				st.sendMouse(p, input.MouseEvent{X: cellX, Y: cellY, Button: st.lastMouse, Action: input.MousePress, Mods: mods})
 			}
-		}
-	case pointer.Cancel, pointer.Release, pointer.Move, pointer.Drag, pointer.Enter, pointer.Leave:
-		return
-	case pointer.Scroll:
-		// This cut does not implement mouse reporting, so the wheel always
-		// scrolls the focused pane's viewport. Tabs are not scrolled
-		// horizontally yet.
-		p := st.activePane()
-		if p == nil {
 			return
 		}
+		// Primary press selects unless the application owns the mouse. Shift
+		// takes the mouse back, matching xterm.
+		if modes.MouseMode == vt.MouseOff || ev.Modifiers.Contain(key.ModShift) {
+			if target := tab.paneAt(pt); target != nil {
+				st.beginSelection(gtx, target, pt, ev.Time)
+			}
+			return
+		}
+		st.lastMouse = buttonFromButtons(ev.Buttons)
+		st.sendMouse(p, input.MouseEvent{X: cellX, Y: cellY, Button: st.lastMouse, Action: input.MousePress, Mods: mods})
+
+	case pointer.Release:
+		if modes.MouseMode == vt.MouseOff {
+			return
+		}
+		b := st.lastMouse
+		st.lastMouse = input.MouseNone
+		st.sendMouse(p, input.MouseEvent{X: cellX, Y: cellY, Button: b, Action: input.MouseRelease, Mods: mods})
+
+	case pointer.Drag, pointer.Move:
+		if modes.MouseMode == vt.MouseOff {
+			return
+		}
+		b := buttonFromButtons(ev.Buttons)
+		if b == input.MouseNone {
+			b = st.lastMouse
+		}
+		st.sendMouse(p, input.MouseEvent{X: cellX, Y: cellY, Button: b, Action: input.MouseMotion, Mods: mods})
+
+	case pointer.Cancel, pointer.Enter, pointer.Leave:
+		return
+
+	case pointer.Scroll:
 		units := float32(scrollUnitsPerNotch) / st.scrollMultiplier()
+		if modes.MouseMode != vt.MouseOff && !ev.Modifiers.Contain(key.ModShift) {
+			steps, rest := accumulateScroll(p.wheelAccum, ev.Scroll.Y, scrollUnitsPerNotch)
+			p.wheelAccum = rest
+			button := input.MouseWheelDown
+			if steps < 0 {
+				button = input.MouseWheelUp
+				steps = -steps
+			}
+			for i := 0; i < steps; i++ {
+				st.sendMouse(p, input.MouseEvent{X: cellX, Y: cellY, Button: button, Action: input.MousePress, Mods: mods})
+			}
+			return
+		}
 		lines, rest := accumulateScroll(p.wheelAccum, ev.Scroll.Y, units)
 		p.wheelAccum = rest
 		st.scrollPane(p, -lines)
+	}
+}
+
+func buttonFromButtons(b pointer.Buttons) input.MouseButton {
+	switch {
+	case b.Contain(pointer.ButtonPrimary):
+		return input.MouseLeft
+	case b.Contain(pointer.ButtonTertiary):
+		return input.MouseMiddle
+	case b.Contain(pointer.ButtonSecondary):
+		return input.MouseRight
+	default:
+		return input.MouseNone
+	}
+}
+
+func (st *clientState) sendMouse(p *paneState, ev input.MouseEvent) {
+	if p == nil {
+		return
+	}
+	if data := input.EncodeMouse(ev, p.mirror.Modes()); len(data) > 0 {
+		st.sendToPane(p, data)
 	}
 }
 
@@ -604,11 +727,13 @@ func (st *clientState) runAction(gtx layout.Context, action keybind.Action) {
 			p.fontZoom = 0
 			st.invalidate()
 		}
-	case keybind.ActionCopy, keybind.ActionPaste, keybind.ActionSearch,
-		keybind.ActionSearchNext, keybind.ActionSearchPrev, keybind.ActionClearSearch,
-		keybind.ActionNewWindow, keybind.ActionReload:
-		// TODO(M6.2): selection/copy, clipboard paste, scrollback search, extra
-		// windows and live config reload are not part of this first client cut.
+	case keybind.ActionCopy:
+		st.copySelection(gtx)
+	case keybind.ActionPaste:
+		gtx.Execute(clipboard.ReadCmd{Tag: st.tag})
+	case keybind.ActionSearch, keybind.ActionSearchNext, keybind.ActionSearchPrev,
+		keybind.ActionClearSearch, keybind.ActionNewWindow, keybind.ActionReload:
+		// TODO(M6.2): scrollback search, extra windows and live config reload.
 	case keybind.ActionNone:
 	}
 }

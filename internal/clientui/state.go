@@ -1,19 +1,24 @@
 package clientui
 
 import (
+	"fmt"
 	"image"
 	"image/color"
 	"log/slog"
 	"sync"
+	"sync/atomic"
+	"time"
 
 	"gioui.org/app"
 
 	"github.com/kiltum/term/internal/client"
+	"github.com/kiltum/term/internal/input"
 	"github.com/kiltum/term/internal/keybind"
 	"github.com/kiltum/term/internal/platform"
 	"github.com/kiltum/term/internal/policy"
 	"github.com/kiltum/term/internal/protocol"
 	"github.com/kiltum/term/internal/render"
+	"github.com/kiltum/term/internal/selection"
 	"github.com/kiltum/term/internal/ui"
 	"github.com/kiltum/term/vt"
 )
@@ -60,10 +65,22 @@ type paneState struct {
 	// whole-pane repaint.
 	damage vt.Damage
 
+	// Selection in absolute document coordinates. The mirror supplies rows and
+	// wrapped flags; text is extracted only when copied.
+	sel          selection.Selection
+	selSelecting bool
+	selMoved     bool
+
 	dead bool
 }
 
 const historyNone = -1
+
+type clipboardDecision struct {
+	request protocol.RequestID
+	text    string
+	allowed bool
+}
 
 func newPaneState(id protocol.PaneID, colors client.Colors) *paneState {
 	p := &paneState{id: id, mirror: client.NewMirror(80, 24), historyRequested: historyNone}
@@ -207,6 +224,10 @@ type clientState struct {
 	bindings       []keybind.Binding
 	colorGlyph     colorGlyphFunc
 	bellLimiter    *policy.RateLimiter
+	notifLimiter   *policy.RateLimiter
+	clipAsk        chan clipboardDecision
+	clipAskBusy    bool
+	clipboardWrite string
 
 	tabBarH int
 	paneGap int
@@ -214,6 +235,12 @@ type clientState struct {
 	focused       bool
 	focusNotified *paneState
 	tag           *int
+	selPane       *paneState
+	clickCount    int
+	lastClick     time.Duration
+	lastClickPos  image.Point
+	keyChords     chan platform.KeyChord
+	chordBindings atomic.Pointer[[]keybind.Binding]
 
 	// tabBar caches the rendered strip; tabFace is the parsed label face.
 	tabBar  tabBarCache
@@ -228,6 +255,7 @@ type clientState struct {
 
 	sessionClosed bool
 	failed        bool
+	lastMouse     input.MouseButton
 }
 
 func newClientState(conn coreConn, opts ui.Options) *clientState {
@@ -245,12 +273,16 @@ func newClientState(conn coreConn, opts ui.Options) *clientState {
 		readErr:        make(chan error, 1),
 		done:           make(chan struct{}),
 		focused:        true,
+		keyChords:      make(chan platform.KeyChord, 16),
 		bindings:       bindings,
 		colorGlyph:     makeColorGlyph(opts),
 		bellLimiter:    policy.NewBellLimiter(nil),
+		notifLimiter:   policy.NewNotificationLimiter(nil),
+		clipAsk:        make(chan clipboardDecision, 1),
 		colors:         baseColors(opts),
 		selectionColor: selectionNRGBA(opts.SelectionColor),
 	}
+	st.publishChordBindings()
 	return st
 }
 
@@ -258,6 +290,9 @@ func newClientState(conn coreConn, opts ui.Options) *clientState {
 // the core; dropping the socket detaches this client.
 func (st *clientState) close() {
 	st.closeOne.Do(func() {
+		if chordTarget.Load() == st {
+			chordTarget.Store(nil)
+		}
 		close(st.done)
 		if st.conn != nil {
 			_ = st.conn.Close()
@@ -441,10 +476,7 @@ func (st *clientState) handleMessage(m protocol.Message) {
 	case *protocol.Event:
 		st.handleEvent(m)
 	case *protocol.PolicyRequest:
-		// Clipboard writes and notifications are not implemented in this cut;
-		// deny rather than let the request time out.
-		slog.Debug("clientui: policy request denied", "kind", m.Event.Kind)
-		st.send(&protocol.PolicyReply{RequestID: m.RequestID, Allowed: false})
+		st.handlePolicyRequest(m)
 	case *protocol.Error:
 		slog.Warn("clientui: core error", "code", m.Code, "message", m.Message)
 	default:
@@ -473,11 +505,22 @@ func (st *clientState) handleEvent(m *protocol.Event) {
 				}
 			}()
 		}
-	case protocol.EventNotification, protocol.EventClipboard,
-		protocol.EventShellIntegration, protocol.EventPointerShape,
+	case protocol.EventNotification:
+		if st.opts.NotificationsEnabled && st.notifLimiter.Allow() {
+			title := st.opts.SessionLabel
+			if m.Event.Title != "" {
+				title = title + " — " + m.Event.Title
+			}
+			body := m.Event.Body
+			go func() {
+				if err := platform.Default().Notify(title, body); err != nil {
+					slog.Debug("clientui: notification", "err", err)
+				}
+			}()
+		}
+	case protocol.EventClipboard, protocol.EventShellIntegration, protocol.EventPointerShape,
 		protocol.EventFont, protocol.EventAgentStatus, protocol.EventImage:
-		// TODO(M6.2): policy effects, pointer shapes, OSC 50, agent status and
-		// images are not part of this first client cut.
+		// TODO(M6.2): pointer shapes, OSC 50, agent status and images.
 		slog.Debug("clientui: event ignored", "kind", m.Event.Kind, "pane", m.PaneID)
 	}
 }
@@ -500,6 +543,11 @@ func (st *clientState) send(m protocol.Message) {
 func (st *clientState) sendToPane(p *paneState, data []byte) {
 	if p == nil || len(data) == 0 {
 		return
+	}
+	if p.selSelecting || !p.sel.Empty() {
+		p.sel.Clear()
+		p.selSelecting = false
+		p.damage.Full = true
 	}
 	st.send(&protocol.PaneInput{PaneID: p.id, Data: data})
 }
@@ -525,6 +573,11 @@ func (st *clientState) syncFocus() {
 // setFocused records window focus and reports it to the focused pane.
 func (st *clientState) setFocused(focused bool) {
 	st.focused = focused
+	if focused {
+		chordTarget.Store(st)
+	} else if chordTarget.Load() == st {
+		chordTarget.Store(nil)
+	}
 	p := st.activePane()
 	if p == nil || !p.mirror.Modes().FocusEvents {
 		return
@@ -585,4 +638,60 @@ func appendRowUnique(rows []int, y int) []int {
 		}
 	}
 	return append(rows, y)
+}
+
+// handlePolicyRequest applies the client-side clipboard policy. The core never
+// decides whether output may write the local clipboard.
+func (st *clientState) handlePolicyRequest(m *protocol.PolicyRequest) {
+	if m.Event.Kind != protocol.EventClipboard || m.Event.Query {
+		_ = st.conn.Send(&protocol.PolicyReply{RequestID: m.RequestID})
+		return
+	}
+	text, err := policy.DecodeClipboard(m.Event.Data)
+	if err != nil {
+		_ = st.conn.Send(&protocol.PolicyReply{RequestID: m.RequestID})
+		return
+	}
+	switch policy.Decide(st.opts.ClipboardOSC52, len(text)) {
+	case policy.ActionAllow:
+		st.clipboardWrite = text
+		_ = st.conn.Send(&protocol.PolicyReply{RequestID: m.RequestID, Allowed: true})
+	case policy.ActionAsk:
+		if st.clipAskBusy {
+			_ = st.conn.Send(&protocol.PolicyReply{RequestID: m.RequestID})
+			return
+		}
+		st.clipAskBusy = true
+		label := st.opts.SessionLabel
+		if label == "" {
+			label = "term"
+		}
+		msg := fmt.Sprintf("An application wants to write %d bytes to the clipboard. Allow?", len(text))
+		if len(text) == 0 {
+			msg = "An application wants to clear the clipboard. Allow?"
+		}
+		go func() {
+			ok, _ := platform.Default().Confirm(label+" — clipboard", msg)
+			select {
+			case st.clipAsk <- clipboardDecision{request: m.RequestID, text: text, allowed: ok}:
+			case <-st.done:
+			}
+			st.frameInvalidate()
+		}()
+	case policy.ActionDeny:
+		_ = st.conn.Send(&protocol.PolicyReply{RequestID: m.RequestID})
+	}
+}
+
+// pollClipboardAsk completes an off-event-loop confirmation.
+func (st *clientState) pollClipboardAsk() {
+	select {
+	case d := <-st.clipAsk:
+		st.clipAskBusy = false
+		if d.allowed {
+			st.clipboardWrite = d.text
+		}
+		_ = st.conn.Send(&protocol.PolicyReply{RequestID: d.request, Allowed: d.allowed})
+	default:
+	}
 }

@@ -12,9 +12,12 @@ import (
 	"errors"
 	"fmt"
 	"image"
+	"io"
 	"log/slog"
+	"strings"
 
 	"gioui.org/app"
+	"gioui.org/io/clipboard"
 	"gioui.org/io/event"
 	"gioui.org/io/key"
 	"gioui.org/io/system"
@@ -88,6 +91,7 @@ func Run(opts Options) error {
 		w.Invalidate()
 	}
 	st.startReader(wake)
+	chordTarget.Store(st)
 	return st.eventLoop(w)
 }
 
@@ -167,10 +171,11 @@ func (st *clientState) eventLoop(w *app.Window) error {
 	filters := inputFilters(tag)
 
 	var (
-		lastTitle     string
-		titleApplied  bool
-		opacityDone   = st.opts.Opacity >= 1
-		closingWindow bool
+		lastTitle      string
+		titleApplied   bool
+		opacityDone    = st.opts.Opacity >= 1
+		closingWindow  bool
+		chordInstalled bool
 	)
 
 	for {
@@ -190,6 +195,11 @@ func (st *clientState) eventLoop(w *app.Window) error {
 			key.InputHintOp{Tag: tag, Hint: key.HintAny}.Add(gtx.Ops)
 			if !gtx.Focused(tag) {
 				gtx.Execute(key.FocusCmd{Tag: tag})
+			}
+
+			if !chordInstalled {
+				chordInstalled = true
+				go w.Run(func() { platform.InstallKeyChordHandler(dispatchKeyChord) })
 			}
 
 			if !opacityDone {
@@ -213,7 +223,16 @@ func (st *clientState) eventLoop(w *app.Window) error {
 			if err := st.layout(gtx); err != nil {
 				return err
 			}
+			st.pollClipboardAsk()
+			if st.clipboardWrite != "" {
+				gtx.Execute(clipboard.WriteCmd{
+					Type: "application/text",
+					Data: io.NopCloser(strings.NewReader(st.clipboardWrite)),
+				})
+				st.clipboardWrite = ""
+			}
 			st.processEvents(gtx, filters)
+			st.pollKeyChords(gtx)
 			st.coalesceHidden()
 			st.draw(gtx)
 
