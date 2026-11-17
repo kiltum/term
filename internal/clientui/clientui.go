@@ -224,6 +224,7 @@ func (st *clientState) eventLoop(w *app.Window) error {
 				return err
 			}
 			st.pollClipboardAsk()
+			st.pollSearchPrompt()
 			if st.clipboardWrite != "" {
 				gtx.Execute(clipboard.WriteCmd{
 					Type: "application/text",

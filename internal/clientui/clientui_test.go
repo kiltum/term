@@ -620,3 +620,31 @@ func TestPasteTextBracketsAndCaps(t *testing.T) {
 		t.Fatalf("paste data = %q, want %q", in.Data, want)
 	}
 }
+
+func TestSearchReceivesHistoryAndFindsMatch(t *testing.T) {
+	fake := &fakeConn{}
+	st := newClientState(fake, ui.Options{})
+	st.applyTopology(sampleTabs()[:1], 10)
+	p := st.activePane()
+	p.mirror.ApplyState(protocol.PaneState{Cols: 20, Rows: 4, Scrollback: 1})
+	p.searchQuery = "needle"
+	p.searchLoading = true
+	p.searchFrom = 0
+	p.searchTo = 1
+	p.searchNext = 0
+	p.searchRequested = 0
+	row := []vt.Cell{{Rune: 'n', Width: 1}, {Rune: 'e', Width: 1}, {Rune: 'e', Width: 1}, {Rune: 'd', Width: 1}, {Rune: 'l', Width: 1}, {Rune: 'e', Width: 1}}
+	st.historyRows(p, protocol.PaneHistory{
+		FirstDocRow: 0,
+		Rows:        []protocol.CellRow{{Index: 0, Cells: row}},
+	})
+	if p.searchLoading {
+		t.Fatal("search did not finish after its last page")
+	}
+	if len(p.searchMatches) != 1 || p.searchMatches[0].Anchor.Row != 0 {
+		t.Fatalf("matches = %+v", p.searchMatches)
+	}
+	if p.searchRequested != historyNone {
+		t.Fatalf("search request not cleared: %d", p.searchRequested)
+	}
+}

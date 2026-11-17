@@ -382,6 +382,13 @@ func (st *clientState) flushHeld(held **key.EditEvent) {
 }
 
 func (st *clientState) handleKey(gtx layout.Context, e key.Event, held **key.EditEvent, claimEdit *bool) {
+	if e.Name == key.NameEscape && e.State == key.Press && st.hasSearch() {
+		if *held != nil {
+			*held = nil
+		}
+		st.clearSearch()
+		return
+	}
 	if action, ok := st.lookupBinding(e); ok {
 		if action == keybind.ActionNone {
 			ok = false
@@ -606,6 +613,9 @@ func (st *clientState) scrollFocused(n int) {
 // scrolled-back viewport. The mirror draws unfetched rows as blank until the
 // reply arrives.
 func (st *clientState) ensureHistory(p *paneState) {
+	if p != nil && p.searchLoading {
+		return
+	}
 	if p == nil || p.scrollOffset <= 0 {
 		if p != nil {
 			p.historyRequested = historyNone
@@ -731,9 +741,16 @@ func (st *clientState) runAction(gtx layout.Context, action keybind.Action) {
 		st.copySelection(gtx)
 	case keybind.ActionPaste:
 		gtx.Execute(clipboard.ReadCmd{Tag: st.tag})
-	case keybind.ActionSearch, keybind.ActionSearchNext, keybind.ActionSearchPrev,
-		keybind.ActionClearSearch, keybind.ActionNewWindow, keybind.ActionReload:
-		// TODO(M6.2): scrollback search, extra windows and live config reload.
+	case keybind.ActionSearch:
+		st.requestSearchPrompt()
+	case keybind.ActionSearchNext:
+		st.searchNext(1)
+	case keybind.ActionSearchPrev:
+		st.searchNext(-1)
+	case keybind.ActionClearSearch:
+		st.clearSearch()
+	case keybind.ActionNewWindow, keybind.ActionReload:
+		// TODO(M6.2): extra windows and live config reload.
 	case keybind.ActionNone:
 	}
 }

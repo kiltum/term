@@ -180,9 +180,10 @@ The v1 implementation is preserved in
   `TERM_LEGACY_UI=1` keeps the v1 path.
 - [x] Client selection/copy, bracketed paste, mouse reporting, local
   OSC 52/notification policy and the macOS physical-key chord monitor.
-- [ ] Client parity: scrollback search, inline images/sixel, OSC 22/50,
-  background images, synchronized-output batching, config reload, extra windows
-  and session picker.
+- [x] Client scrollback search with Cmd+F/Cmd+G, Escape clear, page fetching
+  and highlight navigation.
+- [ ] Client parity: inline images/sixel, OSC 22/50, synchronized-output
+  batching, config reload, extra windows and session picker.
 - [ ] Core lifecycle: per-user socket, detached spawn, stale-socket recovery,
   version handshake, auto-exit when no sessions remain.
 - [ ] Workspace model: sessions, tabs, split tree, ratios, active pane,

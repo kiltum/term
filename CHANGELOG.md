@@ -43,7 +43,8 @@ candidates tagged `-rc.N`.
   bell, with selection/copy, mouse reporting, search, clipboard/notification
   policy, images and reload still pending. `TERM_LEGACY_UI=1` keeps the v1
   in-process window available. The first client includes selection/copy,
-bracketed paste, mouse reporting and local OSC 52/notification policy.
+bracketed paste, mouse reporting, scrollback search, background images and
+local OSC 52/notification policy.
 
 - The M6 headless architecture now has implemented foundations: local
   transport, TERM-IPC/1 protocol with feature negotiation and pane snapshots,

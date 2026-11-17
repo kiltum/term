@@ -235,12 +235,19 @@ func (st *clientState) drawPane(gtx layout.Context, p *paneState, focused bool) 
 		r := p.sel.Range
 		sel = &r
 	}
+	var current *selection.Range
+	if len(p.searchMatches) > 0 && p.searchIndex >= 0 && p.searchIndex < len(p.searchMatches) {
+		r := p.searchMatches[p.searchIndex]
+		current = &r
+	}
 	view := render.View{
 		ScrollOffset:          p.scrollOffset,
 		CursorOn:              blinkOn,
 		CursorHollow:          !focused,
 		Selection:             sel,
 		SelectionColor:        st.selectionColor,
+		Search:                p.searchMatches,
+		SearchCurrent:         current,
 		TransparentBackground: st.opts.Background != nil,
 	}
 	p.rnd.Draw(p.mirror, d, view)

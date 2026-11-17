@@ -18,6 +18,7 @@ import (
 	"github.com/kiltum/term/internal/policy"
 	"github.com/kiltum/term/internal/protocol"
 	"github.com/kiltum/term/internal/render"
+	"github.com/kiltum/term/internal/search"
 	"github.com/kiltum/term/internal/selection"
 	"github.com/kiltum/term/internal/ui"
 	"github.com/kiltum/term/vt"
@@ -61,6 +62,17 @@ type paneState struct {
 	// fetch, or historyNone when none is pending.
 	historyRequested int
 
+	// Search state. Matches are absolute document ranges.
+	searchQuery     string
+	searchMatches   []selection.Range
+	searchIndex     int
+	searchLoading   bool
+	searchFrom      int
+	searchTo        int
+	searchNext      int
+	searchLoaded    int
+	searchRequested int
+
 	// damage accumulates visible-row damage between frames. Full forces a
 	// whole-pane repaint.
 	damage vt.Damage
@@ -82,8 +94,13 @@ type clipboardDecision struct {
 	allowed bool
 }
 
+type searchPromptResult struct {
+	query string
+	ok    bool
+}
+
 func newPaneState(id protocol.PaneID, colors client.Colors) *paneState {
-	p := &paneState{id: id, mirror: client.NewMirror(80, 24), historyRequested: historyNone}
+	p := &paneState{id: id, mirror: client.NewMirror(80, 24), historyRequested: historyNone, searchRequested: historyNone}
 	p.mirror.SetColors(colors)
 	return p
 }
@@ -91,7 +108,6 @@ func newPaneState(id protocol.PaneID, colors client.Colors) *paneState {
 // applyFull replaces the mirror from a complete snapshot and forces a repaint.
 func (p *paneState) applyFull(s protocol.PaneSnapshot) {
 	p.mirror.ApplyFull(s)
-	p.adoptCursor(s.State)
 	p.clampScroll()
 	p.damage = vt.Damage{Full: true}
 	p.viewportDirty = false
@@ -103,7 +119,6 @@ func (p *paneState) applyDamage(d protocol.PaneDamage) {
 	if !p.mirror.ApplyDamage(d) {
 		return
 	}
-	p.adoptCursor(d.State)
 	p.clampScroll()
 	if p.damage.Full {
 		return
@@ -118,7 +133,6 @@ func (p *paneState) applyDamage(d protocol.PaneDamage) {
 // background, so row damage is not enough.
 func (p *paneState) applyState(s protocol.PaneState) {
 	p.mirror.ApplyState(s)
-	p.adoptCursor(s)
 	p.clampScroll()
 	p.damage.Full = true
 	p.damage.Rows = nil
@@ -130,30 +144,6 @@ func (p *paneState) applyHistory(h protocol.PaneHistory) {
 	p.mirror.ApplyHistory(h)
 	p.viewportDirty = true
 	p.historyRequested = historyNone
-}
-
-// adoptCursor records the pane's effective cursor. Mirror.ApplyState keeps the
-// client default when the application set no DECSCUSR override, but the core's
-// PaneState.Cursor already carries the effective style and blink for this
-// session, so the client adopts it.
-func (p *paneState) adoptCursor(s protocol.PaneState) {
-	style := s.Cursor.Style
-	if s.CursorOverrides.HasStyle {
-		style = s.CursorOverrides.Style
-	}
-	blink := s.Cursor.Blink
-	if s.CursorOverrides.HasBlink {
-		blink = s.CursorOverrides.Blink
-	}
-	p.mirror.SetCursor(client.CursorState{
-		X:        s.Cursor.X,
-		Y:        s.Cursor.Y,
-		Visible:  s.Cursor.Visible,
-		Style:    style,
-		HasStyle: true,
-		Blink:    blink,
-		HasBlink: true,
-	})
 }
 
 // clampScroll bounds the viewport after the retained document shrank.
@@ -218,16 +208,18 @@ type clientState struct {
 	// win is set by Run before the event loop starts.
 	win *app.Window
 
-	opts           ui.Options
-	colors         client.Colors
-	selectionColor color.NRGBA
-	bindings       []keybind.Binding
-	colorGlyph     colorGlyphFunc
-	bellLimiter    *policy.RateLimiter
-	notifLimiter   *policy.RateLimiter
-	clipAsk        chan clipboardDecision
-	clipAskBusy    bool
-	clipboardWrite string
+	opts             ui.Options
+	colors           client.Colors
+	selectionColor   color.NRGBA
+	bindings         []keybind.Binding
+	colorGlyph       colorGlyphFunc
+	bellLimiter      *policy.RateLimiter
+	notifLimiter     *policy.RateLimiter
+	clipAsk          chan clipboardDecision
+	clipAskBusy      bool
+	clipboardWrite   string
+	searchPromptCh   chan searchPromptResult
+	searchPromptBusy bool
 
 	tabBarH int
 	paneGap int
@@ -282,6 +274,7 @@ func newClientState(conn coreConn, opts ui.Options) *clientState {
 		bellLimiter:    policy.NewBellLimiter(nil),
 		notifLimiter:   policy.NewNotificationLimiter(nil),
 		clipAsk:        make(chan clipboardDecision, 1),
+		searchPromptCh: make(chan searchPromptResult, 1),
 		colors:         baseColors(opts),
 		selectionColor: selectionNRGBA(opts.SelectionColor),
 	}
@@ -459,11 +452,11 @@ func (st *clientState) handleMessage(m protocol.Message) {
 		}
 	case *protocol.PaneRows:
 		if p := st.panes[m.PaneID]; p != nil {
-			p.applyHistory(m.History)
+			st.historyRows(p, m.History)
 		}
 	case *protocol.PaneHistoryReply:
 		if p := st.panes[m.PaneID]; p != nil {
-			p.applyHistory(m.History)
+			st.historyRows(p, m.History)
 		}
 	case *protocol.PaneChanged:
 		if p := st.panes[m.PaneID]; p != nil {
@@ -698,4 +691,177 @@ func (st *clientState) pollClipboardAsk() {
 		_ = st.conn.Send(&protocol.PolicyReply{RequestID: d.request, Allowed: d.allowed})
 	default:
 	}
+}
+
+const (
+	searchRowWindow = 20_000
+	searchPageRows  = 512
+)
+
+func (st *clientState) pollSearchPrompt() {
+	select {
+	case r := <-st.searchPromptCh:
+		st.searchPromptBusy = false
+		if r.ok && r.query != "" {
+			st.beginSearch(r.query)
+		}
+	default:
+	}
+}
+
+func (st *clientState) requestSearchPrompt() {
+	if st.searchPromptBusy || st.conn == nil {
+		return
+	}
+	st.searchPromptBusy = true
+	label := st.opts.SessionLabel
+	if label == "" {
+		label = "term"
+	}
+	go func() {
+		q, ok, _ := platform.PromptText(label+" — search", "Find:")
+		select {
+		case st.searchPromptCh <- searchPromptResult{query: q, ok: ok}:
+		case <-st.done:
+		}
+		st.frameInvalidate()
+	}()
+}
+
+func (st *clientState) beginSearch(query string) {
+	p := st.activePane()
+	if p == nil {
+		return
+	}
+	p.searchQuery = query
+	p.searchMatches = nil
+	p.searchIndex = 0
+	p.searchLoading = true
+	p.searchRequested = historyNone
+	p.searchFrom = max(0, p.mirror.ScrollbackLen()-searchRowWindow)
+	p.searchTo = p.mirror.ScrollbackLen()
+	p.searchNext = p.searchFrom
+	p.searchLoaded = 0
+	p.historyRequested = historyNone
+	if p.searchFrom < p.searchTo {
+		st.requestSearchPage(p)
+	} else {
+		st.finishSearch(p)
+	}
+	p.viewportDirty = true
+}
+
+func (st *clientState) requestSearchPage(p *paneState) {
+	if p == nil || !p.searchLoading || p.searchNext >= p.searchTo {
+		st.finishSearch(p)
+		return
+	}
+	count := min(searchPageRows, p.searchTo-p.searchNext)
+	p.searchRequested = p.searchNext
+	st.send(&protocol.PaneScrollRequest{
+		PaneID:      p.id,
+		FirstDocRow: uint64(p.searchNext),
+		MaxRows:     uint32(count),
+	})
+}
+
+// historyRows routes a scrollback page either to the active search loader or
+// to the viewport history cache.
+func (st *clientState) historyRows(p *paneState, h protocol.PaneHistory) {
+	if p.searchLoading && p.searchRequested != historyNone && int(h.FirstDocRow) == p.searchRequested {
+		p.mirror.ApplyHistory(h)
+		n := len(h.Rows)
+		p.searchLoaded += n
+		p.searchNext += n
+		p.searchRequested = historyNone
+		p.viewportDirty = true
+		if p.searchNext < p.searchTo && p.searchLoaded < searchRowWindow {
+			st.requestSearchPage(p)
+			return
+		}
+		st.finishSearch(p)
+		return
+	}
+	p.applyHistory(h)
+}
+
+func (st *clientState) finishSearch(p *paneState) {
+	p.searchLoading = false
+	p.searchRequested = historyNone
+	if p.searchQuery == "" {
+		return
+	}
+	base := p.searchFrom
+	src := p.mirror.SearchSource()
+	line := src.Line
+	wrap := src.Wrapped
+	src.Line = func(row int) []vt.Cell { return line(row + base) }
+	src.Wrapped = func(row int) bool { return wrap(row + base) }
+	matches := search.Find(src, p.searchQuery, search.Options{
+		Case:       searchCase(st.opts.SearchCase),
+		MaxRows:    p.searchLoaded,
+		MaxMatches: 10_000,
+	})
+	for i := range matches {
+		matches[i].Anchor.Row += base
+		matches[i].Focus.Row += base
+	}
+	p.searchMatches = matches
+	p.searchIndex = 0
+	st.focusSearch(p)
+}
+
+func searchCase(name string) search.CaseMode {
+	switch name {
+	case "sensitive":
+		return search.CaseSensitive
+	case "insensitive":
+		return search.CaseInsensitive
+	default:
+		return search.SmartCase
+	}
+}
+
+func (st *clientState) focusSearch(p *paneState) {
+	if p == nil || len(p.searchMatches) == 0 {
+		return
+	}
+	p.searchIndex = min(max(p.searchIndex, 0), len(p.searchMatches)-1)
+	row := p.searchMatches[p.searchIndex].Anchor.Row
+	if sb := p.mirror.ScrollbackLen(); row < sb {
+		p.scrollOffset = min(sb, sb-row)
+	} else {
+		p.scrollOffset = 0
+	}
+	p.viewportDirty = true
+	st.ensureHistory(p)
+	st.invalidate()
+}
+
+func (st *clientState) searchNext(delta int) {
+	p := st.activePane()
+	if p == nil || len(p.searchMatches) == 0 {
+		return
+	}
+	p.searchIndex = (p.searchIndex + delta + len(p.searchMatches)) % len(p.searchMatches)
+	st.focusSearch(p)
+}
+
+func (st *clientState) clearSearch() {
+	p := st.activePane()
+	if p == nil {
+		return
+	}
+	p.searchQuery = ""
+	p.searchMatches = nil
+	p.searchIndex = 0
+	p.searchLoading = false
+	p.searchRequested = historyNone
+	p.viewportDirty = true
+	st.invalidate()
+}
+
+func (st *clientState) hasSearch() bool {
+	p := st.activePane()
+	return p != nil && (p.searchQuery != "" || len(p.searchMatches) > 0)
 }
