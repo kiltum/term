@@ -52,7 +52,7 @@ type Server struct {
 	workers       map[core.PaneID]*workerSlot
 	workerWG      sync.WaitGroup
 	historyTarget map[protocol.RequestID]protocol.ClientID
-	policyTarget  map[protocol.RequestID]core.PaneID
+	policyWait    map[protocol.RequestID]policyWait
 }
 
 // Start acquires the runtime lock, creates the Unix listener and begins
@@ -88,7 +88,7 @@ func Start(opts Options) (*Server, error) {
 		done:          make(chan struct{}),
 		workers:       make(map[core.PaneID]*workerSlot),
 		historyTarget: make(map[protocol.RequestID]protocol.ClientID),
-		policyTarget:  make(map[protocol.RequestID]core.PaneID),
+		policyWait:    make(map[protocol.RequestID]policyWait),
 	}
 	go s.acceptLoop()
 	return s, nil
@@ -158,16 +158,19 @@ type clientConn struct {
 	r  *protocol.Reader
 	w  *protocol.Writer
 
-	id    protocol.ClientID
-	mu    sync.RWMutex
-	core  core.ClientID
-	sid   protocol.SessionID
-	mode  protocol.AttachMode
-	hello protocol.Hello
+	id     protocol.ClientID
+	mu     sync.RWMutex
+	core   core.ClientID
+	sid    protocol.SessionID
+	mode   protocol.AttachMode
+	hello  protocol.Hello
+	out    chan protocol.Message
+	done   chan struct{}
+	closed bool
 }
 
 func (s *Server) serveConn(nc *net.UnixConn) {
-	c := &clientConn{s: s, nc: nc}
+	c := &clientConn{s: s, nc: nc, out: make(chan protocol.Message, 256), done: make(chan struct{})}
 	if err := c.handshake(); err != nil {
 		slog.Debug("core handshake", "err", err)
 		_ = nc.Close()
@@ -182,6 +185,7 @@ func (s *Server) serveConn(nc *net.UnixConn) {
 	s.conns[c.id] = c
 	s.mu.Unlock()
 	defer s.dropConn(c)
+	go c.writeLoop()
 
 	for {
 		msg, err := c.r.ReadMessage()
@@ -205,7 +209,10 @@ func (s *Server) serveConn(nc *net.UnixConn) {
 	}
 }
 
-var errCloseConn = errors.New("close connection")
+var (
+	errCloseConn  = errors.New("close connection")
+	errSlowClient = errors.New("server: client queue full")
+)
 
 func (c *clientConn) handshake() error {
 	_ = c.nc.SetDeadline(time.Now().Add(5 * time.Second))
@@ -247,12 +254,55 @@ func (c *clientConn) handshake() error {
 }
 
 func (c *clientConn) send(m protocol.Message) error {
-	return c.w.WriteMessage(m)
+	c.mu.RLock()
+	closed, out := c.closed, c.out
+	c.mu.RUnlock()
+	if closed {
+		return ErrClosedConn
+	}
+	select {
+	case out <- m:
+		return nil
+	case <-c.done:
+		return ErrClosedConn
+	default:
+		// A client that cannot keep up is detached; it can reattach and get a
+		// fresh full snapshot instead of stalling pane parsing.
+		_ = c.Close()
+		return errSlowClient
+	}
 }
+
+func (c *clientConn) writeLoop() {
+	for {
+		select {
+		case <-c.done:
+			return
+		case m := <-c.out:
+			if err := c.w.WriteMessage(m); err != nil {
+				_ = c.Close()
+				return
+			}
+		}
+	}
+}
+
+// ErrClosedConn is returned for sends after detach.
+var ErrClosedConn = errors.New("server: client closed")
 
 // Close closes the underlying client socket. The serve loop reaps the
 // connection and its core attachment.
-func (c *clientConn) Close() error { return c.nc.Close() }
+func (c *clientConn) Close() error {
+	c.mu.Lock()
+	if c.closed {
+		c.mu.Unlock()
+		return nil
+	}
+	c.closed = true
+	c.mu.Unlock()
+	close(c.done)
+	return c.nc.Close()
+}
 
 func (c *clientConn) attachment() (protocol.SessionID, core.ClientID, protocol.AttachMode) {
 	c.mu.RLock()

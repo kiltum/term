@@ -144,3 +144,98 @@ func containsText(m *client.Mirror, want string) bool {
 	}
 	return false
 }
+
+func TestClientDetachKeepsSessionForReattach(t *testing.T) {
+	path := shortSocket(t)
+	s, err := Start(Options{
+		Path:        path,
+		CoreVersion: "test",
+		Session:     protocol.WorkerSessionConfig{Name: "/bin/sh", Args: []string{"-c", "printf reattached; sleep 10"}},
+		NewWorker:   NewProcessWorker,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+
+	c1 := dialTest(t, path)
+	if err := c1.Send(&protocol.CreateSession{Name: "detach", Grid: protocol.GridSize{Cols: 40, Rows: 10}, CellPx: protocol.CellSize{W: 8, H: 16}}); err != nil {
+		t.Fatal(err)
+	}
+	msg, err := c1.Read()
+	if err != nil {
+		t.Fatal(err)
+	}
+	att := msg.(*protocol.Attached)
+	_ = c1.Close()
+
+	c2 := dialTest(t, path)
+	if err := c2.Send(&protocol.Attach{SessionID: att.SessionID, Mode: protocol.AttachController}); err != nil {
+		t.Fatal(err)
+	}
+	msg, err = c2.Read()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := msg.(*protocol.Attached); !ok {
+		t.Fatalf("reattach reply = %+v", msg)
+	}
+	m := client.NewMirror(1, 1)
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		if time.Now().After(deadline) {
+			t.Fatal("reattached client did not receive pane content")
+		}
+		msg, err := c2.Read()
+		if err != nil {
+			t.Fatal(err)
+		}
+		switch mmsg := msg.(type) {
+		case *protocol.PaneFull:
+			m.ApplyFull(mmsg.Snapshot)
+		case *protocol.PaneDamageUpdate:
+			m.ApplyDamage(mmsg.Damage)
+		case *protocol.PaneStateUpdate:
+			m.ApplyState(mmsg.State)
+		}
+		if containsText(m, "reattached") {
+			return
+		}
+	}
+}
+
+func TestWorkerExitEndsLastSessionAndCore(t *testing.T) {
+	path := shortSocket(t)
+	s, err := Start(Options{
+		Path:        path,
+		CoreVersion: "test",
+		Session:     protocol.WorkerSessionConfig{Name: "/bin/sh", Args: []string{"-c", "exit 0"}},
+		NewWorker:   NewProcessWorker,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+	c := dialTest(t, path)
+	if err := c.Send(&protocol.CreateSession{Name: "exit"}); err != nil {
+		t.Fatal(err)
+	}
+	// The server broadcasts the full snapshot before it can read WORKER_EXIT;
+	// keep the client reading so the test exercises the real flow.
+	go func() {
+		for {
+			if _, err := c.Read(); err != nil {
+				return
+			}
+		}
+	}()
+	select {
+	case <-s.Done():
+	case <-time.After(5 * time.Second):
+		s.mu.Lock()
+		workers := len(s.workers)
+		closed := s.closed
+		s.mu.Unlock()
+		t.Fatalf("core did not exit: sessions=%d workers=%d closed=%v", len(s.Workspace().Sessions()), workers, closed)
+	}
+}

@@ -71,3 +71,77 @@ func TestWorkerProcessSnapshotAndShutdown(t *testing.T) {
 		t.Fatal("worker did not stop")
 	}
 }
+
+func TestWorkerProcessExitsAfterSnapshot(t *testing.T) {
+	client, server := net.Pipe()
+	defer client.Close()
+	done := make(chan error, 1)
+	go func() { done <- Run(server) }()
+	w := protocol.NewWriter(client, protocol.DefaultLimits())
+	r := protocol.NewReader(client, protocol.DefaultLimits())
+	if err := w.WriteMessage(&protocol.WorkerInit{
+		Major: protocol.MajorVersion, Minor: protocol.MinorVersion, Limits: protocol.DefaultLimits(), PaneID: 1,
+		Config: protocol.WorkerSessionConfig{Name: "/bin/sh", Args: []string{"-c", "exit 0"}},
+		Grid:   protocol.GridSize{Cols: 80, Rows: 24}, CellPx: protocol.CellSize{W: 8, H: 16},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	_ = client.SetReadDeadline(time.Now().Add(3 * time.Second))
+	if _, err := r.ReadMessage(); err != nil { // READY
+		t.Fatal(err)
+	}
+	if err := w.WriteMessage(&protocol.WorkerSnapshotRequest{PaneID: 1, Generation: 1}); err != nil {
+		t.Fatal(err)
+	}
+	for {
+		msg, err := r.ReadMessage()
+		if err != nil {
+			t.Fatalf("read: %v", err)
+		}
+		if _, ok := msg.(*protocol.WorkerExit); ok {
+			break
+		}
+	}
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("Run did not return")
+	}
+}
+
+func TestWorkerProcessExitsWithChild(t *testing.T) {
+	client, server := net.Pipe()
+	defer client.Close()
+	done := make(chan error, 1)
+	go func() { done <- Run(server) }()
+	w := protocol.NewWriter(client, protocol.DefaultLimits())
+	r := protocol.NewReader(client, protocol.DefaultLimits())
+	if err := w.WriteMessage(&protocol.WorkerInit{
+		Major: protocol.MajorVersion, Minor: protocol.MinorVersion, Limits: protocol.DefaultLimits(), PaneID: 1,
+		Config: protocol.WorkerSessionConfig{Name: "/bin/sh", Args: []string{"-c", "exit 0"}},
+		Grid:   protocol.GridSize{Cols: 10, Rows: 3}, CellPx: protocol.CellSize{W: 8, H: 16},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	_ = client.SetReadDeadline(time.Now().Add(3 * time.Second))
+	for {
+		msg, err := r.ReadMessage()
+		if err != nil {
+			t.Fatalf("read exit: %v", err)
+		}
+		if _, ok := msg.(*protocol.WorkerExit); ok {
+			break
+		}
+	}
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("Run did not return after child exit")
+	}
+}

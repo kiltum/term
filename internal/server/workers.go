@@ -194,6 +194,7 @@ func (s *Server) closePaneAfterExit(pane core.PaneID) {
 	s.stopWorker(pane)
 	closed, err := s.ws.ClosePane(pane)
 	if err != nil {
+		slog.Debug("close pane after exit", "pane", pane, "err", err)
 		return
 	}
 	if closed {
@@ -289,16 +290,22 @@ func (s *Server) broadcastToPane(pane core.PaneID, msg protocol.Message) {
 	s.broadcastToSession(protocol.SessionID(info.SessionID), msg)
 }
 
+type policyWait struct {
+	pane      core.PaneID
+	workerReq protocol.RequestID
+}
+
 func (s *Server) workerEvent(pane core.PaneID, ev protocol.PaneEvent) {
 	if ev.Kind == protocol.EventClipboard {
 		target := s.controllerForPane(pane)
 		if target == nil {
 			return
 		}
+		id := protocol.RequestID(s.nextReq.Add(1))
 		s.mu.Lock()
-		s.policyTarget[ev.RequestID] = pane
+		s.policyWait[id] = policyWait{pane: pane, workerReq: ev.RequestID}
 		s.mu.Unlock()
-		_ = target.send(&protocol.PolicyRequest{RequestID: ev.RequestID, Event: ev})
+		_ = target.send(&protocol.PolicyRequest{RequestID: id, Event: ev})
 		return
 	}
 	if ev.Kind == protocol.EventTitle {
@@ -362,13 +369,13 @@ func (c *clientConn) scrollRequest(m *protocol.PaneScrollRequest) error {
 
 func (c *clientConn) policyReply(m *protocol.PolicyReply) error {
 	c.s.mu.Lock()
-	pane, ok := c.s.policyTarget[m.RequestID]
-	delete(c.s.policyTarget, m.RequestID)
+	wait, ok := c.s.policyWait[m.RequestID]
+	delete(c.s.policyWait, m.RequestID)
 	c.s.mu.Unlock()
 	if !ok {
 		return nil
 	}
-	return c.s.sendWorker(pane, &protocol.WorkerPolicyReply{
-		RequestID: m.RequestID, Allowed: m.Allowed, Data: m.Data,
+	return c.s.sendWorker(wait.pane, &protocol.WorkerPolicyReply{
+		RequestID: wait.workerReq, Allowed: m.Allowed, Data: m.Data,
 	})
 }
