@@ -10,7 +10,11 @@ import (
 )
 
 func TestRuntimeDirIsPrivate(t *testing.T) {
-	root := t.TempDir()
+	root, err := os.MkdirTemp("/tmp", "term-xdg-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(root) })
 	t.Setenv("XDG_RUNTIME_DIR", root)
 	dir, err := RuntimeDir()
 	if err != nil {

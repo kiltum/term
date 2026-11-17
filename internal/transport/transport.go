@@ -29,6 +29,11 @@ func RuntimeDir() (string, error) {
 	} else {
 		dir = filepath.Join(os.TempDir(), fmt.Sprintf("term-%d", os.Getuid()))
 	}
+	// macOS limits Unix socket paths to roughly 104 bytes. Nested XDG/TMPDIR
+	// paths can exceed that, so fall back to a short per-user /tmp path.
+	if len(filepath.Join(dir, "core.sock")) > 100 {
+		dir = filepath.Join("/tmp", fmt.Sprintf("term-%d", os.Getuid()))
+	}
 	if err := ensurePrivateDir(dir); err != nil {
 		return "", err
 	}
