@@ -752,8 +752,9 @@ partial frames.
   untouched. Existing children are never restarted; shell/env changes affect
   only panes opened after the reload, while theme, scrollback, fonts, ligatures
   and UI settings apply live. Initial geometry, quit-on-last-close and the icon
-  remain startup settings. Per-style font families and per-pane font sizes are
-  the remaining macOS polish work (M5); keybinding profiles remain future work.
+  remain startup settings. Per-style font families, per-pane font zoom, padding,
+  opacity and background images also apply live; keybinding profiles remain
+  future work.
 - `internal/config` uses `vt.ParseColor` and `vt.DefaultScrollback`, which the
   layering allows. The coupling means a `vt` color-parser API change is also a
   config change; record it in the ADR before stabilising `vt`.
