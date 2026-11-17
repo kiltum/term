@@ -2,6 +2,7 @@ package clientui
 
 import (
 	"strings"
+	"sync"
 	"sync/atomic"
 
 	"gioui.org/io/key"
@@ -16,11 +17,43 @@ import (
 // monitor runs on the AppKit main thread and only reads immutable snapshots.
 var chordTarget atomic.Pointer[clientState]
 
+// chordClients lists every live window in this process. When focus events have
+// not caught up (for example right after another window closed), a chord falls
+// back to a live window instead of being dropped.
+var chordClients = struct {
+	sync.Mutex
+	set map[*clientState]struct{}
+}{set: make(map[*clientState]struct{})}
+
+func registerChordClient(st *clientState) {
+	chordClients.Lock()
+	chordClients.set[st] = struct{}{}
+	chordClients.Unlock()
+}
+
+func unregisterChordClient(st *clientState) {
+	chordClients.Lock()
+	delete(chordClients.set, st)
+	chordClients.Unlock()
+}
+
+func anyChordClient() *clientState {
+	chordClients.Lock()
+	defer chordClients.Unlock()
+	for st := range chordClients.set {
+		return st
+	}
+	return nil
+}
+
 // dispatchKeyChord is installed process-wide by the macOS platform layer.
 // Control chords always belong to the terminal; Command chords are claimed only
 // when [keybindings] owns them, so unbound AppKit menu shortcuts still work.
 func dispatchKeyChord(k platform.KeyChord) bool {
 	st := chordTarget.Load()
+	if st == nil {
+		st = anyChordClient()
+	}
 	if st == nil {
 		return false
 	}

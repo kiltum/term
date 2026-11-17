@@ -1,23 +1,21 @@
 package main
 
 import (
-	"path/filepath"
 	"testing"
 
 	"github.com/kiltum/term/internal/state"
 )
 
-func TestRuntimeStateFlush(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "state.json")
-	r := &runtimeState{path: path, dirty: make(chan struct{}, 1)}
-	r.setDirectory("/tmp")
-	r.flush()
-
-	st, err := state.Load(path)
-	if err != nil {
-		t.Fatal(err)
+func TestLastWorkingDirectory(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	path := state.DefaultPath()
+	if path == "" {
+		t.Fatal("state path is empty")
 	}
-	if st.LastDirectory != "/tmp" {
-		t.Fatalf("last dir = %q", st.LastDirectory)
+	if err := state.Save(path, state.State{LastDirectory: "/tmp"}); err != nil {
+		t.Fatalf("save state: %v", err)
+	}
+	if got := lastWorkingDirectory(); got != "/tmp" {
+		t.Fatalf("lastWorkingDirectory = %q, want /tmp", got)
 	}
 }

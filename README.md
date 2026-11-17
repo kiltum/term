@@ -18,10 +18,10 @@ A GPU-accelerated terminal emulator written in Go, targeting macOS first.
 > scrollback, selection/copy, paste (with unsafe-paste confirmation), mouse
 > reporting, search, links, OSC 22/50, notifications/OSC 52 policy, background
 > images and multiple windows. Inline images/sixel, synchronized-output
-> batching, config reload, session picker and tab-strip overflow are still
-> moving over. `TERM_LEGACY_UI=1` keeps the v1 in-process window available.
-> Developer ID signing/notarization and Linux packaging are paused. See
-> [docs/ROADMAP.md](docs/ROADMAP.md).
+> batching, config reload, a session picker and tab-strip overflow are still
+> moving over. The v1 in-process window has been removed; the core/client path
+> is the only UI. Developer ID signing/notarization and Linux packaging are
+> paused. See [docs/ROADMAP.md](docs/ROADMAP.md).
 
 ## Goals
 
@@ -49,8 +49,17 @@ make run                # login shell
 ./bin/term -font-size 16
 ./bin/term -config ./config.example.toml
 ./bin/term icat picture.png   # inline image viewer
+./bin/term ls                 # list live sessions with their ids
+./bin/term attach 2           # attach a window to session 2
 TERM_DEBUG=1 make run        # event-loop debug logging
 ```
+
+Closing a window detaches it; the core and its panes keep running. Additional
+windows (`Cmd+N`) are created inside the same UI process, so macOS shows one
+application. Use `term ls` to see which sessions are attached, then
+`term attach <id>` to choose one explicitly. Without an id, `term` and
+`term attach` join the newest session that has no controller, or create a new
+session when every one is already attached.
 
 `term -version` prints the release tag (or `dev`), source commit, build time and
 toolchain. `make build` stamps these automatically; packaging can override them

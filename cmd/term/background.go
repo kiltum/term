@@ -9,13 +9,13 @@ import (
 	"os"
 
 	"github.com/kiltum/term/internal/config"
-	"github.com/kiltum/term/internal/ui"
+	"github.com/kiltum/term/internal/presentation"
 )
 
 // loadBackground decodes the configured window background image. An empty
 // image path means no background. Decode failures are returned so startup and
 // live reload can keep the previous state.
-func loadBackground(cfg config.Background) (*ui.Background, error) {
+func loadBackground(cfg config.Background) (*presentation.Background, error) {
 	if cfg.Image == "" {
 		return nil, nil
 	}
@@ -32,5 +32,5 @@ func loadBackground(cfg config.Background) (*ui.Background, error) {
 	if fit == "" {
 		fit = "cover"
 	}
-	return &ui.Background{Src: img, Fit: fit, Opacity: float32(cfg.Opacity)}, nil
+	return &presentation.Background{Src: img, Fit: fit, Opacity: float32(cfg.Opacity)}, nil
 }

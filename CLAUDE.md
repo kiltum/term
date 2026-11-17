@@ -11,11 +11,11 @@ items are future.
 
 ## M6 architecture redesign (design phase)
 
-The default launch now uses the M6 core/worker/Gio-client path; the v1
-in-process window remains behind `TERM_LEGACY_UI=1` while client parity lands.
-The accepted target is a headless per-user core, one worker process per pane and
-UI clients that render a session with their own fonts, theme and policy. **Read
-the design before touching session/UI ownership:**
+The default launch uses the M6 core/worker/Gio-client path; the v1 in-process
+window has been removed. The accepted target is a headless per-user core, one
+worker process per pane and UI clients that render a session with their own
+fonts, theme and policy. **Read the design before touching session/UI
+ownership:**
 
 - @docs/ARCHITECTURE.md — target architecture (status: design, not implemented)
 - @docs/design/CORE-PROTOCOL.md — TERM-IPC/1 wire contract
@@ -56,25 +56,36 @@ background/keybindings/policy and render session content themselves.
 | `make vtdiff-random` | seeded randomized differential sweep |
 | `term -dump-config` | print the effective config with comments |
 | `term -list-themes` | print the embedded theme catalogue |
+| `term ls` | list live sessions (id, tabs, panes, attached/free) |
+| `term attach [id]` | attach a UI window to a live session; no id picks the newest free one |
 | `term icat <image>...` | display images/GIFs inline through the kitty graphics protocol |
 | `go test ./vt/... -update` | regenerate golden screens — review the diff |
 
 ## Layout
 
 ```
-cmd/term/          entrypoint: flags, session bootstrap, app.Main
-vt/                PUBLIC, pure terminal core: parser, screen, modes, OSC handlers
-internal/pty/      PTY spawn, resize, child lifecycle
-internal/session/  PTY + vt.Screen + response write-back
-internal/render/   software frame renderer, glyph mask cache, damage repaint
-internal/input/    keyboard and mouse encoding
-internal/ui/       Gio window, event loop, key mapping, image presentation
-internal/config/   TOML config, themes, validation
-internal/state/    persisted last working directory
-docs/              architecture, protocol matrix, testing, security, ADRs
-vt/testdata/       conformance fixtures and golden screens
-tests/esctest2/    third-party esctest2 checkout (not part of the module)
-tests/tuitest/     third-party TUI harness + VT emulator (separate module)
+cmd/term/             entrypoint: flags, session bootstrap, app.Main
+vt/                   PUBLIC, pure terminal core: parser, screen, modes, OSC
+internal/pty/         PTY spawn, resize, child lifecycle
+internal/session/     PTY + vt.Screen + response write-back
+internal/render/      software frame renderer, glyph mask cache, damage repaint
+internal/input/       keyboard and mouse encoding
+internal/presentation/ client presentation settings (fonts, theme, policy)
+internal/clientui/    Gio client: windows, event loop, key mapping, rendering
+internal/core/        pure workspace topology/liveness and attach model
+internal/server/      headless per-user core: listener, workers, forwarding
+internal/worker/      one pane: PTY + vt.Screen, snapshots, damage, history
+internal/workerproc/  hidden worker-process loop
+internal/client/      core connection and client-side pane mirror
+internal/protocol/    TERM-IPC/1 framing, negotiation and message codecs
+internal/transport/   runtime socket, lock and peer credentials
+internal/launch/      find or start the per-user core
+internal/config/      TOML config, themes, validation
+internal/state/       persisted last working directory
+docs/                 architecture, protocol matrix, testing, security, ADRs
+vt/testdata/          conformance fixtures and golden screens
+tests/esctest2/       third-party esctest2 checkout (not part of the module)
+tests/tuitest/        third-party TUI harness + VT emulator (separate module)
 ```
 
 Run flags: `-e <command>`, `-config <path>`, `-font-size <sp>`;
@@ -88,7 +99,7 @@ Run flags: `-e <command>`, `-config <path>`, `-font-size <sp>`;
 2. **Every sequence is documented and tested.** Add a row to
    `docs/PROTOCOL.md` and a golden test in the same change. Never mark a
    sequence supported without a test that names it.
-3. **cgo is quarantined.** It comes from `internal/ui` via Gio and from
+3. **cgo is quarantined.** It comes from `internal/clientui` via Gio and from
    `internal/platform` macOS glue (AppKit selector and reopen hooks).
    `vt`, `internal/session`, `internal/input` and `internal/render` stay pure Go.
 4. **No panics in `vt`.** Return errors; wrap with `%w`. Panics are reserved for
@@ -137,13 +148,13 @@ Run flags: `-e <command>`, `-config <path>`, `-font-size <sp>`;
   non-Latin input source does not change Ctrl+D or `cmd+alt+r`/`cmd+alt+w`.
   Command chords are claimed only when `[keybindings]` owns them; unbound ones
   return to AppKit for Hide/Minimize/Spotlight. Add bindings normally.
-- `[reload] watch = true` (default) polls config.toml and applies settled
-  changes. A failed parse/validation leaves the old config live and is not
-  retried until the file changes again; `watch = false` disables it.
+- Live config reload is not wired into the M6 client yet; `[reload] watch` and
+  the reload action are parsed and validated but do not apply at runtime.
 - Gio routes `key.EditEvent` and focused key events only to a tag registered
   with `event.Op`, `key.InputHintOp` and `key.FocusCmd`. Register the
   `key.FocusFilter` during the same frame (`gtx.Event`) or `Router.Frame`
-  clears focus. The UI does this in every frame; see `internal/ui/ui_test.go`.
+  clears focus. The client does this in every frame; see
+  `internal/clientui/clientui_test.go`.
 - Gio's `Window.Option` and `Window.Perform` block until the event loop runs the
   queued task. Never call them from `FrameEvent` or a key handler; schedule with
   `go w.Perform(...)` / `go w.Option(...)`.
@@ -158,10 +169,9 @@ Run flags: `-e <command>`, `-config <path>`, `-font-size <sp>`;
   spans clamp to the pixel caps; oversized virtual canvases draw per cell;
   animation roots and frames for unplaced images are pruned; translucent
   images composite only on repainted rows.
-- A reload pre-validates the theme on a scratch `vt.Screen`; `ApplyScreen` runs
-  the fallible theme first. A failed renderer rebuild keeps the previous
-  renderer and logs (startup still fails). `Cmd+Q` sets a process-wide closing
-  flag, so a window registration racing it is refused.
+- `Cmd+Q` closes every window in the process; `cmd+alt+w` closes one window
+  and only detaches its client. A window that cannot start fails the UI
+  process, while a later window's failure is logged.
 - RIS and DECSTR share `defaultModes` and `resetCommon`. DECSTR keeps the
   document, cursor and mouse mode; RIS resets the document. Both clear NEL's
   `suppressRevWrap`.

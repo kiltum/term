@@ -4,7 +4,7 @@
 // payload decoding.
 //
 // The package performs no I/O and touches no OS or UI API; the caller in
-// internal/ui executes the effects. Time is injected as a function so the
+// internal/clientui executes the effects. Time is injected as a function so the
 // rate limiters are deterministic in tests.
 package policy
 

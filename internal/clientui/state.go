@@ -17,11 +17,11 @@ import (
 	"github.com/kiltum/term/internal/keybind"
 	"github.com/kiltum/term/internal/platform"
 	"github.com/kiltum/term/internal/policy"
+	"github.com/kiltum/term/internal/presentation"
 	"github.com/kiltum/term/internal/protocol"
 	"github.com/kiltum/term/internal/render"
 	"github.com/kiltum/term/internal/search"
 	"github.com/kiltum/term/internal/selection"
-	"github.com/kiltum/term/internal/ui"
 	"github.com/kiltum/term/vt"
 )
 
@@ -220,8 +220,11 @@ type clientState struct {
 
 	// win is set by Run before the event loop starts.
 	win *app.Window
+	// quitAll closes every window in this process. It is nil in tests that do
+	// not run a window manager.
+	quitAll func()
 
-	opts             ui.Options
+	opts             presentation.Options
 	colors           client.Colors
 	selectionColor   color.NRGBA
 	bindings         []keybind.Binding
@@ -268,7 +271,7 @@ type clientState struct {
 	lastMouse     input.MouseButton
 }
 
-func newClientState(conn coreConn, opts ui.Options) *clientState {
+func newClientState(conn coreConn, opts presentation.Options) *clientState {
 	bindings := opts.Keybindings
 	if len(bindings) == 0 {
 		if parsed, err := keybind.ParseTable(keybind.Defaults()); err == nil {
@@ -305,6 +308,7 @@ func (st *clientState) close() {
 		if chordTarget.Load() == st {
 			chordTarget.Store(nil)
 		}
+		unregisterChordClient(st)
 		close(st.done)
 		if st.conn != nil {
 			_ = st.conn.Close()

@@ -5,10 +5,11 @@
 > mirror and detaches on window close. The first client covers input/render,
 > tabs/splits, resize, scrollback, selection/copy, paste, mouse, search, links,
 > OSC 22/50, notifications/OSC 52 policy, background images and multiple
-> windows. Inline images/sixel, synchronized-output batching, config reload,
-> session picker and tab overflow are still moving over; `TERM_LEGACY_UI=1`
-> keeps the v1 in-process window available. The v1 implementation is preserved
-> in
+> windows. New windows are created in the same UI process, and `term ls` /
+> `term attach <id>` choose a session from the command line. Inline
+> images/sixel, synchronized-output batching, config reload, a session picker
+> and tab overflow are still moving over. The v1 in-process implementation is
+> preserved in
 > [archive/ARCHITECTURE-v1-in-process.md](archive/ARCHITECTURE-v1-in-process.md)
 > for parser, renderer, snapshot, image and configuration details that M6
 > reuses. This document is the review target for the rewrite; see

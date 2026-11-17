@@ -14,7 +14,7 @@
 | Input | key/escape and mouse encoding | `internal/input/*_test.go` |
 | Image viewer | GIF composition, fitting, placeholder output and core round-trip | `cmd/term/icat_test.go` |
 | Config | defaults, overrides, validation, theme application, `config.example.toml` dump parity | `internal/config/config_test.go`, `internal/config/example_test.go` |
-| UI routing | Gio focus/filter delivery of EditEvent and keys; tab/split layout, tab-bar pixels and hit testing; window/pane lifecycle, pointer capture and paste targeting; live reload apply/failure and renderer fallback; kitty animation/placeholder composition; cwd inheritance and OSC 7 parsing | `internal/ui/ui_test.go`, `internal/ui/pane_test.go`, `internal/ui/reload_test.go`, `internal/ui/image_test.go`, `internal/ui/paste_test.go`, `internal/ui/persistence_test.go` |
+| Client | Gio focus/filter delivery of EditEvent and keys; topology application; split layout and directional focus; key routing and bindings; mirror damage; scrollback history requests; paste policy; scrollback search; link lookup | `internal/clientui/clientui_test.go` |
 | Runtime state | atomic save/load, private permissions, malformed state, XDG path, cwd inheritance | `internal/state`, `internal/platform/cwd_test.go`, `cmd/term/state_test.go` |
 | Benchmarks | throughput, frame time and allocation regressions | `Benchmark*` |
 | Differential | agreement of `vt` with an independently written VT emulator | `tests/tuitest` (separate module) |
@@ -49,30 +49,20 @@
   `internal/render/render_test.go`.
 - Ligature run-mask overhang: `TestLigatureMaskIncludesFinalOverhang` in
   `internal/render/ligature_mask_test.go`.
-- UI lifecycle, pointer and paste: `TestProcessEventsStopsAfterPaneClosed`,
-  `TestRegisterWindowRefusedOnceClosingAll`, `TestPasteRemembersTargetPane`,
-  `TestPasteDroppedWhenTargetPaneGone`,
-  `TestConfirmPasteDroppedWhenTargetPaneGone`,
-  `TestSecondPasteIgnoredWhileFirstPending`,
-  `TestPasteIgnoredWhileConfirmationPending` and `TestWriteFailureWarnsOnce` in
-  `internal/ui/ui_test.go`; `TestRemoveBackgroundTabKeepsFocus`,
-  `TestPointerGestureStaysWithPressedPane`,
-  `TestEnsureRendererKeepsPreviousOnRebuildFailure` and
-  `TestEnsureRendererFailsWithoutRenderer` in `internal/ui/pane_test.go`;
-  `TestReloadFrameUsesReloadedFontAndTitle` in `internal/ui/reload_test.go`.
-- Reload prevalidation and `-e` status: `TestBuildReloadOptionsApplyScreen`,
-  `TestBuildReloadOptionsRejectsInvalidTheme`, `TestWindowFailure`,
-  `TestWindowGroupLifecycle` and `TestWindowGroupWaitWorkWakesOnReopen` in
-  `cmd/term/main_test.go`.
-- Live config watching: `TestWatchConfigFileReloadsOnChange` and
-  `TestWatchConfigFileHonorsWatchSetting` in `cmd/term/watch_test.go`;
-  `TestReloadWatch` in `internal/config/config_test.go`.
-- macOS modified chords: `TestPlatformKeyChordUsesBindings` and
-  `TestProcessEventsReloadChord` in `internal/ui/events_extra_test.go`;
-  `TestPlatformCtrlChordUsesPhysicalKey` proves Ctrl+D is encoded from the
-  physical base key; `TestPlatformCommandOnlyChordRespectsBindings` covers
-  bound vs. AppKit-owned Command chords; `TestBuildReloadOptionsSelectionTracksConfig`
-  in `cmd/term/main_test.go` covers `[theme] selection` across a reload.
+- Client model: `TestKeyFiltersRouteInput`, `TestApplyTopologyPreservesPanes`,
+  `TestLayoutSplitsByRatioWithGap`, `TestDirectionalFocus`,
+  `TestMirrorDamageAccumulation`, `TestHandleMessagesApplyToPaneMirrors`,
+  `TestScrollPaneClampsAndRequestsHistory`, `TestPasteTextBracketsAndCaps`,
+  `TestSearchReceivesHistoryAndFindsMatch`, `TestLinkAtDocument` and
+  `TestChooseSession` in `internal/clientui/clientui_test.go`;
+  `TestParseSessionID` and `TestWriteSessionTable` in
+  `cmd/term/sessions_test.go`.
+- Config and state: `TestBuildOptionsRejectsBadKeybinding`,
+  `TestApplyCLIFontSizeValidates`, `TestLastWorkingDirectory` in `cmd/term`.
+- macOS modified chords: `TestPlatformCtrlChordUsesPhysicalKey` proves Ctrl+D
+  is encoded from the physical base key;
+  `TestPlatformCommandOnlyChordRespectsBindings` covers bound vs.
+  AppKit-owned Command chords.
 - Config example drift: `TestExampleConfigMatchesDefaults` in
   `internal/config/example_test.go`.
 - Session kitty polling: `TestKittyIcatIntegration` in
@@ -119,7 +109,7 @@ Rules:
 `protocolTestRegistry` in `vt/protocol_coverage_test.go`:
 
 - every `v1` ID must have a registry entry, and every named test must exist in
-  the `vt`, `internal/input` or `internal/ui` package;
+  the `vt`, `internal/input` or `internal/clientui` package;
 - grouped tests are allowed, so several IDs can share one test and tests do not
   need a `TestProtocol_<ID>` name;
 - registry entries for `v2`, `out` or unknown IDs fail, as do rows with
@@ -416,7 +406,7 @@ These are gates for M6; they are not part of the current v1 suite yet.
 - **test** — macOS runs `go vet ./...`, `go test -race ./...` and
   `go build ./...`. Linux vets and race-tests every portable package:
   `vt`, `internal/{config,fonts,input,keybind,platform,policy,pty,render,search,selection,session,state,themes,version}`
-  and `themes`. `internal/ui` and `cmd/term` stay macOS-only until the Linux GUI
+  and `themes`. `internal/clientui` and `cmd/term` stay macOS-only until the Linux GUI
   dependencies are wired in.
 - **conformance** — `make conformance` on every push.
 - **lint** — golangci-lint v2 with the version pinned in the workflow (never

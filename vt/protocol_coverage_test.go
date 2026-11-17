@@ -19,7 +19,7 @@ import (
 // coverage and the existence of each named function.
 //
 // Tests in other packages are qualified with the package directory name
-// (input.TestEncodeKeys, ui.TestKeyFiltersRouteInput).
+// (input.TestEncodeKeys, clientui.TestKeyFiltersRouteInput).
 var protocolTestRegistry = map[string][]string{
 	// C0 controls.
 	"C0-BEL":    {"TestBellEvent"},
@@ -159,7 +159,7 @@ var protocolTestRegistry = map[string][]string{
 	"MOUSE1005":    {"input.TestEncodeMouseUTF8Coordinates"},
 	"MOUSE1006":    {"input.TestEncodeMouseSGR"},
 	"MOUSE1015":    {"input.TestEncodeMouseURXVT"},
-	"FOCUS1004":    {"ui.TestKeyFiltersRouteInput"},
+	"FOCUS1004":    {"clientui.TestKeyFiltersRouteInput"},
 	"META1034":     {"input.TestEncodeKeys"},
 	"ALT1036":      {"input.TestEncodeKeys"},
 	"ALT1039":      {"input.TestEncodeKeys"},
@@ -178,7 +178,7 @@ var protocolTestRegistry = map[string][]string{
 	"OSC4":        {"TestOSCPalette"},
 	"OSC5":        {"TestOSCSpecialColors"},
 	"OSC7":        {"TestOSCCWDAndNotification"},
-	"OSC8":        {"TestOSCHyperlink", "TestOSCHyperlinkSanitizesComponents", "ui.TestLinkAtDocument"},
+	"OSC8":        {"TestOSCHyperlink", "TestOSCHyperlinkSanitizesComponents", "clientui.TestLinkAtDocument"},
 	"OSC9":        {"TestOSCCWDAndNotification"},
 	"OSC10":       {"TestOSCDefaultColors"},
 	"OSC11":       {"TestOSCDefaultColors"},
@@ -222,8 +222,8 @@ var protocolTestRegistry = map[string][]string{
 	"IN-MOUSE-SGR":   {"input.TestEncodeMouseSGR"},
 	"IN-MOUSE-URXVT": {"input.TestEncodeMouseURXVT"},
 	"IN-PASTE":       {"input.TestEncodePaste"},
-	"IN-FOCUS":       {"ui.TestKeyFiltersRouteInput"},
-	"IN-IME":         {"ui.TestKeyFiltersRouteInput"},
+	"IN-FOCUS":       {"clientui.TestKeyFiltersRouteInput"},
+	"IN-IME":         {"clientui.TestKeyFiltersRouteInput"},
 }
 
 var protocolIDPattern = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_.-]*$`)
@@ -324,7 +324,7 @@ func collectTestFunctions(t *testing.T) map[string]bool {
 	}{
 		{"", "."},
 		{"input.", "../internal/input"},
-		{"ui.", "../internal/ui"},
+		{"clientui.", "../internal/clientui"},
 	}
 	tests := map[string]bool{}
 	fset := token.NewFileSet()

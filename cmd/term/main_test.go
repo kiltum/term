@@ -1,14 +1,11 @@
 package main
 
 import (
-	"errors"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/kiltum/term/internal/config"
 	"github.com/kiltum/term/internal/fonts"
@@ -56,60 +53,6 @@ func TestShellCommandArgsDoNotAlias(t *testing.T) {
 	}
 }
 
-func TestWindowGroupLifecycle(t *testing.T) {
-	g := newWindowGroup()
-	g.add()
-	zero := make(chan struct{})
-	go func() {
-		g.waitZero()
-		close(zero)
-	}()
-	g.done()
-	select {
-	case <-zero:
-	case <-time.After(time.Second):
-		t.Fatal("waitZero did not observe an empty group")
-	}
-	if !g.addIfIdle() {
-		t.Fatal("addIfIdle refused an idle group")
-	}
-	if g.addIfIdle() {
-		t.Fatal("addIfIdle added a second window")
-	}
-	g.quit()
-	if !g.isQuitting() {
-		t.Fatal("quit was not recorded")
-	}
-	if g.addIfIdle() {
-		t.Fatal("addIfIdle added a window after quit")
-	}
-	if g.add() {
-		t.Fatal("add started a window after quit")
-	}
-}
-
-func TestWindowGroupWaitWorkWakesOnReopen(t *testing.T) {
-	g := newWindowGroup()
-	woke := make(chan struct{})
-	go func() {
-		g.waitWork()
-		close(woke)
-	}()
-	select {
-	case <-woke:
-		t.Fatal("waitWork returned while idle")
-	case <-time.After(10 * time.Millisecond):
-	}
-	if !g.addIfIdle() {
-		t.Fatal("addIfIdle failed")
-	}
-	select {
-	case <-woke:
-	case <-time.After(time.Second):
-		t.Fatal("waitWork did not wake on a reopened window")
-	}
-}
-
 func TestApplyCLIFontSizeValidates(t *testing.T) {
 	cfg := config.Default()
 	if err := applyCLIFontSize(&cfg, 100000); err == nil {
@@ -124,26 +67,6 @@ func TestApplyCLIFontSizeValidates(t *testing.T) {
 	}
 	if err := applyCLIFontSize(&cfg, 18); err != nil || cfg.FontSize != 18 {
 		t.Fatalf("override = %d, err = %v", cfg.FontSize, err)
-	}
-}
-
-func TestWindowFailure(t *testing.T) {
-	if windowFailure(nil, true) || windowFailure(nil, false) {
-		t.Fatal("a clean exit must not fail the process")
-	}
-	exitErr := exec.Command("/bin/sh", "-c", "exit 1").Run()
-	var wantExit *exec.ExitError
-	if !errors.As(exitErr, &wantExit) {
-		t.Fatalf("setup: expected an *exec.ExitError, got %v", exitErr)
-	}
-	if !windowFailure(exitErr, true) {
-		t.Fatal("-e exit status was ignored")
-	}
-	if windowFailure(exitErr, false) {
-		t.Fatal("an interactive shell's exit status failed the process")
-	}
-	if !windowFailure(errors.New("startup"), false) {
-		t.Fatal("a startup error was ignored")
 	}
 }
 
@@ -199,155 +122,11 @@ func TestResolveFontDefaultsToEmbedded(t *testing.T) {
 
 // TestBuildReloadOptionsMatchesStartup keeps the reload path resolving the same
 // fonts, bindings and colors as a fresh window.
-func TestBuildReloadOptionsMatchesStartup(t *testing.T) {
-	cfg := config.Default()
-	cfg.FontSize = 17
-	cfg.LineHeight = 1.3
-	cfg.FontLigatures = true
-	cfg.Scrollback = 4321
-	cfg.Search.Case = "sensitive"
-	cfg.Cursor.Style = "bar"
-
-	opts, err := buildUIOptions(cfg, "")
-	if err != nil {
-		t.Fatalf("buildUIOptions: %v", err)
-	}
-	ro, err := buildReloadOptions(cfg, "")
-	if err != nil {
-		t.Fatalf("buildReloadOptions: %v", err)
-	}
-
-	if ro.Title != opts.Title || ro.FontSize != opts.FontSize ||
-		ro.LineHeight != opts.LineHeight || ro.Ligatures != opts.Ligatures ||
-		ro.Scrollback == nil || *ro.Scrollback != opts.Scrollback ||
-		ro.SearchCase != opts.SearchCase {
-		t.Fatalf("reload/startup mismatch:\nopts %+v\nreload %+v", opts, ro)
-	}
-	if string(ro.FontData) != string(opts.FontData) || ro.FontIndex != opts.FontIndex {
-		t.Fatal("primary font differs between startup and reload")
-	}
-	if len(ro.FallbackFonts) != len(opts.FallbackFonts) {
-		t.Fatalf("fallback fonts = %d, want %d", len(ro.FallbackFonts), len(opts.FallbackFonts))
-	}
-	if len(ro.Keybindings) != len(opts.Keybindings) {
-		t.Fatalf("bindings = %d, want %d", len(ro.Keybindings), len(opts.Keybindings))
-	}
-	if ro.TabBar.FontSize != opts.TabBar.FontSize || ro.TabBar.Foreground != opts.TabBar.Foreground ||
-		ro.TabBar.Background != opts.TabBar.Background {
-		t.Fatalf("tab bar options differ: %+v vs %+v", ro.TabBar, opts.TabBar)
-	}
-	if ro.BackgroundColor != opts.BackgroundColor || ro.ForegroundColor != opts.ForegroundColor ||
-		ro.SelectionColor != opts.SelectionColor {
-		t.Fatal("theme colors differ between startup and reload")
-	}
-	if ro.AllowOSCFont != opts.AllowOSCFont || ro.ResolveFont == nil || opts.ResolveFont == nil {
-		t.Fatal("OSC 50 settings differ between startup and reload")
-	}
-}
-
-func TestBuildReloadOptionsApplyScreen(t *testing.T) {
-	cfg := config.Default()
-	cfg.Scrollback = 4321
-	cfg.Cursor.Style = "bar"
-	cfg.Cursor.Blink = true
-	cfg.Theme.Background = "#010203"
-
-	ro, err := buildReloadOptions(cfg, "")
-	if err != nil {
-		t.Fatalf("buildReloadOptions: %v", err)
-	}
-	if ro.ApplyScreen == nil {
-		t.Fatal("reload options have no screen callback")
-	}
-	sc := vt.New(80, 24)
-	if err := ro.ApplyScreen(sc); err != nil {
-		t.Fatalf("ApplyScreen: %v", err)
-	}
-	cur := sc.Cursor()
-	if cur.Style != vt.CursorBar || !cur.Blink {
-		t.Fatalf("cursor = %+v, want a blinking bar", cur)
-	}
-	_, bg, _ := sc.DefaultColors()
-	want, _ := vt.ParseColor("#010203")
-	if bg != want {
-		t.Fatalf("background = %+v, want %+v", bg, want)
-	}
-	if !sc.TakeDamage().Full {
-		t.Fatal("applying the theme did not mark the screen fully damaged")
-	}
-}
-
-// TestBuildReloadOptionsRejectsInvalidTheme proves a theme that cannot be
-// applied is rejected while building the reload, before any live pane is
-// touched. This is what lets a failed reload leave the old settings in place.
-func TestBuildReloadOptionsRejectsInvalidTheme(t *testing.T) {
-	cfg := config.Default()
-	cfg.Theme.Foreground = "not-a-color"
-	if _, err := buildReloadOptions(cfg, ""); err == nil {
-		t.Fatal("buildReloadOptions accepted a theme that cannot apply")
-	}
-
-	// A malformed palette entry is rejected by the same scratch-screen check.
-	cfg = config.Default()
-	cfg.Theme.Palette[0] = "not-a-color"
-	if _, err := buildReloadOptions(cfg, ""); err == nil {
-		t.Fatal("buildReloadOptions accepted an invalid palette entry")
-	}
-}
-
-// TestBuildReloadOptionsSelectionTracksConfig covers the reload path for
-// [theme] selection: an explicit override wins, and commenting it out falls
-// back to the selected theme's selection color.
-func TestBuildReloadOptionsSelectionTracksConfig(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "config.toml")
-	write := func(body string) {
-		t.Helper()
-		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	explicit := "[theme]\nname = \"Homebrew\"\nselection = \"#ff0000\"\n"
-	write(explicit)
-	cfg, err := config.Load(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	ro, err := buildReloadOptions(cfg, path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	red := vt.RGBColor(0xff, 0, 0)
-	if ro.SelectionColor != red {
-		t.Fatalf("explicit reload selection = %+v, want %+v", ro.SelectionColor, red)
-	}
-
-	// Commenting the override out must reload the theme's own selection.
-	write("[theme]\nname = \"Homebrew\"\n# selection = \"#ff0000\"\n")
-	cfg, err = config.Load(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	ro, err = buildReloadOptions(cfg, path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	want := cfg.Theme.SelectionColor()
-	if ro.SelectionColor != want {
-		t.Fatalf("reloaded selection = %+v, want theme selection %+v", ro.SelectionColor, want)
-	}
-	if want == red {
-		t.Fatal("test theme did not provide a distinct fallback selection")
-	}
-}
-
 func TestBuildOptionsRejectsBadKeybinding(t *testing.T) {
 	cfg := config.Default()
 	cfg.Keybindings = map[string]any{"cmd+x": "explode"}
 	if _, err := buildUIOptions(cfg, ""); err == nil {
 		t.Fatal("buildUIOptions accepted an invalid action")
-	}
-	if _, err := buildReloadOptions(cfg, ""); err == nil {
-		t.Fatal("buildReloadOptions accepted an invalid action")
 	}
 }
 

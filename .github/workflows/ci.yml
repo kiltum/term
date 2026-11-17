@@ -81,7 +81,7 @@ jobs:
           go-version-file: go.mod
           cache: true
       # The Gio UI needs cgo and macOS frameworks. The portable packages run on
-      # both platforms; the full module (including internal/ui and cmd/term)
+      # both platforms; the full module (including internal/clientui and cmd/term)
       # is vetted, tested and built on macOS only.
       - name: Vet and test (macOS)
         if: runner.os == 'macOS'

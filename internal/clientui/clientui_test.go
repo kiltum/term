@@ -8,14 +8,17 @@ import (
 
 	"github.com/kiltum/term/internal/selection"
 
+	"gioui.org/io/event"
+	gioinput "gioui.org/io/input"
 	"gioui.org/io/key"
 	"gioui.org/layout"
+	"gioui.org/op"
 
 	"github.com/kiltum/term/internal/client"
 	"github.com/kiltum/term/internal/input"
 	"github.com/kiltum/term/internal/keybind"
+	"github.com/kiltum/term/internal/presentation"
 	"github.com/kiltum/term/internal/protocol"
-	"github.com/kiltum/term/internal/ui"
 	"github.com/kiltum/term/vt"
 )
 
@@ -51,8 +54,104 @@ func sampleTabs() []protocol.TabTopology {
 	}
 }
 
+func TestChooseSession(t *testing.T) {
+	sessions := []protocol.SessionSummary{
+		{ID: 1, Controllers: 1},
+		{ID: 2, Controllers: 0},
+		{ID: 3, Controllers: 1},
+		{ID: 4, Controllers: 0},
+	}
+	// The newest free session wins so repeated launches walk backwards
+	// through unattached sessions.
+	if id, err := chooseSession(sessions, 0); err != nil || id != 4 {
+		t.Fatalf("chooseSession newest free = %d, %v", id, err)
+	}
+	if id, err := chooseSession(sessions, 2); err != nil || id != 2 {
+		t.Fatalf("chooseSession explicit = %d, %v", id, err)
+	}
+	if _, err := chooseSession(sessions, 9); err == nil {
+		t.Fatal("chooseSession accepted an unknown id")
+	}
+	// Every session attached: zero asks the caller to create one.
+	busy := []protocol.SessionSummary{{ID: 1, Controllers: 1}}
+	if id, err := chooseSession(busy, 0); err != nil || id != 0 {
+		t.Fatalf("chooseSession all attached = %d, %v", id, err)
+	}
+}
+
+func TestKeyFiltersRouteInput(t *testing.T) {
+	var router gioinput.Router
+	src := router.Source()
+	tag := new(int)
+	filters := inputFilters(tag)
+
+	// Frame 1: register the tag, input hint and focus request. The FocusFilter
+	// must be registered during the same frame or Router.Frame clears focus.
+	var ops op.Ops
+	gtx := layout.Context{Ops: &ops, Source: src}
+	event.Op(&ops, tag)
+	key.InputHintOp{Tag: tag, Hint: key.HintAny}.Add(&ops)
+	gtx.Execute(key.FocusCmd{Tag: tag})
+	for {
+		if _, ok := gtx.Event(filters...); !ok {
+			break
+		}
+	}
+	router.Frame(&ops)
+	router.Queue(
+		key.EditEvent{Text: "abc"},
+		key.Event{Name: key.NameReturn, State: key.Press},
+		key.Event{Name: "A", State: key.Press},
+		key.Event{Name: key.NameTab, State: key.Press, Modifiers: key.ModShift},
+	)
+
+	var gotEdit bool
+	gotKeys := map[key.Name]bool{}
+	for {
+		ev, ok := gtx.Event(filters...)
+		if !ok {
+			break
+		}
+		switch ev := ev.(type) {
+		case key.EditEvent:
+			if ev.Text == "abc" {
+				gotEdit = true
+			}
+		case key.Event:
+			gotKeys[ev.Name] = true
+		}
+	}
+	if !gotEdit {
+		t.Fatal("key.EditEvent did not reach the terminal tag")
+	}
+	for _, name := range []key.Name{key.NameReturn, "A", key.NameTab} {
+		if !gotKeys[name] {
+			t.Errorf("key %q did not reach the terminal tag", name)
+		}
+	}
+}
+
+func TestLinkAtDocument(t *testing.T) {
+	p := newPaneState(1, client.Colors{})
+	p.cellW, p.cellH = 8, 16
+	p.rect = image.Rect(0, 0, 80, 32)
+	p.mirror.SetVisible(0, [][]vt.Cell{{{Rune: 'X', Width: 1, Link: 7}}}, []bool{false})
+	p.mirror.AddLinks(map[uint32]vt.Hyperlink{7: {URI: "https://example.com/path"}})
+
+	link, ok := p.linkAt(image.Pt(1, 1))
+	if !ok || link.URI != "https://example.com/path" {
+		t.Fatalf("link = %+v, %t", link, ok)
+	}
+	if _, ok := p.linkAt(image.Pt(9, 1)); ok {
+		t.Fatal("plain cell reported a link")
+	}
+	if _, ok := p.linkAt(image.Pt(1, 40)); ok {
+		t.Fatal("out-of-range row reported a link")
+	}
+}
+
 func TestApplyTopologyPreservesPanes(t *testing.T) {
-	st := newClientState(&fakeConn{}, ui.Options{})
+	st := newClientState(&fakeConn{}, presentation.Options{})
 	st.applyTopology(sampleTabs(), 10)
 
 	if len(st.tabs) != 2 {
@@ -96,7 +195,7 @@ func TestApplyTopologyPreservesPanes(t *testing.T) {
 }
 
 func TestApplyTopologyFoldsExtraChildren(t *testing.T) {
-	st := newClientState(&fakeConn{}, ui.Options{})
+	st := newClientState(&fakeConn{}, presentation.Options{})
 	tabs := []protocol.TabTopology{{
 		TabID: 1,
 		Root: protocol.TopologyNode{
@@ -119,7 +218,7 @@ func TestApplyTopologyFoldsExtraChildren(t *testing.T) {
 }
 
 func TestApplyTopologyFallsBackWhenActiveTabUnknown(t *testing.T) {
-	st := newClientState(&fakeConn{}, ui.Options{})
+	st := newClientState(&fakeConn{}, presentation.Options{})
 	st.applyTopology(sampleTabs(), 999)
 	if st.activeTab != 0 {
 		t.Fatalf("activeTab = %d, want 0", st.activeTab)
@@ -127,7 +226,7 @@ func TestApplyTopologyFallsBackWhenActiveTabUnknown(t *testing.T) {
 }
 
 func TestLayoutSplitsByRatioWithGap(t *testing.T) {
-	st := newClientState(&fakeConn{}, ui.Options{})
+	st := newClientState(&fakeConn{}, presentation.Options{})
 	st.applyTopology(sampleTabs()[:1], 10)
 	tab := st.tabs[0]
 	tab.layout(image.Rect(0, 0, 101, 50), 1)
@@ -146,7 +245,7 @@ func TestLayoutSplitsByRatioWithGap(t *testing.T) {
 }
 
 func TestLayoutVerticalSplit(t *testing.T) {
-	st := newClientState(&fakeConn{}, ui.Options{})
+	st := newClientState(&fakeConn{}, presentation.Options{})
 	tabs := []protocol.TabTopology{{
 		TabID: 1,
 		Root: protocol.TopologyNode{
@@ -171,7 +270,7 @@ func TestLayoutVerticalSplit(t *testing.T) {
 }
 
 func TestDirectionalFocus(t *testing.T) {
-	st := newClientState(&fakeConn{}, ui.Options{})
+	st := newClientState(&fakeConn{}, presentation.Options{})
 	st.applyTopology(sampleTabs()[:1], 10)
 	tab := st.tabs[0]
 	tab.layout(image.Rect(0, 0, 101, 50), 1)
@@ -245,7 +344,7 @@ func TestBindingSpecAndLookupDefaults(t *testing.T) {
 }
 
 func TestStateLookupBinding(t *testing.T) {
-	st := newClientState(&fakeConn{}, ui.Options{})
+	st := newClientState(&fakeConn{}, presentation.Options{})
 	action, ok := st.lookupBinding(key.Event{Name: key.Name("T"), Modifiers: key.ModCommand})
 	if !ok || action != keybind.ActionNewTab {
 		t.Fatalf("action = %q ok=%v, want new-tab", action, ok)
@@ -254,7 +353,7 @@ func TestStateLookupBinding(t *testing.T) {
 
 func TestRunActionSendsTopologyCommands(t *testing.T) {
 	fake := &fakeConn{}
-	st := newClientState(fake, ui.Options{})
+	st := newClientState(fake, presentation.Options{})
 	st.session = 42
 	st.applyTopology(sampleTabs()[:1], 10)
 	gtx := layout.Context{}
@@ -282,7 +381,7 @@ func TestRunActionSendsTopologyCommands(t *testing.T) {
 
 func TestRunActionTabAndPaneFocus(t *testing.T) {
 	fake := &fakeConn{}
-	st := newClientState(fake, ui.Options{})
+	st := newClientState(fake, presentation.Options{})
 	st.applyTopology(sampleTabs(), 10)
 	gtx := layout.Context{}
 
@@ -309,7 +408,7 @@ func TestRunActionTabAndPaneFocus(t *testing.T) {
 
 func TestScrollPaneClampsAndRequestsHistory(t *testing.T) {
 	fake := &fakeConn{}
-	st := newClientState(fake, ui.Options{})
+	st := newClientState(fake, presentation.Options{})
 	st.applyTopology(sampleTabs()[:1], 10)
 	p := st.activePane()
 	p.mirror.SetScrollback(100)
@@ -459,7 +558,7 @@ func TestCoalesceDamage(t *testing.T) {
 }
 
 func TestHandleMessagesApplyToPaneMirrors(t *testing.T) {
-	st := newClientState(&fakeConn{}, ui.Options{})
+	st := newClientState(&fakeConn{}, presentation.Options{})
 	st.session = 1
 	st.applyTopology(sampleTabs()[:1], 10)
 	p := st.panes[100]
@@ -534,7 +633,7 @@ func TestHandleMessagesApplyToPaneMirrors(t *testing.T) {
 }
 
 func TestQueryBaselineUsesUIColorsAndDefaultPalette(t *testing.T) {
-	opts := normalizeOptions(ui.Options{
+	opts := normalizeOptions(presentation.Options{
 		ForegroundColor: vt.RGBColor(4, 5, 6),
 		BackgroundColor: vt.RGBColor(1, 2, 3),
 	})
@@ -555,7 +654,7 @@ func TestQueryBaselineUsesUIColorsAndDefaultPalette(t *testing.T) {
 }
 
 func TestQueryBaselineDefaults(t *testing.T) {
-	q := queryBaseline(ui.Options{})
+	q := queryBaseline(presentation.Options{})
 	if q.Background == (protocol.RGB{}) {
 		t.Fatal("default background is all zero")
 	}
@@ -565,7 +664,7 @@ func TestQueryBaselineDefaults(t *testing.T) {
 }
 
 func TestNormalizeOptions(t *testing.T) {
-	o := normalizeOptions(ui.Options{Opacity: 2})
+	o := normalizeOptions(presentation.Options{Opacity: 2})
 	if o.Title != "term" || o.FontSize <= 0 || o.Width <= 0 || o.Height <= 0 {
 		t.Fatalf("normalized = %+v", o)
 	}
@@ -575,7 +674,7 @@ func TestNormalizeOptions(t *testing.T) {
 }
 
 func TestDocPointAndSelectionText(t *testing.T) {
-	st := newClientState(&fakeConn{}, ui.Options{})
+	st := newClientState(&fakeConn{}, presentation.Options{})
 	st.applyTopology(sampleTabs()[:1], 10)
 	p := st.activePane()
 	p.rect = image.Rect(10, 20, 210, 200)
@@ -603,7 +702,7 @@ func TestDocPointAndSelectionText(t *testing.T) {
 
 func TestPasteTextBracketsAndCaps(t *testing.T) {
 	fake := &fakeConn{}
-	st := newClientState(fake, ui.Options{PasteMaxBytes: 8})
+	st := newClientState(fake, presentation.Options{PasteMaxBytes: 8})
 	st.applyTopology(sampleTabs()[:1], 10)
 	p := st.activePane()
 	p.mirror.SetModes(vt.Modes{BracketedPaste: true})
@@ -623,7 +722,7 @@ func TestPasteTextBracketsAndCaps(t *testing.T) {
 
 func TestSearchReceivesHistoryAndFindsMatch(t *testing.T) {
 	fake := &fakeConn{}
-	st := newClientState(fake, ui.Options{})
+	st := newClientState(fake, presentation.Options{})
 	st.applyTopology(sampleTabs()[:1], 10)
 	p := st.activePane()
 	p.mirror.ApplyState(protocol.PaneState{Cols: 20, Rows: 4, Scrollback: 1})

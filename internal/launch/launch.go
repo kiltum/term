@@ -20,21 +20,51 @@ import (
 // when no live core is listening. configPath may be empty for the default
 // config.
 func EnsureCore(configPath string) (string, error) {
+	path, _, err := ensureCore(configPath, nil, false)
+	return path, err
+}
+
+// RunningCore returns the core socket when a live core is listening. It does
+// not start one, so an explicit attach to an unknown session does not leave an
+// empty core behind.
+func RunningCore() (string, bool, error) {
 	path, err := transport.SocketPath()
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
-	if coreAlive(path) {
-		return path, nil
+	return path, coreAlive(path), nil
+}
+
+// EnsureCoreCommand starts a private core whose sessions run command with args
+// instead of the configured shell. Unlike the per-user core, this core is owned
+// by the caller: stop terminates it. The caller is expected to use a private
+// runtime directory so it cannot collide with the per-user core.
+func EnsureCoreCommand(configPath, command string, args []string) (string, func(), error) {
+	extra := []string{"-exec", command}
+	if len(args) > 0 {
+		extra = append(extra, "--")
+		extra = append(extra, args...)
+	}
+	return ensureCore(configPath, extra, true)
+}
+
+func ensureCore(configPath string, extraArgs []string, owned bool) (string, func(), error) {
+	path, err := transport.SocketPath()
+	if err != nil {
+		return "", func() {}, err
+	}
+	if !owned && coreAlive(path) {
+		return path, func() {}, nil
 	}
 	exe, err := os.Executable()
 	if err != nil {
-		return "", fmt.Errorf("launch: executable: %w", err)
+		return "", func() {}, fmt.Errorf("launch: executable: %w", err)
 	}
 	args := []string{"__core"}
 	if configPath != "" {
 		args = append(args, "-config", configPath)
 	}
+	args = append(args, extraArgs...)
 	cmd := exec.Command(exe, args...)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	cmd.Stdin = nil
@@ -47,23 +77,39 @@ func EnsureCore(configPath string) (string, error) {
 	cmd.Stdout = out
 	cmd.Stderr = out
 	if err := cmd.Start(); err != nil {
-		return "", fmt.Errorf("launch: start core: %w", err)
+		return "", func() {}, fmt.Errorf("launch: start core: %w", err)
 	}
-	_ = cmd.Process.Release()
+	stop := func() {}
+	if owned {
+		done := make(chan struct{})
+		go func() {
+			_ = cmd.Wait()
+			close(done)
+		}()
+		stop = func() {
+			if cmd.Process != nil {
+				_ = cmd.Process.Kill()
+			}
+			<-done
+		}
+	} else {
+		_ = cmd.Process.Release()
+	}
 
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
 		if coreAlive(path) {
-			return path, nil
+			return path, stop, nil
 		}
 		time.Sleep(25 * time.Millisecond)
 	}
 	// A core may have won the race and be listening on a stale-but-valid
 	// socket; check once more before reporting failure.
 	if coreAlive(path) {
-		return path, nil
+		return path, stop, nil
 	}
-	return "", errors.New("launch: core did not become ready")
+	stop()
+	return "", func() {}, errors.New("launch: core did not become ready")
 }
 
 // CoreLogPath returns the diagnostic log used by a detached core, or empty

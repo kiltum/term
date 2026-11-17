@@ -90,7 +90,8 @@ reference survives reflow and copy.
 - Color registers are bounded to 256 and persist across sequences until RIS or
   DECSTR; a malformed sequence does not commit its register definitions.
 - The core reads only an image header for sizing, then hands the bytes to the
-  application. `internal/ui` enforces the same limits again before decoding.
+  application. `internal/clientui` enforces the same limits again before
+  decoding.
 - No network fetch; all image data is inline in the sequence.
 - Decoded images are session-scoped and cleared on terminal reset and
   alternate-screen entry; resizing keeps them.

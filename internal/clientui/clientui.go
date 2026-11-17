@@ -15,6 +15,7 @@ import (
 	"io"
 	"log/slog"
 	"strings"
+	"sync"
 
 	"gioui.org/app"
 	"gioui.org/io/clipboard"
@@ -27,61 +28,93 @@ import (
 
 	"github.com/kiltum/term/internal/client"
 	"github.com/kiltum/term/internal/platform"
+	"github.com/kiltum/term/internal/presentation"
 	"github.com/kiltum/term/internal/protocol"
-	"github.com/kiltum/term/internal/ui"
 )
 
 // Options is the client presentation configuration.
 type Options struct {
 	// CorePath is the Unix socket of the local core.
 	CorePath string
-	// UI holds the resolved font, theme and policy presentation settings. The
-	// session-owned options (NewSession, NewWindow, Quit, Reload) are unused:
-	// sessions live in the core and this client owns one window.
-	UI ui.Options
+	// SessionID selects a session to attach. Zero attaches to the newest
+	// session without a controller, or creates one when every session is
+	// already attached.
+	SessionID protocol.SessionID
+	// UI holds the resolved font, theme and policy presentation settings.
+	// Sessions live in the core; this process only hosts windows.
+	UI presentation.Options
 }
 
-// Run connects to the core, attaches to the newest session (or creates one),
-// opens the window and blocks until the window closes. Closing the window
-// detaches this client; the core and its sessions keep running.
+// Run connects to the core, opens the first window and blocks until every
+// window opened by this process has closed. New windows stay in the same
+// process, so macOS sees one application instead of one app entry per window.
+// Closing a window detaches that client; the core and its sessions keep
+// running.
 func Run(opts Options) error {
 	if opts.CorePath == "" {
 		return errors.New("clientui: CorePath is required")
 	}
 	uio := normalizeOptions(opts.UI)
 
-	baseline := queryBaseline(uio)
-	hello := protocol.Hello{
-		AttachMode:    protocol.AttachController,
-		Grid:          protocol.GridSize{Cols: 80, Rows: 24},
-		CellPx:        protocol.CellSize{W: 8, H: 16},
-		QueryBaseline: &baseline,
-		ClientName:    "term-client",
-	}
-	conn, err := client.Dial(opts.CorePath, hello)
-	if err != nil {
+	m := &windowManager{corePath: opts.CorePath, ui: uio, done: make(chan struct{})}
+	// The in-process window action replaces the old process-per-window path.
+	// Dialing and attaching happen off the event loop so a slow core cannot
+	// freeze the window that asked for a new one.
+	m.ui.NewWindow = func(string) { go func() { _ = m.open(0) }() }
+	if err := m.open(opts.SessionID); err != nil {
 		return err
 	}
-	attached, pending, err := attachSession(conn, hello)
+	<-m.done
+	m.mu.Lock()
+	err := m.firstErr
+	m.mu.Unlock()
+	return err
+}
+
+// windowManager owns every window in one UI process. Each window is its own
+// core client with its own connection and session, exactly like a separate
+// process, but they share one AppKit application.
+type windowManager struct {
+	corePath string
+	ui       presentation.Options
+
+	mu       sync.Mutex
+	windows  map[*clientState]*app.Window
+	live     int
+	opened   int
+	firstErr error
+	done     chan struct{}
+	doneOnce sync.Once
+}
+
+// open dials the core, attaches (or creates) a session and runs one window's
+// event loop in its own goroutine. It returns after the window is started.
+func (m *windowManager) open(sessionID protocol.SessionID) error {
+	conn, attached, pending, err := dialAttach(m.corePath, m.ui, sessionID)
 	if err != nil {
-		_ = conn.Close()
+		if sessionID == 0 {
+			// A new window failing to open must not take down the process;
+			// the user still has the window that requested it.
+			slog.Warn("clientui: new window", "err", err)
+			return nil
+		}
 		return err
 	}
 
-	st := newClientState(conn, uio)
+	st := newClientState(conn, m.ui)
+	st.quitAll = m.closeAll
+	registerChordClient(st)
 	st.session = attached.SessionID
 	st.applyTopology(attached.Tabs, attached.ActiveTab)
 	// A fast worker can produce a snapshot before ATTACHED reaches us. Replay
 	// anything read while waiting so no pane starts blank.
-	for _, m := range pending {
-		st.handleMessage(m)
+	for _, msg := range pending {
+		st.handleMessage(msg)
 	}
 
 	w := new(app.Window)
 	st.win = w
-	defer st.close()
-
-	w.Option(app.Title(uio.Title), app.Size(uio.Width, uio.Height))
+	w.Option(app.Title(m.ui.Title), app.Size(m.ui.Width, m.ui.Height))
 	wake := func() {
 		select {
 		case <-st.done:
@@ -91,11 +124,56 @@ func Run(opts Options) error {
 		w.Invalidate()
 	}
 	st.startReader(wake)
-	chordTarget.Store(st)
-	return st.eventLoop(w)
+
+	m.mu.Lock()
+	if m.windows == nil {
+		m.windows = make(map[*clientState]*app.Window)
+	}
+	m.windows[st] = w
+	m.live++
+	first := m.opened == 0
+	m.opened++
+	m.mu.Unlock()
+
+	go func() {
+		err := st.eventLoop(w)
+		if err != nil {
+			slog.Warn("clientui: window", "err", err)
+		}
+		st.close()
+		m.mu.Lock()
+		if err != nil && first && m.firstErr == nil {
+			// A window that cannot start is a startup failure for the first
+			// window; a later window's failure must not end the process.
+			m.firstErr = err
+		}
+		delete(m.windows, st)
+		m.live--
+		last := m.live == 0
+		m.mu.Unlock()
+		if last {
+			m.doneOnce.Do(func() { close(m.done) })
+		}
+	}()
+	return nil
 }
 
-func normalizeOptions(o ui.Options) ui.Options {
+// closeAll asks every window in this process to close. It is the quit action;
+// each window detaches independently and the process exits when the last one
+// is gone.
+func (m *windowManager) closeAll() {
+	m.mu.Lock()
+	windows := make([]*app.Window, 0, len(m.windows))
+	for _, w := range m.windows {
+		windows = append(windows, w)
+	}
+	m.mu.Unlock()
+	for _, w := range windows {
+		go w.Perform(system.ActionClose)
+	}
+}
+
+func normalizeOptions(o presentation.Options) presentation.Options {
 	if o.Title == "" {
 		o.Title = "term"
 	}
@@ -117,18 +195,59 @@ func normalizeOptions(o ui.Options) ui.Options {
 	return o
 }
 
-// attachSession joins the most recently created session from HELLO_OK, or
-// creates a new one when the core has none. Sessions are listed in creation
-// order, so the last entry is the newest. Messages that race ahead of ATTACHED
-// are returned so the caller can replay them once the topology exists.
-func attachSession(conn *client.Conn, hello protocol.Hello) (*protocol.Attached, []protocol.Message, error) {
-	ok := conn.HelloOK()
-	sid := protocol.SessionID(0)
-	for i := len(ok.Sessions) - 1; i >= 0; i-- {
-		if ok.Sessions[i].Controllers == 0 {
-			sid = ok.Sessions[i].ID
-			break
+// dialAttach opens one core connection and attaches it to sessionID, or to the
+// newest free session when sessionID is zero. Messages that race ahead of
+// ATTACHED are returned so the caller can replay them once the topology
+// exists.
+func dialAttach(corePath string, uio presentation.Options, sessionID protocol.SessionID) (*client.Conn, *protocol.Attached, []protocol.Message, error) {
+	baseline := queryBaseline(uio)
+	hello := protocol.Hello{
+		AttachMode:    protocol.AttachController,
+		Grid:          protocol.GridSize{Cols: 80, Rows: 24},
+		CellPx:        protocol.CellSize{W: 8, H: 16},
+		QueryBaseline: &baseline,
+		ClientName:    "term-client",
+	}
+	conn, err := client.Dial(corePath, hello)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	attached, pending, err := attachSession(conn, hello, sessionID)
+	if err != nil {
+		_ = conn.Close()
+		return nil, nil, nil, err
+	}
+	return conn, attached, pending, nil
+}
+
+// chooseSession resolves an explicit session id against the core's list, or
+// picks the newest session no controller has claimed. Zero means the caller
+// should create a session.
+func chooseSession(sessions []protocol.SessionSummary, want protocol.SessionID) (protocol.SessionID, error) {
+	if want != 0 {
+		for _, s := range sessions {
+			if s.ID == want {
+				return want, nil
+			}
 		}
+		return 0, fmt.Errorf("clientui: session %d is not live", want)
+	}
+	for i := len(sessions) - 1; i >= 0; i-- {
+		if sessions[i].Controllers == 0 {
+			return sessions[i].ID, nil
+		}
+	}
+	return 0, nil
+}
+
+// attachSession joins the requested session, the newest unclaimed one, or
+// creates a new session when the core has none free. An explicit id is never
+// silently replaced with another session.
+func attachSession(conn *client.Conn, hello protocol.Hello, want protocol.SessionID) (*protocol.Attached, []protocol.Message, error) {
+	ok := conn.HelloOK()
+	sid, err := chooseSession(ok.Sessions, want)
+	if err != nil {
+		return nil, nil, err
 	}
 	if sid == 0 {
 		return createAttached(conn, hello)
@@ -145,6 +264,9 @@ func attachSession(conn *client.Conn, hello protocol.Hello) (*protocol.Attached,
 	attached, pending, err := waitAttached(conn)
 	if err == nil {
 		return attached, pending, nil
+	}
+	if want != 0 {
+		return nil, nil, err
 	}
 	var perr *protocol.Error
 	if errors.As(err, &perr) && perr.Code == protocol.CodeNotController {
@@ -191,6 +313,7 @@ func (st *clientState) eventLoop(w *app.Window) error {
 		lastTitle      string
 		titleApplied   bool
 		opacityDone    = st.opts.Opacity >= 1
+		iconDone       = len(st.opts.AppIcon) == 0
 		closingWindow  bool
 		chordInstalled bool
 	)
@@ -201,6 +324,12 @@ func (st *clientState) eventLoop(w *app.Window) error {
 			if e.Err != nil {
 				return e.Err
 			}
+			return nil
+		case *app.ClosingEvent:
+			// The window accepted the close request and will disappear.
+			// macOS does not always deliver a DestroyEvent for a window closed
+			// through Window.Perform, so treat the confirmed close as the end
+			// of this window's event loop.
 			return nil
 
 		case app.FrameEvent:
@@ -219,6 +348,18 @@ func (st *clientState) eventLoop(w *app.Window) error {
 				go w.Run(func() { platform.InstallKeyChordHandler(dispatchKeyChord) })
 			}
 
+			if !iconDone {
+				iconDone = true
+				png := st.opts.AppIcon
+				// The Dock icon is an application property and must be set on
+				// the AppKit main thread.
+				go w.Run(func() {
+					if err := platform.SetAppIcon(png); err != nil {
+						slog.Debug("clientui: app icon", "err", err)
+					}
+				})
+			}
+
 			if !opacityDone {
 				opacityDone = true
 				alpha := float64(st.opts.Opacity)
@@ -233,9 +374,12 @@ func (st *clientState) eventLoop(w *app.Window) error {
 
 			if closeNow := st.processMessages(); closeNow && !closingWindow {
 				closingWindow = true
-				// Perform blocks until the event loop runs the task, so it must
-				// not be called from this goroutine.
-				go w.Perform(system.ActionClose)
+				slog.Debug("clientui: closing window after session end")
+				// Perform blocks until the AppKit main thread runs the close;
+				// the confirmed ClosingEvent ends the loop. Calling it from
+				// this goroutine is what makes macOS actually close a window
+				// whose session ended on its own.
+				w.Perform(system.ActionClose)
 			}
 			if err := st.layout(gtx); err != nil {
 				return err

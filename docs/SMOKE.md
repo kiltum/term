@@ -5,6 +5,12 @@ Each item says what the user should see, so a failure is a concrete bug rather
 than a vague "terminal feels wrong". Automated coverage exists for most of these
 in `vt`, `internal/*` and esctest2; this file is the interactive layer.
 
+> **M6 client notes.** Panes live in the core: closing a window detaches it and
+> the children keep running. `Cmd+Q` closes every window in the process.
+> `[reload] watch`, the reload action, `SIGHUP` reload and
+> `[window] quit-on-last-close` are not wired into the client yet; skip those
+> items until live reload lands.
+
 ## Full feature tour
 
 - [ ] `sh tests/feature-tour.sh` walks colors, attributes, Unicode widths,
@@ -27,9 +33,13 @@ in `vt`, `internal/*` and esctest2; this file is the interactive layer.
       a tagged build shows the tag and an untagged build shows `dev`.
 - [ ] `make run` opens a window with a working shell prompt and the prepared
       terminal icon in the Dock and the app switcher.
-- [ ] `Cmd+Q` / `Cmd+W` closes cleanly; the child process group is gone.
-- [ ] With `[window] quit-on-last-close = false`, closing the last window keeps
-      the app running; a Dock click opens a new window and `Cmd+Q` exits.
+- [ ] `Cmd+Q` closes every window and the UI process exits; `cmd+alt+w` closes
+      one window and only detaches it, while its shell and workers keep running.
+      `term ls` shows the session as `free`, and `term attach <id>` opens it
+      again.
+- [ ] With `[window] quit-on-last-close = false`, run `term ls` and open a
+      second window with `Cmd+N`: both windows belong to one UI process (one
+      Dock/Cmd-Tab entry), not one application per window.
 - [ ] `-e 'printf "hello\n"; read x'` starts that command and exits on Enter.
 - [ ] `term -e 'sleep 30'` then press `Cmd+W`: the window closes and the process
       exits 0 instead of reporting the child's kill status as a failure.
@@ -285,7 +295,10 @@ in `vt`, `internal/*` and esctest2; this file is the interactive layer.
       layout errors. Record any remaining failure as an issue with the exact
       menu/page.
 
-## Config reload
+## Config reload (not wired in the M6 client yet)
+
+The items below describe the intended behavior; skip them until the client
+gains live reload.
 
 - [ ] Edit the config file and press `cmd+alt+r` (or send `SIGHUP`): theme,
       font, ligatures, tab-bar colors/font, keybindings and policy settings

@@ -37,14 +37,24 @@ candidates tagged `-rc.N`.
 
 - `term` now launches the new core/client architecture by default: a detached
   per-user core owns sessions, each pane runs in a worker process, and the Gio
-  client attaches with its own font/theme/policy. Closing the window detaches
-  without killing shells; relaunching reattaches. The first client cut supports
-  terminal rendering, input, tabs/splits, resize, scrollback fetching, title and
-  bell, with selection/copy, mouse reporting, search, clipboard/notification
-  policy, images and reload still pending. `TERM_LEGACY_UI=1` keeps the v1
-  in-process window available. The first client includes selection/copy,
-bracketed paste, mouse reporting, scrollback search, background images, OSC 8 links, OSC 22/50 and local
-OSC 52/notification policy.
+  client attaches with its own font/theme/policy. Closing a window detaches
+  without killing shells; relaunching reattaches. The client supports terminal
+  rendering, input, tabs/splits, resize, scrollback fetching, title and bell,
+  selection/copy, bracketed paste, mouse reporting, scrollback search,
+  background images, OSC 8 links, OSC 22/50 and local OSC 52/notification
+  policy. The v1 in-process window has been removed.
+- `term ls` lists live sessions with their id, tab/pane counts and whether a
+  controller is attached. `term attach <id>` opens a UI window on a chosen
+  session; `term attach` without an id joins the newest free session. This
+  replaces the old behavior of always attaching to whichever session happened
+  to come first.
+- `Cmd+N`/`new-window` now opens additional windows in the same UI process, so
+  macOS shows one application entry instead of one per window. Each window is
+  still its own controller with its own core connection and detaches
+  independently.
+- `-e` keeps its run-to-completion behavior through a private ephemeral core:
+  the command cannot mix with the user's persistent sessions, and closing the
+  window or the command exiting ends that core.
 
 - The M6 headless architecture now has implemented foundations: local
   transport, TERM-IPC/1 protocol with feature negotiation and pane snapshots,

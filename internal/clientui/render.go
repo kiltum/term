@@ -22,10 +22,10 @@ import (
 
 	"github.com/kiltum/term/internal/client"
 	"github.com/kiltum/term/internal/platform"
+	"github.com/kiltum/term/internal/presentation"
 	"github.com/kiltum/term/internal/protocol"
 	"github.com/kiltum/term/internal/render"
 	"github.com/kiltum/term/internal/selection"
-	"github.com/kiltum/term/internal/ui"
 	"github.com/kiltum/term/vt"
 )
 
@@ -41,7 +41,7 @@ const (
 type colorGlyphFunc func(text string, width, height int) (image.Image, bool)
 
 // makeColorGlyph wraps the platform rasteriser unless the caller supplied one.
-func makeColorGlyph(opts ui.Options) colorGlyphFunc {
+func makeColorGlyph(opts presentation.Options) colorGlyphFunc {
 	if opts.ColorGlyph != nil {
 		return opts.ColorGlyph
 	}
@@ -81,7 +81,7 @@ func selectionNRGBA(c vt.Color) color.NRGBA {
 
 // baseColors resolves the client-side base theme used to fill the parts of a
 // pane the core has not overridden.
-func baseColors(opts ui.Options) client.Colors {
+func baseColors(opts presentation.Options) client.Colors {
 	bg := chromeBackground(opts.BackgroundColor)
 	fg := chromeForeground(opts.ForegroundColor)
 	palette := opts.Palette
@@ -105,7 +105,7 @@ func fgToVT(c color.NRGBA) vt.Color { return vt.RGBColor(c.R, c.G, c.B) }
 // queryBaseline is the controller's answer to application color queries. It
 // mirrors baseColors: the configured foreground/background and the default
 // xterm palette.
-func queryBaseline(opts ui.Options) protocol.QueryBaseline {
+func queryBaseline(opts presentation.Options) protocol.QueryBaseline {
 	bg := chromeBackground(opts.BackgroundColor)
 	fg := chromeForeground(opts.ForegroundColor)
 	palette := opts.Palette
@@ -137,7 +137,7 @@ func blend(a, b color.NRGBA, t float64) color.NRGBA {
 
 // paneFontPx resolves the focused pane's device-pixel font size. The
 // configured size is shared; fontZoom is per pane.
-func paneFontPx(gtx layout.Context, opts ui.Options, p *paneState) int {
+func paneFontPx(gtx layout.Context, opts presentation.Options, p *paneState) int {
 	zoom := 0
 	if p != nil {
 		zoom = p.fontZoom

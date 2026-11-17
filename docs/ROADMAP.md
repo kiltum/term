@@ -176,17 +176,22 @@ The v1 implementation is preserved in
   core→worker→client tests receive real shell output.
 - [x] First Gio client: default launch starts/attaches to the core, renders
   snapshots/damage with its own fonts, handles input, tabs/splits, resize,
-  scrollback fetching, title/bell and detaches without killing sessions.
-  `TERM_LEGACY_UI=1` keeps the v1 path.
+  scrollback fetching, title/bell and detaches without killing sessions. The
+  v1 in-process window has been removed.
+- [x] Extra windows live in the same UI process (one macOS application entry),
+  and `term ls` / `term attach <id>` list and select live sessions from the
+  CLI. `-e` runs a private ephemeral core so a one-shot command cannot mix
+  with the user's sessions.
 - [x] Client selection/copy, bracketed paste, mouse reporting, local
   OSC 52/notification policy and the macOS physical-key chord monitor.
 - [x] Client scrollback search with Cmd+F/Cmd+G, Escape clear, page fetching
   and highlight navigation.
 - [x] Client OSC 8 link confirmation/opening, OSC 22 pointer shapes, OSC 50
   font requests and unsafe-paste confirmation.
-- [x] Extra client windows: `new-window` starts another client process; it
-  attaches to a free session or creates one when all existing sessions already
-  have a controller.
+- [x] Extra client windows: `new-window` opens another window in the same UI
+  process so macOS keeps one application entry; each window attaches to a free
+  session or creates one when all existing sessions already have a controller.
+  `term ls` and `term attach <id>` choose a session from the CLI.
 - [ ] Client parity: inline images/sixel, synchronized-output batching, config
   reload, session picker and tab-strip overflow.
 - [ ] Core lifecycle: per-user socket, detached spawn, stale-socket recovery,

@@ -716,7 +716,13 @@ func (st *clientState) runAction(gtx layout.Context, action keybind.Action) {
 		st.focusDirection(0, -1)
 	case keybind.ActionFocusDown:
 		st.focusDirection(0, 1)
-	case keybind.ActionQuit, keybind.ActionCloseWindow:
+	case keybind.ActionQuit:
+		if st.quitAll != nil {
+			st.quitAll()
+			return
+		}
+		st.requestWindowClose()
+	case keybind.ActionCloseWindow:
 		st.requestWindowClose()
 	case keybind.ActionScrollUp:
 		st.scrollFocused(1)
