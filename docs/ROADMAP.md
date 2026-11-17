@@ -5,9 +5,12 @@ Checklist items land with their `docs/PROTOCOL.md` row and tests.
 
 ## Current priority
 
-macOS developer polish comes first. Developer ID signing/notarization and the
-Linux port are paused; unsigned macOS builds are the current distribution. The
-next milestone is M5.
+macOS developer polish (M5) is complete: window padding/opacity/background
+images, per-pane font zoom and per-style font families all landed. Developer ID
+signing/notarization and the Linux port remain paused; unsigned macOS builds
+are the current distribution. The next work is the remaining M4 items (copy
+mode, profiles, theme auto-discovery, accessibility and fuller fallback
+shaping), unless a release cuts first.
 
 ## M0 — Foundations
 
@@ -134,7 +137,7 @@ no known protocol gaps in the matrix.
 - [x] macOS packaging: universal unsigned `.app`, `Info.plist`, icon and zip;
   optional `make sign` / `make notarize`
 
-## M5 — macOS developer polish (next)
+## M5 — macOS developer polish — complete
 
 - [x] Padding, opacity and background images. `[window] padding` insets the
   panes, `[window] opacity` sets the macOS window alpha, and `[background]`
