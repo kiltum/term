@@ -5,12 +5,13 @@ Checklist items land with their `docs/PROTOCOL.md` row and tests.
 
 ## Current priority
 
-macOS developer polish (M5) is complete. The next work is **M6 — the headless
-core/client architecture**: sessions outlive UI windows, panes run in isolated
-worker processes, and each client draws a session with its own fonts, theme and
-policy. Design lands before code. Developer ID signing/notarization and the
-Linux port remain paused; unsigned macOS builds are the current distribution.
-The remaining M4 UX items stay in the backlog and do not block M6.
+macOS developer polish (M5) is complete. **M6 — the headless core/client
+architecture** is in progress: the protocol, core workspace, pane worker
+processes, server, client mirror and headless integration tests are in the
+tree. The remaining work is the Gio client cutover and feature parity. Developer
+ID signing/notarization and the Linux port remain paused; unsigned macOS builds
+are the current distribution. The remaining M4 UX items stay in the backlog and
+do not block M6.
 
 ## M0 — Foundations
 
@@ -152,7 +153,7 @@ no known protocol gaps in the matrix.
   primary face. Styled runs use their own faces, with fallback through the
   chain and ligature shaping kept on regular-style ASCII runs.
 
-## M6 — Headless core and UI clients (design)
+## M6 — Headless core and UI clients (in progress)
 
 Target: a local-only, persistent session architecture that preserves current
 behavior while moving ownership out of the UI.
@@ -169,8 +170,13 @@ The v1 implementation is preserved in
   archive the v1 architecture reference.
 - [ ] Review/accept the architecture and protocol v1; resolve open decisions
   (query baseline, observer promotion, font-osc50 ownership).
-- [ ] Spike: core + one pane worker + minimal UI; text, cursor, resize,
-  detach/reattach; measure IPC latency, throughput and process memory.
+- [x] Headless foundation: private transport, TERM-IPC/1 (features, topology,
+  pane/worker streams), pure core workspace, per-pane worker process, core
+  server, client mirror and hidden `__core`/`__worker` roles. Headless
+  core→worker→client tests receive real shell output.
+- [ ] Gio client cutover: attach the window/input/renderer to a core session;
+  detach/reattach, tabs/splits, resize and policy effects; keep the old path
+  available until parity.
 - [ ] Core lifecycle: per-user socket, detached spawn, stale-socket recovery,
   version handshake, auto-exit when no sessions remain.
 - [ ] Workspace model: sessions, tabs, split tree, ratios, active pane,
