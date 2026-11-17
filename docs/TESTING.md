@@ -25,6 +25,10 @@
   `TestDECSTRRestoresDefaultModesAndKeepsMouse`, `TestRISResetsTransientState`
   and `TestDECSTRResetsTransientStateButKeepsDocument` in
   `vt/reset_test.go`.
+- Explicit session overrides: `TestColorOverridesTrackApplicationOnly`,
+  `TestColorOverridesSurviveSoftReset` and `TestCursorOverrides` in
+  `vt/overrides_test.go`; worker frame extraction and scrollback in
+  `internal/worker/pane_test.go`.
 - Reflow streaming and reset drift: `TestReflowHugeLogicalLine` and
   `TestResetClearsNELReverseWrapSuppression` in `vt/reflow_test.go`.
 - REP fast path and cluster semantics: `TestRepeatLastMatchesExplicitWrites`

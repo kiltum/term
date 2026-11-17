@@ -381,6 +381,13 @@ func (s *Screen) setLeftRightMargins(left, right int) {
 
 // csiCursorStyle implements DECSCUSR.
 func (s *Screen) csiCursorStyle(v int) {
+	if v >= 1 && v <= 6 {
+		s.cursorStyleSet = true
+		s.cursorBlinkSet = true
+	} else if v == 0 {
+		s.cursorStyleSet = false
+		s.cursorBlinkSet = false
+	}
 	switch v {
 	case 0, 1:
 		s.cursorStyle = CursorBlock

@@ -167,7 +167,16 @@ type Screen struct {
 	// OSC 104 and RIS restore this instead of the built-in palette.
 	configuredPalette Palette
 	paletteConfigured bool
-	special           [16]Color
+	// paletteSet/default*Set/cursorStyleSet record application overrides for
+	// M6 clients. They distinguish "explicitly set by OSC/DECSCUSR" from the
+	// client's base theme, which the core does not own.
+	paletteSet       [256]bool
+	defaultFGSet     bool
+	defaultBGSet     bool
+	defaultCursorSet bool
+	cursorStyleSet   bool
+	cursorBlinkSet   bool
+	special          [16]Color
 
 	tabs []bool
 
@@ -312,6 +321,7 @@ func (s *Screen) SetPaletteColor(i uint8, c Color) {
 		return
 	}
 	s.palette[i] = c
+	s.paletteSet[i] = false
 	s.markAllDirty()
 }
 
@@ -350,10 +360,54 @@ func (s *Screen) ResetSpecialColors(indices []int) {
 	s.markAllDirty()
 }
 
+// ColorOverrides is the application-set color state. Unset fields inherit a
+// client's base theme; the Has flags and PaletteSet entries are authoritative.
+type ColorOverrides struct {
+	FG, BG, Cursor          Color
+	HasFG, HasBG, HasCursor bool
+	Palette                 Palette
+	PaletteSet              [256]bool
+}
+
 // DefaultColors returns the current default foreground, background and cursor
 // colors (OSC 10/11/12).
 func (s *Screen) DefaultColors() (fg, bg, cursor Color) {
 	return s.defaultFG, s.defaultBG, s.defaultCursor
+}
+
+// ColorOverrides returns the application-set default colors and palette
+// entries. Values not set by the application are marked unset so a client can
+// resolve them from its own theme.
+func (s *Screen) ColorOverrides() ColorOverrides {
+	return ColorOverrides{
+		FG:         s.defaultFG,
+		BG:         s.defaultBG,
+		Cursor:     s.defaultCursor,
+		HasFG:      s.defaultFGSet,
+		HasBG:      s.defaultBGSet,
+		HasCursor:  s.defaultCursorSet,
+		Palette:    s.palette,
+		PaletteSet: s.paletteSet,
+	}
+}
+
+// CursorOverrides reports application-set cursor style and blink separately.
+// Unset fields inherit the client's configured defaults.
+type CursorOverrides struct {
+	Style    CursorStyle
+	HasStyle bool
+	Blink    bool
+	HasBlink bool
+}
+
+// CursorOverrides returns the application-set cursor style/blink state.
+func (s *Screen) CursorOverrides() CursorOverrides {
+	return CursorOverrides{
+		Style:    s.cursorStyle,
+		HasStyle: s.cursorStyleSet,
+		Blink:    s.modes.CursorBlink,
+		HasBlink: s.cursorBlinkSet,
+	}
 }
 
 // Hyperlink resolves an OSC 8 link id stored on a cell.
@@ -509,6 +563,8 @@ func (s *Screen) SetScrollback(maxLines int) { s.scrollback.resize(maxLines) }
 func (s *Screen) SetCursorStyle(style CursorStyle, blink bool) {
 	s.cursorStyle = style
 	s.modes.CursorBlink = blink
+	s.cursorStyleSet = false
+	s.cursorBlinkSet = false
 	s.markRow(s.cursor.y)
 }
 
@@ -531,6 +587,9 @@ func (s *Screen) SetDefaultColors(fg, bg, cursor Color) {
 	s.configuredPalette = s.palette
 	s.paletteConfigured = true
 	s.colorsConfigured = true
+	s.defaultFGSet = false
+	s.defaultBGSet = false
+	s.defaultCursorSet = false
 	s.fullDirty = true
 }
 
@@ -549,6 +608,7 @@ func (s *Screen) ConfiguredPalette() Palette {
 // the behavior OSC 104 with no indices needs.
 func (s *Screen) ResetPalette() {
 	s.palette = s.ConfiguredPalette()
+	s.paletteSet = [256]bool{}
 	s.markAllDirty()
 }
 
@@ -560,6 +620,7 @@ func (s *Screen) ResetPaletteColor(i uint8) {
 	} else {
 		s.palette.Set(i, DefaultPalette()[i])
 	}
+	s.paletteSet[i] = false
 	s.markAllDirty()
 }
 
@@ -603,6 +664,8 @@ func (s *Screen) resetCommon() {
 	s.top, s.bottom = 0, s.rows-1
 	s.left, s.right = 0, s.cols-1
 	s.cursorStyle = CursorBlock
+	s.cursorStyleSet = false
+	s.cursorBlinkSet = false
 	s.cursor.pendingWrap = false
 	s.pending.valid = false
 	// Both resets end any logical line a previous NEL left the cursor on, so a
@@ -648,9 +711,13 @@ func (s *Screen) reset() {
 	for i := range s.special {
 		s.special[i] = RGBColor(0xff, 0xff, 0xff)
 	}
+	s.paletteSet = [256]bool{}
 	s.defaultFG = RGBColor(0xe5, 0xe5, 0xe5)
 	s.defaultBG = RGBColor(0x1a, 0x1a, 0x1a)
 	s.defaultCursor = RGBColor(0xe5, 0xe5, 0xe5)
+	s.defaultFGSet = false
+	s.defaultBGSet = false
+	s.defaultCursorSet = false
 	if !s.colorsConfigured {
 		s.initialFG, s.initialBG, s.initialCursor = s.defaultFG, s.defaultBG, s.defaultCursor
 	} else {

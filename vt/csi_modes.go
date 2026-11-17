@@ -188,7 +188,16 @@ var modeTable = []modeEntry{
 		saveable: true,
 	},
 	mouseMode("MOUSE-X10", 9, MouseX10),
-	boolMode("CURSOR-BLINK", modeKey{true, 12}, func(s *Screen) *bool { return &s.modes.CursorBlink }),
+	{
+		name: "CURSOR-BLINK",
+		key:  modeKey{true, 12},
+		set: func(s *Screen, on bool) {
+			s.modes.CursorBlink = on
+			s.cursorBlinkSet = true
+		},
+		get:      func(s *Screen) bool { return s.modes.CursorBlink },
+		saveable: true,
+	},
 	reportMode("DEC18", modeKey{true, 18}),
 	reportMode("DEC19", modeKey{true, 19}),
 	{

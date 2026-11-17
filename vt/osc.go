@@ -36,10 +36,13 @@ func (s *Screen) setDynamicColor(code int, c Color) {
 	switch code {
 	case 10:
 		s.defaultFG = c
+		s.defaultFGSet = true
 	case 11:
 		s.defaultBG = c
+		s.defaultBGSet = true
 	default:
 		s.defaultCursor = c
+		s.defaultCursorSet = true
 	}
 }
 
@@ -129,6 +132,7 @@ func (s *Screen) oscDispatch(payload []byte) {
 				}
 				if c, ok := parseColorSpec(spec); ok {
 					s.palette.Set(uint8(idx), c)
+					s.paletteSet[idx] = true
 					s.markAllDirty()
 				}
 			case idx >= 256 && idx < 256+len(s.special):
@@ -272,14 +276,17 @@ func (s *Screen) oscDispatch(payload []byte) {
 
 	case 110:
 		s.defaultFG = s.initialFG
+		s.defaultFGSet = false
 		s.markAllDirty()
 
 	case 111:
 		s.defaultBG = s.initialBG
+		s.defaultBGSet = false
 		s.markAllDirty()
 
 	case 112:
 		s.defaultCursor = s.initialCursor
+		s.defaultCursorSet = false
 		s.markAllDirty()
 
 	case 133:
