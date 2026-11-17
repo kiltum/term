@@ -227,8 +227,9 @@ in `vt`, `internal/*` and esctest2; this file is the interactive layer.
 - [ ] `new-window = "cmd+n"` opens a second terminal window with its own shell;
       `close-window` closes only the focused window and `quit = "cmd+q"` closes
       all of them.
-- [ ] `Cmd+=` / `Cmd+-` change the font size and `Cmd+0` resets it; the grid
-      resizes to the window and the shell sees the new dimensions.
+- [ ] `Cmd+=` / `Cmd+-` change the focused pane's font size and `Cmd+0` resets
+      it; the pane's grid and PTY size follow while a neighbouring split keeps
+      its own size. A new tab or split inherits the focused pane's zoom.
 
 ## Inline images
 

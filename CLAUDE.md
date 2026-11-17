@@ -167,6 +167,10 @@ Run flags: `-e <command>`, `-config <path>`, `-font-size <sp>`;
   selection/search tints, inline images, glyphs and the cursor stay opaque.
   Window opacity is an AppKit property applied through `platform.SetWindowOpacity`
   after the first frame and after reload, never from inside a frame.
+- Font zoom is per pane (`paneState.fontZoom`); the configured `font-size` is
+  the shared base. The zoom actions and `Cmd+0` change only the focused pane,
+  new tabs/splits inherit its delta, and a config reload keeps each pane's
+  delta. Do not reintroduce a window-wide zoom field.
 - Config is strict TOML and lives at `$XDG_CONFIG_HOME/term/config.toml` or
   `~/.config/term/config.toml` (the legacy Application Support path is a
   read-only fallback). Every new option needs a default, validation, a

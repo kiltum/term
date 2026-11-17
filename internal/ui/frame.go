@@ -9,12 +9,14 @@ import (
 	"github.com/kiltum/term/vt"
 )
 
-// frameFontPx is the device-pixel font size for this frame. It reads the
-// reloadable option (not the startup copy in Run's closure) so a live
-// configuration reload takes effect, plus the per-window zoom, clamped to the
-// renderer's limits.
-func (a *appState) frameFontPx(gtx layout.Context) int {
-	px := gtx.Sp(a.opts.FontSize) + a.fontZoom
+// paneFontPx is the device-pixel font size for p. The configured font-size is
+// the shared base; fontZoom is per pane so splits can differ.
+func (a *appState) paneFontPx(gtx layout.Context, p *paneState) int {
+	zoom := 0
+	if p != nil {
+		zoom = p.fontZoom
+	}
+	px := gtx.Sp(a.opts.FontSize) + zoom
 	if px < 6 {
 		px = 6
 	}

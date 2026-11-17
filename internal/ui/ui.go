@@ -293,9 +293,6 @@ type appState struct {
 	// interleave their bytes in the PTY.
 	pasteMu sync.Mutex
 
-	// fontZoom is a device-pixel delta from the configured font size, changed
-	// by the keybinding actions.
-	fontZoom int
 	// bindings is the parsed shortcut table consulted before key routing.
 	bindings []keybind.Binding
 	// reloadCh carries a reload request from another goroutine (ReloadAll or
@@ -518,9 +515,8 @@ func Run(sess *session.Session, opts Options) error {
 				gtx.Execute(key.FocusCmd{Tag: a.tag})
 			}
 
-			px := a.frameFontPx(gtx)
 			for _, p := range a.allPanes() {
-				if err := a.ensureRenderer(p, px); err != nil {
+				if err := a.ensureRenderer(p, a.paneFontPx(gtx, p)); err != nil {
 					return err
 				}
 			}

@@ -140,8 +140,9 @@ no known protocol gaps in the matrix.
   panes, `[window] opacity` sets the macOS window alpha, and `[background]`
   paints a cover/contain/stretch/tile image behind every pane with its own
   opacity.
-- [ ] Per-pane font sizes, with the pane's cell metrics and PTY size following
-  the change.
+- [x] Per-pane font sizes: the zoom actions change only the focused pane, and
+  its cell metrics, grid and PTY size follow. New tabs/splits inherit the
+  focused pane's zoom; the configured `font-size` stays the shared base.
 - [ ] Per-style font families: regular, bold, italic and bold-italic faces,
   with fallback and ligature interaction.
 

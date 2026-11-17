@@ -311,7 +311,7 @@ func TestReloadFrameUsesReloadedFontAndTitle(t *testing.T) {
 	a.reload()
 
 	// A zero unit.Metric is 1 sp per pixel; the helper clamps to 6..400.
-	if got := a.frameFontPx(layout.Context{}); got != 21 {
+	if got := a.paneFontPx(layout.Context{}, a.paneState); got != 21 {
 		t.Fatalf("frame font px = %d, want 21", got)
 	}
 	if got := a.frameTitle(nil); got != "reloaded" {
@@ -327,16 +327,42 @@ func TestReloadFrameUsesReloadedFontAndTitle(t *testing.T) {
 func TestFrameFontPxClampsAndZooms(t *testing.T) {
 	a := reloadTestApp()
 	a.opts.FontSize = 0
-	if got := a.frameFontPx(layout.Context{}); got != 6 {
+	if got := a.paneFontPx(layout.Context{}, a.paneState); got != 6 {
 		t.Fatalf("minimum font px = %d, want 6", got)
 	}
 	a.opts.FontSize = 500
-	if got := a.frameFontPx(layout.Context{}); got != 400 {
+	if got := a.paneFontPx(layout.Context{}, a.paneState); got != 400 {
 		t.Fatalf("maximum font px = %d, want 400", got)
 	}
 	a.opts.FontSize = 14
 	a.fontZoom = 3
-	if got := a.frameFontPx(layout.Context{}); got != 17 {
+	if got := a.paneFontPx(layout.Context{}, a.paneState); got != 17 {
 		t.Fatalf("zoomed font px = %d, want 17", got)
 	}
+}
+
+func TestPaneFontPxIsPerPane(t *testing.T) {
+	a := reloadTestApp()
+	a.opts.FontSize = 14
+	focused := a.paneState
+	other := &paneState{fontZoom: 5}
+
+	a.zoomFont(3)
+	if got := a.paneFontPx(layout.Context{}, focused); got != 17 {
+		t.Fatalf("focused px = %d, want 17", got)
+	}
+	if got := a.paneFontPx(layout.Context{}, other); got != 19 {
+		t.Fatalf("other pane px = %d, want 19", got)
+	}
+	other.fontZoom = 1000
+	if got := a.paneFontPx(layout.Context{}, other); got != 400 {
+		t.Fatalf("other pane max px = %d, want 400", got)
+	}
+	focused.fontZoom = -1000
+	if got := a.paneFontPx(layout.Context{}, focused); got != 6 {
+		t.Fatalf("focused pane min px = %d, want 6", got)
+	}
+
+	a.paneState = nil
+	a.zoomFont(1) // must not panic with no active pane
 }

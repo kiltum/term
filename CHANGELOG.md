@@ -16,6 +16,10 @@ candidates tagged `-rc.N`.
   default-background cells render transparent over it while explicit colors,
   selections, search highlights, inline images and the cursor stay visible.
   Padding, opacity and the background image apply live on config reload.
+- Font zoom is per pane: `Cmd+=`/`Cmd+-`/`Cmd+0` change only the focused pane,
+  its grid and PTY size follow, and a neighbouring split keeps its own font
+  size. New tabs/splits inherit the focused pane's zoom while the configured
+  `font-size` remains the shared base.
 
 ### Changed
 

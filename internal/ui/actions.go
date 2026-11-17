@@ -95,7 +95,9 @@ func (a *appState) runAction(gtx layout.Context, action keybind.Action) {
 	case keybind.ActionFontDecrease:
 		a.zoomFont(-gtx.Sp(1))
 	case keybind.ActionFontReset:
-		a.fontZoom = 0
+		if a.paneState != nil {
+			a.fontZoom = 0
+		}
 		if a.win != nil {
 			a.win.Invalidate()
 		}
@@ -105,8 +107,12 @@ func (a *appState) runAction(gtx layout.Context, action keybind.Action) {
 	}
 }
 
-// zoomFont changes the rendered font size by delta device pixels.
+// zoomFont changes the focused pane's rendered font size by delta device
+// pixels. Other panes keep their own sizes.
 func (a *appState) zoomFont(delta int) {
+	if a.paneState == nil {
+		return
+	}
 	a.fontZoom += delta
 	if a.win != nil {
 		a.win.Invalidate()

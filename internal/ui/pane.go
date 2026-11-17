@@ -34,6 +34,10 @@ type paneState struct {
 	cellW, cellH int
 	// renderPx is the font size the renderer was created with.
 	renderPx int
+	// fontZoom is a device-pixel delta from the configured font size. It is
+	// per pane, so a split can be zoomed independently; the configured
+	// font-size remains the shared base.
+	fontZoom int
 	// pixelW/pixelH cache the last TIOCSWINSZ pixel fields.
 	pixelW, pixelH int
 	// userClosed marks a pane whose session was closed by a tab/pane command,
@@ -571,7 +575,11 @@ func (a *appState) newPane() (*paneState, error) {
 	if dir != "" && a.opts.OnWorkingDirectory != nil {
 		a.opts.OnWorkingDirectory(dir)
 	}
-	p := &paneState{sess: sess, win: a.win, rows: 24, cwd: dir}
+	var zoom int
+	if a.paneState != nil {
+		zoom = a.fontZoom
+	}
+	p := &paneState{sess: sess, win: a.win, rows: 24, cwd: dir, fontZoom: zoom}
 	go watchDamageLoop(a.closed, sess.Damage(),
 		func() bool { return sess.Modes().SynchronizedOutput },
 		sess.Done(), syncTimeout, a.frameInvalidate)

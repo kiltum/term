@@ -31,6 +31,7 @@ func TestNewTabStartsSession(t *testing.T) {
 		created = append(created, s)
 		return s, nil
 	}
+	first.fontZoom = 4
 	a.newTab()
 	if len(a.tabs) != 2 {
 		t.Fatalf("tabs = %d, want 2", len(a.tabs))
@@ -43,6 +44,9 @@ func TestNewTabStartsSession(t *testing.T) {
 	}
 	if len(created) != 1 || a.sess != created[0] {
 		t.Fatalf("created %d sessions, active pane session = %p", len(created), a.sess)
+	}
+	if a.fontZoom != 4 {
+		t.Fatalf("new tab font zoom = %d, want the focused pane's 4", a.fontZoom)
 	}
 }
 

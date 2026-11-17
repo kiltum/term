@@ -204,6 +204,13 @@ horizontally when tabs exceed the window: wheel deltas move it, clicks account
 for the offset, and the active tab is revealed after creation, switching or a
 resize without undoing a deliberate manual scroll.
 
+Font zoom is per pane: the configured `font-size` is the shared base and each
+pane records a device-pixel delta that the zoom actions change only for the
+focused pane. A new tab or split inherits the focused pane's delta. The pane's
+renderer is rebuilt with the new metrics, its grid is recomputed, and the PTY
+window size follows, so a zoomed split and its neighbour keep independent
+fonts. A config reload changes the shared base and preserves each pane's delta.
+
 With one tab and one pane the grid follows the window, and a core-initiated
 window operation (DECCOLM, `CSI 8/4 t`, maximize) resizes the window as before.
 With splits, the split geometry owns the grid: a core resize applies to its pane
