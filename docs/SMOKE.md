@@ -137,6 +137,10 @@ in `vt`, `internal/*` and esctest2; this file is the interactive layer.
       8 (`\e[>8u`), plain `a` prints `^[[97u` and Shift+A `^[[97;2u`.
 - [ ] Ctrl+Shift+A with modifyOtherKeys level 1
       (`printf '\e[>4;1m'; cat -v`) prints `^[[27;6;65~`.
+- [ ] Switch the macOS input source to Russian (or another non-Latin layout)
+      and press Ctrl+D, Ctrl+[ and Ctrl+Shift+letter: the application receives
+      the same control bytes as on the English layout, with no beep. Switch
+      back and confirm nothing regressed.
 - [ ] A kitty-aware TUI sees Enter, arrows and releases as expected (flag 2).
 - [ ] Option/IME-composed text still inserts the composed character; no
       duplicate characters appear under kitty flag 8.

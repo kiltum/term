@@ -2,7 +2,7 @@
 
 #import <AppKit/AppKit.h>
 
-extern void termGoCommandKey(int ch, int mods);
+extern void termGoKeyChord(int ch, int mods, int down);
 
 // termUSKeyChar maps a US/ANSI key code to its base character. It is the
 // fallback when the active keyboard layout produces a non-ASCII character:
@@ -60,47 +60,57 @@ static unichar termUSKeyChar(unsigned short code) {
 	}
 }
 
-static id termCommandKeyMonitor = nil;
+static id termKeyChordMonitor = nil;
 
-// term_install_command_key_monitor intercepts Command+Option printable key
-// events before AppKit/Gio drop them. It must run on the main thread.
-int term_install_command_key_monitor(void) {
-	if (termCommandKeyMonitor != nil) {
+// term_install_key_chord_monitor intercepts printable Control chords (and
+// Command+Option chords) before AppKit/Gio name or drop them. It must run on
+// the main thread. Only Gio terminal views are intercepted, so text fields in
+// native dialogs keep their normal editing keys.
+int term_install_key_chord_monitor(void) {
+	if (termKeyChordMonitor != nil) {
 		return 1;
 	}
 	NSEventMask mask = NSEventMaskKeyDown | NSEventMaskKeyUp;
-	termCommandKeyMonitor = [NSEvent addLocalMonitorForEventsMatchingMask:mask
+	termKeyChordMonitor = [NSEvent addLocalMonitorForEventsMatchingMask:mask
 		handler:^NSEvent *(NSEvent *event) {
+			NSWindow *window = [event window];
+			Class gioView = NSClassFromString(@"GioView");
+			if (window == nil || gioView == nil || ![[window contentView] isKindOfClass:gioView]) {
+				return event;
+			}
 			NSEventModifierFlags flags = [event modifierFlags];
-			if ((flags & (NSEventModifierFlagCommand | NSEventModifierFlagOption)) !=
-				(NSEventModifierFlagCommand | NSEventModifierFlagOption)) {
+			BOOL control = (flags & NSEventModifierFlagControl) != 0;
+			BOOL commandOption = (flags & (NSEventModifierFlagCommand | NSEventModifierFlagOption)) ==
+				(NSEventModifierFlagCommand | NSEventModifierFlagOption);
+			if (!control && !commandOption) {
 				return event;
 			}
 			unichar ch = 0;
 			NSString *base = [event charactersIgnoringModifiers];
 			if ([base length] == 1) {
 				unichar c = [base characterAtIndex:0];
-				if (c >= 0x20 && c <= 0x7e) {
+				if (c >= 0x21 && c <= 0x7e) {
 					ch = c;
 				}
 			}
 			if (ch == 0) {
 				ch = termUSKeyChar([event keyCode]);
 			}
+			// Space, Return, Tab, Escape, arrows and function keys keep the
+			// normal Gio path; only printable base keys are remapped here.
 			if (ch == 0) {
 				return event;
 			}
-			if ([event type] == NSEventTypeKeyDown) {
-				int mods = 0;
-				if (flags & NSEventModifierFlagOption) mods |= 1;
-				if (flags & NSEventModifierFlagShift) mods |= 2;
-				if (flags & NSEventModifierFlagControl) mods |= 4;
-				if (flags & NSEventModifierFlagCommand) mods |= 8;
-				termGoCommandKey((int)ch, mods);
-			}
-			// AppKit would otherwise discard the chord; consume both halves so
-			// no text or system beep leaks through.
+			int mods = 0;
+			if (flags & NSEventModifierFlagOption) mods |= 1;
+			if (flags & NSEventModifierFlagShift) mods |= 2;
+			if (flags & NSEventModifierFlagControl) mods |= 4;
+			if (flags & NSEventModifierFlagCommand) mods |= 8;
+			int down = [event type] == NSEventTypeKeyDown ? 1 : 0;
+			termGoKeyChord((int)ch, mods, down);
+			// AppKit would otherwise discard the chord or produce the layout
+			// character; consume both halves so nothing leaks through.
 			return nil;
 		}];
-	return termCommandKeyMonitor != nil;
+	return termKeyChordMonitor != nil;
 }

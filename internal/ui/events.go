@@ -49,9 +49,9 @@ func (a *appState) processEvents(gtx layout.Context, filters []event.Filter) {
 			a.flushHeld(&held)
 			a.focused = ev.Focus
 			if ev.Focus {
-				commandKeyTarget.Store(a)
-			} else if commandKeyTarget.Load() == a {
-				commandKeyTarget.Store(nil)
+				keyChordTarget.Store(a)
+			} else if keyChordTarget.Load() == a {
+				keyChordTarget.Store(nil)
 			}
 			slog.Debug("focus", "focused", ev.Focus)
 			if a.sess.Modes().FocusEvents {
@@ -226,28 +226,28 @@ func (a *appState) lookupBinding(e key.Event) (keybind.Action, bool) {
 	return keybind.Lookup(a.bindings, key, mods)
 }
 
-// dispatchCommandKey receives a Command+Option printable chord from the
+// dispatchKeyChord receives a printable Control or Command+Option chord from the
 // platform monitor on the AppKit main thread and hands it to the focused
 // window's event loop. It must not touch appState directly.
-func dispatchCommandKey(k platform.CommandKey) {
-	a := commandKeyTarget.Load()
+func dispatchKeyChord(k platform.KeyChord) {
+	a := keyChordTarget.Load()
 	if a == nil {
 		return
 	}
 	select {
-	case a.commandKeys <- k:
+	case a.keyChords <- k:
 		a.frameInvalidate()
 	default:
 	}
 }
 
-// pollCommandKeys applies chords forwarded by the platform monitor. It runs on
+// pollKeyChords applies chords forwarded by the platform monitor. It runs on
 // the event loop before the frame draws.
-func (a *appState) pollCommandKeys(gtx layout.Context) {
-	for a.commandKeys != nil {
+func (a *appState) pollKeyChords(gtx layout.Context) {
+	for a.keyChords != nil {
 		select {
-		case k := <-a.commandKeys:
-			a.runCommandKey(gtx, k)
+		case k := <-a.keyChords:
+			a.runKeyChord(gtx, k)
 			if a.paneState == nil {
 				return
 			}
@@ -257,29 +257,41 @@ func (a *appState) pollCommandKeys(gtx layout.Context) {
 	}
 }
 
-// runCommandKey resolves a platform chord through the same keybinding table as
+// runKeyChord resolves a platform chord through the same keybinding table as
 // ordinary key events. AppKit/Gio never deliver these chords, so this is their
 // only path to the window shortcuts.
-func (a *appState) runCommandKey(gtx layout.Context, k platform.CommandKey) {
-	var mods keybind.Mods
-	if k.Super {
-		mods |= keybind.ModSuper
-	}
-	if k.Alt {
-		mods |= keybind.ModAlt
-	}
-	if k.Ctrl {
-		mods |= keybind.ModCtrl
-	}
-	if k.Shift {
-		mods |= keybind.ModShift
-	}
-	action, ok := keybind.Lookup(a.bindings, strings.ToLower(k.Name), mods)
-	if !ok || action == keybind.ActionNone {
+func (a *appState) runKeyChord(gtx layout.Context, k platform.KeyChord) {
+	if a.paneState == nil {
 		return
 	}
-	slog.Debug("command key", "name", k.Name, "action", action)
-	a.runAction(gtx, action)
+	var mods key.Modifiers
+	if k.Super {
+		mods |= key.ModCommand
+	}
+	if k.Alt {
+		mods |= key.ModAlt
+	}
+	if k.Ctrl {
+		mods |= key.ModCtrl
+	}
+	if k.Shift {
+		mods |= key.ModShift
+	}
+	state := key.Press
+	if !k.Down {
+		state = key.Release
+	}
+	// Gio names printable keys by their uppercase form. The monitor supplied
+	// the physical US base key, so the normal lookup and input encoders see
+	// "d" for Ctrl+D even when the active layout would name it "в".
+	ev := key.Event{
+		Name:      key.Name(strings.ToUpper(k.Name)),
+		Modifiers: mods,
+		State:     state,
+	}
+	var held *key.EditEvent
+	claim := false
+	a.handleKey(gtx, ev, &held, &claim)
 }
 
 // bindingSpec converts Gio's platform key event into the canonical key name

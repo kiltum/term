@@ -18,10 +18,11 @@ var windowSet = struct {
 	closingAll bool
 }{windows: map[*app.Window]struct{}{}}
 
-// commandKeyTarget is the focused window that receives Command+Option chords
+// keyChordTarget is the focused window that receives printable Control and
+// Command+Option chords
 // from the platform event monitor. The monitor callback runs on the AppKit
 // main thread; focus events on the event loop update the pointer.
-var commandKeyTarget atomic.Pointer[appState]
+var keyChordTarget atomic.Pointer[appState]
 
 // registerWindow adds w to the process-wide set. It returns false once a quit
 // has started closing every window; the caller must not open a window then.

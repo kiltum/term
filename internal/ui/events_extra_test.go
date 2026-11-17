@@ -199,35 +199,47 @@ func TestProcessEventsReloadChord(t *testing.T) {
 
 // TestPlatformCommandKeyUsesBindings covers the path AppKit/Gio drop: the
 // monitor forwards the base key and modifiers through the normal binding table.
-func TestPlatformCommandKeyUsesBindings(t *testing.T) {
+func TestPlatformKeyChordUsesBindings(t *testing.T) {
 	bindings, err := keybind.ParseTable(map[string]string{"cmd+alt+r": "reload-config"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	a := testApp()
 	a.bindings = bindings
-	a.commandKeys = make(chan platform.CommandKey, 1)
+	a.keyChords = make(chan platform.KeyChord, 1)
 	a.closed = make(chan struct{})
 	called := 0
 	a.opts.Reload = func() (ReloadOptions, error) {
 		called++
 		return ReloadOptions{}, nil
 	}
-	commandKeyTarget.Store(a)
-	t.Cleanup(func() { commandKeyTarget.Store(nil) })
+	keyChordTarget.Store(a)
+	t.Cleanup(func() { keyChordTarget.Store(nil) })
 
-	dispatchCommandKey(platform.CommandKey{Name: "r", Super: true, Alt: true})
-	a.pollCommandKeys(layout.Context{})
+	dispatchKeyChord(platform.KeyChord{Name: "r", Super: true, Alt: true, Down: true})
+	a.pollKeyChords(layout.Context{})
 	if called != 1 {
 		t.Fatalf("platform cmd+alt+r reload calls = %d, want 1", called)
 	}
 
 	// An unbound chord must do nothing.
-	dispatchCommandKey(platform.CommandKey{Name: "x", Super: true, Alt: true})
-	a.pollCommandKeys(layout.Context{})
+	dispatchKeyChord(platform.KeyChord{Name: "x", Super: true, Alt: true, Down: true})
+	a.pollKeyChords(layout.Context{})
 	if called != 1 {
 		t.Fatalf("unbound platform chord changed reload calls to %d", called)
 	}
+}
+
+// TestPlatformCtrlChordUsesPhysicalKey proves a Control chord is encoded from
+// the monitor's physical base key, which is what makes Ctrl+D work when the
+// active layout would name the key "в".
+func TestPlatformCtrlChordUsesPhysicalKey(t *testing.T) {
+	s := startSession(t, "cat -v", 40, 10)
+	a := testApp()
+	a.paneState = &paneState{sess: s}
+	a.tabs = []*tabState{newTabState(a.paneState)}
+	a.runKeyChord(layout.Context{}, platform.KeyChord{Name: "d", Ctrl: true, Down: true})
+	waitScreen(t, s, "^D")
 }
 
 func TestProcessEventsFlushesTextEdit(t *testing.T) {

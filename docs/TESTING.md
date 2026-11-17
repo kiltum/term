@@ -63,10 +63,11 @@
 - Live config watching: `TestWatchConfigFileReloadsOnChange` and
   `TestWatchConfigFileHonorsWatchSetting` in `cmd/term/watch_test.go`;
   `TestReloadWatch` in `internal/config/config_test.go`.
-- macOS Command+Option chords: `TestPlatformCommandKeyUsesBindings` and
+- macOS modified chords: `TestPlatformKeyChordUsesBindings` and
   `TestProcessEventsReloadChord` in `internal/ui/events_extra_test.go`;
-  `TestBuildReloadOptionsSelectionTracksConfig` in `cmd/term/main_test.go`
-  covers `[theme] selection` across a reload.
+  `TestPlatformCtrlChordUsesPhysicalKey` proves Ctrl+D is encoded from the
+  physical base key; `TestBuildReloadOptionsSelectionTracksConfig` in
+  `cmd/term/main_test.go` covers `[theme] selection` across a reload.
 - Config example drift: `TestExampleConfigMatchesDefaults` in
   `internal/config/example_test.go`.
 - Session kitty polling: `TestKittyIcatIntegration` in

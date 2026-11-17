@@ -521,12 +521,15 @@ partial frames.
   on a 1024×1024 canvas); packaged builds use the prepared `.icns`, `.ico` and
   hicolor assets under `icon/platform/`.
 
-- macOS Command+Option printable chords: AppKit calls neither `insertText:`
-  nor `doCommandBySelector:` for these, so Gio drops the key event before the
-  window sees it. `internal/platform` installs a local `NSEvent` monitor on the
-  AppKit main thread and forwards the base key plus modifiers to the normal
-  keybinding table (`[keybindings]`), so `cmd+alt+r`, `cmd+alt+w` and similar
-  bindings work. Arrow/function-key chords keep the normal Gio path.
+- macOS Control+printable and Command+Option printable chords: AppKit names
+  keys by the active layout, and for Command+Option it calls neither
+  `insertText:` nor `doCommandBySelector:`, so Gio either reports Ctrl+D as the
+  layout character (`в`) or drops the chord. `internal/platform` installs a
+  local `NSEvent` monitor scoped to Gio views; it maps the physical key code to
+  a US base key and forwards the chord through the normal key path. Ctrl+D (and
+  other Control chords) therefore work on any input source, and `cmd+alt+r`,
+  `cmd+alt+w` and similar bindings reach `[keybindings]`. Arrow/function-key
+  chords keep the normal Gio path.
 - Encoding follows legacy xterm and honors application cursor keys. Modified
   keys use xterm modifier parameters; `modifyOtherKeys` levels 1/2 and the
   kitty keyboard protocol flags 1/2/4/8/16 are encoded in `internal/input`.

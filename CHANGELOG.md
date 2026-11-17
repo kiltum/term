@@ -72,11 +72,12 @@ candidates tagged `-rc.N`.
   final glyph's ink past the run's cell span, so Fira Code filenames ending in
   a stem (`banner-styled.golden`, an archive ending in `.zip`) no longer lose
   the last character at the run boundary.
-- macOS Command+Option printable chords (`cmd+alt+r` reload, `cmd+alt+w`
-  close-window, and user bindings) now reach the keybinding table. AppKit calls
-  neither `insertText:` nor `doCommandBySelector:` for these, so Gio previously
-  dropped them; a platform `NSEvent` monitor forwards the base key and
-  modifiers instead.
+- macOS printable modified chords now use the physical key instead of the
+  layout character. Ctrl+D (and other Ctrl chords) work on a Cyrillic or other
+  non-Latin input source, exactly like other terminal emulators. The platform
+  `NSEvent` monitor also keeps `cmd+alt+r` reload, `cmd+alt+w` close-window and
+  user bindings working, since AppKit/Gio drop Command+Option printable chords
+  before key routing.
 
 ## [1.0.0-rc.4] - 2026-11-16
 
