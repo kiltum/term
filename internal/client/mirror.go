@@ -1,0 +1,359 @@
+// Package client contains the UI-side view of a core session. A Mirror is a
+// mutable copy of one pane's terminal state: it implements the renderer,
+// selection and search source contracts without owning a PTY or a vt.Screen.
+package client
+
+import (
+	"github.com/kiltum/term/internal/search"
+	"github.com/kiltum/term/internal/selection"
+	"github.com/kiltum/term/vt"
+)
+
+// ColorOverrides holds the application-set colors for one pane. The Has flags
+// distinguish an explicit OSC color from "inherit the client's base theme";
+// PaletteSet does the same per palette entry. This is what lets several clients
+// render one session with different themes while OSC 4/10/11/12 overrides stay
+// shared.
+type ColorOverrides struct {
+	FG, BG, Cursor          vt.Color
+	HasFG, HasBG, HasCursor bool
+	Palette                 vt.Palette
+	PaletteSet              [256]bool
+}
+
+// Colors is a client base theme plus the session's application overrides.
+type Colors struct {
+	BaseFG, BaseBG, BaseCursor vt.Color
+	BasePalette                vt.Palette
+	Overrides                  ColorOverrides
+}
+
+// DefaultColors returns the effective default foreground, background and
+// cursor colors. Application overrides win; unset entries use the client base.
+func (c Colors) DefaultColors() (fg, bg, cursor vt.Color) {
+	fg, bg, cursor = c.BaseFG, c.BaseBG, c.BaseCursor
+	if c.Overrides.HasFG {
+		fg = c.Overrides.FG
+	}
+	if c.Overrides.HasBG {
+		bg = c.Overrides.BG
+	}
+	if c.Overrides.HasCursor {
+		cursor = c.Overrides.Cursor
+	}
+	return fg, bg, cursor
+}
+
+// PaletteColor returns the effective palette entry.
+func (c Colors) PaletteColor(i uint8) vt.Color {
+	if c.Overrides.PaletteSet[i] {
+		return c.Overrides.Palette[i]
+	}
+	return c.BasePalette[i]
+}
+
+// CursorState is the application-visible cursor position and any explicit
+// DECSCUSR/mode-12 overrides. HasStyle/HasBlink report whether the application
+// has set the value; otherwise the client's CursorDefaults apply.
+type CursorState struct {
+	X, Y     int
+	Visible  bool
+	Style    vt.CursorStyle
+	HasStyle bool
+	Blink    bool
+	HasBlink bool
+}
+
+// CursorDefaults are the client's configured cursor style and blink.
+type CursorDefaults struct {
+	Style vt.CursorStyle
+	Blink bool
+}
+
+// Mirror is a client-side copy of one pane. It is not safe for concurrent use;
+// the UI event loop owns it.
+type Mirror struct {
+	cols, rows  int
+	scrollback  int
+	visible     [][]vt.Cell
+	visibleWrap []bool
+	history     map[int][]vt.Cell
+	historyWrap map[int]bool
+	text        map[uint32]string
+	links       map[uint32]vt.Hyperlink
+
+	cursor         CursorState
+	cursorDefaults CursorDefaults
+	modes          vt.Modes
+	colors         Colors
+	reverse        bool
+	title          string
+	cwd            string
+}
+
+// NewMirror returns an empty pane mirror with the given grid.
+func NewMirror(cols, rows int) *Mirror {
+	if cols < 1 {
+		cols = 1
+	}
+	if rows < 1 {
+		rows = 1
+	}
+	m := &Mirror{
+		cols:        cols,
+		rows:        rows,
+		visible:     make([][]vt.Cell, rows),
+		visibleWrap: make([]bool, rows),
+		history:     make(map[int][]vt.Cell),
+		historyWrap: make(map[int]bool),
+		text:        make(map[uint32]string),
+		links:       make(map[uint32]vt.Hyperlink),
+	}
+	return m
+}
+
+// Reset replaces the grid and drops all pane state. It is used for a full
+// attach/resync snapshot.
+func (m *Mirror) Reset(cols, rows int) {
+	if cols < 1 {
+		cols = 1
+	}
+	if rows < 1 {
+		rows = 1
+	}
+	m.cols, m.rows = cols, rows
+	m.scrollback = 0
+	m.visible = make([][]vt.Cell, rows)
+	m.visibleWrap = make([]bool, rows)
+	m.history = make(map[int][]vt.Cell)
+	m.historyWrap = make(map[int]bool)
+	clear(m.text)
+	clear(m.links)
+}
+
+// SetVisible replaces the visible grid and scrollback metadata. Rows may have
+// any length; missing rows read as nil/empty. It is a full visible snapshot,
+// not a damage update.
+func (m *Mirror) SetVisible(scrollback int, rows [][]vt.Cell, wrapped []bool) {
+	if scrollback < 0 {
+		scrollback = 0
+	}
+	m.scrollback = scrollback
+	if len(rows) != m.rows {
+		m.visible = make([][]vt.Cell, m.rows)
+		m.visibleWrap = make([]bool, m.rows)
+	}
+	for y := 0; y < m.rows; y++ {
+		var src []vt.Cell
+		if y < len(rows) {
+			src = rows[y]
+		}
+		m.visible[y] = append(m.visible[y][:0], src...)
+		m.visibleWrap[y] = y < len(wrapped) && wrapped[y]
+	}
+}
+
+// SetRow replaces one visible row after a damage update.
+func (m *Mirror) SetRow(y int, cells []vt.Cell) {
+	if y < 0 || y >= m.rows {
+		return
+	}
+	m.visible[y] = append(m.visible[y][:0], cells...)
+}
+
+// SetWrapped updates one visible row's soft-wrap flag.
+func (m *Mirror) SetWrapped(y int, wrapped bool) {
+	if y >= 0 && y < m.rows {
+		m.visibleWrap[y] = wrapped
+	}
+}
+
+// SetHistory installs a copied scrollback page. first is the absolute document
+// row of rows[0]. Pages may arrive in any order.
+func (m *Mirror) SetHistory(first int, rows [][]vt.Cell, wrapped []bool) {
+	for i, cells := range rows {
+		doc := first + i
+		if doc < 0 || doc >= m.scrollback {
+			continue
+		}
+		m.history[doc] = append([]vt.Cell(nil), cells...)
+		if i < len(wrapped) {
+			m.historyWrap[doc] = wrapped[i]
+		}
+	}
+}
+
+// AddClusters merges decoded grapheme-cluster strings into the mirror.
+func (m *Mirror) AddClusters(clusters map[uint32]string) {
+	for id, text := range clusters {
+		if id != 0 && text != "" {
+			m.text[id] = text
+		}
+	}
+}
+
+// AddLinks merges hyperlink table entries into the mirror.
+func (m *Mirror) AddLinks(links map[uint32]vt.Hyperlink) {
+	for id, link := range links {
+		if id != 0 {
+			m.links[id] = link
+		}
+	}
+}
+
+// Hyperlink resolves an OSC 8 link id stored on a cell.
+func (m *Mirror) Hyperlink(id uint32) (vt.Hyperlink, bool) {
+	link, ok := m.links[id]
+	return link, ok
+}
+
+// SetCursor replaces the application cursor state.
+func (m *Mirror) SetCursor(c CursorState) { m.cursor = c }
+
+// SetCursorDefaults sets the client's fallback cursor style and blink.
+func (m *Mirror) SetCursorDefaults(d CursorDefaults) { m.cursorDefaults = d }
+
+// SetModes replaces the shared terminal modes. Input encoding reads these.
+func (m *Mirror) SetModes(modes vt.Modes) { m.modes = modes }
+
+// Modes returns the last known terminal modes.
+func (m *Mirror) Modes() vt.Modes { return m.modes }
+
+// SetColors replaces the client base plus session color overrides.
+func (m *Mirror) SetColors(colors Colors) { m.colors = colors }
+
+// Colors returns the current base and overrides.
+func (m *Mirror) Colors() Colors { return m.colors }
+
+// SetReverseVideo records DECSCNM.
+func (m *Mirror) SetReverseVideo(on bool) { m.reverse = on }
+
+// SetTitle records the application-visible title.
+func (m *Mirror) SetTitle(title string) { m.title = title }
+
+// Title returns the application-visible title.
+func (m *Mirror) Title() string { return m.title }
+
+// SetCWD records the session working directory reported by the shell.
+func (m *Mirror) SetCWD(cwd string) { m.cwd = cwd }
+
+// CWD returns the last reported working directory.
+func (m *Mirror) CWD() string { return m.cwd }
+
+// Size implements render.ScreenSource.
+func (m *Mirror) Size() (cols, rows int) { return m.cols, m.rows }
+
+// ScrollbackLen implements render.ScreenSource.
+func (m *Mirror) ScrollbackLen() int { return m.scrollback }
+
+// Cursor implements render.ScreenSource.
+func (m *Mirror) Cursor() vt.Cursor {
+	style := m.cursorDefaults.Style
+	if m.cursor.HasStyle {
+		style = m.cursor.Style
+	}
+	blink := m.cursorDefaults.Blink
+	if m.cursor.HasBlink {
+		blink = m.cursor.Blink
+	}
+	return vt.Cursor{
+		X:       m.cursor.X,
+		Y:       m.cursor.Y,
+		Visible: m.cursor.Visible,
+		Style:   style,
+		Blink:   blink,
+	}
+}
+
+// DefaultColors implements render.ScreenSource.
+func (m *Mirror) DefaultColors() (fg, bg, cursor vt.Color) {
+	return m.colors.DefaultColors()
+}
+
+// ReverseVideo implements render.ScreenSource.
+func (m *Mirror) ReverseVideo() bool { return m.reverse }
+
+// PaletteColor implements render.ScreenSource.
+func (m *Mirror) PaletteColor(i uint8) vt.Color { return m.colors.PaletteColor(i) }
+
+// ScrollbackRow implements render.ScreenSource. A page that has not been
+// fetched reads as nil; the UI requests it from core.
+func (m *Mirror) ScrollbackRow(i int) []vt.Cell {
+	if i < 0 || i >= m.scrollback {
+		return nil
+	}
+	return m.history[i]
+}
+
+// Row implements render.ScreenSource.
+func (m *Mirror) Row(y int) []vt.Cell {
+	if y < 0 || y >= m.rows {
+		return nil
+	}
+	return m.visible[y]
+}
+
+// DocumentRow returns a row in absolute document coordinates. Row 0 is the
+// oldest retained scrollback line. Unfetched history reads as nil.
+func (m *Mirror) DocumentRow(doc int) []vt.Cell {
+	switch {
+	case doc < 0:
+		return nil
+	case doc < m.scrollback:
+		return m.history[doc]
+	case doc < m.scrollback+m.rows:
+		return m.visible[doc-m.scrollback]
+	default:
+		return nil
+	}
+}
+
+// Wrapped reports whether doc soft-wraps into the next row.
+func (m *Mirror) Wrapped(doc int) bool {
+	switch {
+	case doc < 0:
+		return false
+	case doc < m.scrollback:
+		return m.historyWrap[doc]
+	case doc < m.scrollback+m.rows:
+		return m.visibleWrap[doc-m.scrollback]
+	default:
+		return false
+	}
+}
+
+// CellText resolves a cell's grapheme cluster. It matches
+// vt.RenderSnapshot.CellText.
+func (m *Mirror) CellText(c vt.Cell) string {
+	if c.Width == 0 || c.Image != 0 {
+		return ""
+	}
+	if c.Cluster != 0 {
+		if text := m.text[c.Cluster]; text != "" {
+			return text
+		}
+	}
+	if c.Rune == 0 {
+		return " "
+	}
+	return string(c.Rune)
+}
+
+// SelectionSource returns the source selection needs for this pane.
+func (m *Mirror) SelectionSource(wordChars string) selection.Source {
+	return selection.Source{
+		Line:      m.DocumentRow,
+		CellText:  m.CellText,
+		Cols:      m.cols,
+		WordChars: wordChars,
+	}
+}
+
+// SearchSource returns the source scrollback search needs for this pane.
+func (m *Mirror) SearchSource() search.Source {
+	return search.Source{
+		Line:     m.DocumentRow,
+		CellText: m.CellText,
+		Wrapped:  m.Wrapped,
+	}
+}
