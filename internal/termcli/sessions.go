@@ -1,4 +1,4 @@
-package main
+package termcli
 
 import (
 	"context"
@@ -18,8 +18,8 @@ import (
 	"github.com/kiltum/term/internal/transport"
 )
 
-// parseSessionID accepts the positive decimal id printed by `term ls`.
-func parseSessionID(s string) (protocol.SessionID, error) {
+// ParseSessionID accepts the positive decimal id printed by `term ls`.
+func ParseSessionID(s string) (protocol.SessionID, error) {
 	s = strings.TrimSpace(s)
 	if s == "" {
 		return 0, errors.New("empty session id")
@@ -31,14 +31,14 @@ func parseSessionID(s string) (protocol.SessionID, error) {
 	return protocol.SessionID(id), nil
 }
 
-// runList prints the sessions a UI can attach to. It never starts a core: a
+// List prints the sessions a UI can attach to. It never starts a core: a
 // missing or unreachable socket simply means no sessions are running.
-func runList(args []string) error {
+func List(args []string) error {
 	fs := flag.NewFlagSet("ls", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
 	sshHost := fs.String("ssh", "", "list sessions on a remote host over SSH")
 	sshPort := fs.Int("ssh-port", 0, "remote SSH port (0 = ssh config)")
-	remoteTerm := fs.String("remote-term", "term", "remote term executable or path")
+	remoteTerm := fs.String("remote-term", "term-headless", "remote headless executable or path")
 	remoteConfig := fs.String("remote-config", "", "remote core config path")
 	var sshArgs stringListFlag
 	var sshEnv envFlags

@@ -1,6 +1,7 @@
 SHELL := /bin/bash
 
 BINARY := bin/term
+HEADLESS_BINARY := bin/term-headless
 PKG := ./...
 GO ?= go
 
@@ -43,12 +44,25 @@ BENCHSTAT_VERSION ?= v0.0.0-20261009192801-be2c69fb417e
 # vendored tuitest checkout under tests/ is not reformatted or linted here.
 PKGDIRS := $(shell $(GO) list -f '{{.Dir}}' ./...)
 
-.PHONY: all build run test test-race bench bench-record bench-compare vet lint fmt fmt-check fuzz-short fuzz-all conformance esctest2 vtdiff vtdiff-random hyperlink-demo package local sign notarize icons tools clean
+.PHONY: all build build-gui build-headless build-headless-linux run test test-race bench bench-record bench-compare vet lint fmt fmt-check fuzz-short fuzz-all conformance esctest2 vtdiff vtdiff-random hyperlink-demo package local sign notarize icons tools clean
 
 all: fmt-check vet test build
 
-build:
+build: build-gui build-headless
+
+build-gui:
 	$(GO) build -trimpath -ldflags "$(VERSION_LDFLAGS)" -o $(BINARY) ./cmd/term
+
+# Pure Go, CGO disabled: the core, worker and SSH proxy only. Use this on a
+# remote Linux host with no X11/Wayland or desktop libraries.
+build-headless:
+	CGO_ENABLED=0 $(GO) build -trimpath -ldflags "$(VERSION_LDFLAGS)" -o $(HEADLESS_BINARY) ./cmd/term-headless
+
+# Cross-compile the headless companion for a Linux server. Override LINUX_ARCH
+# for arm64.
+LINUX_ARCH ?= amd64
+build-headless-linux:
+	CGO_ENABLED=0 GOOS=linux GOARCH=$(LINUX_ARCH) $(GO) build -trimpath -ldflags "$(VERSION_LDFLAGS)" -o $(HEADLESS_BINARY)-linux-$(LINUX_ARCH) ./cmd/term-headless
 
 # Universal .app bundle plus dist/term-<version>-macos.zip. Unsigned; use sign
 # and notarize when a Developer ID identity and notary profile are configured.

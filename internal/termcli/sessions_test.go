@@ -1,4 +1,4 @@
-package main
+package termcli
 
 import (
 	"bytes"
@@ -9,15 +9,15 @@ import (
 )
 
 func TestParseSessionID(t *testing.T) {
-	if id, err := parseSessionID("42"); err != nil || id != 42 {
-		t.Fatalf("parseSessionID(42) = %d, %v", id, err)
+	if id, err := ParseSessionID("42"); err != nil || id != 42 {
+		t.Fatalf("ParseSessionID(42) = %d, %v", id, err)
 	}
-	if id, err := parseSessionID(" 7 "); err != nil || id != 7 {
-		t.Fatalf("parseSessionID( 7 ) = %d, %v", id, err)
+	if id, err := ParseSessionID(" 7 "); err != nil || id != 7 {
+		t.Fatalf("ParseSessionID( 7 ) = %d, %v", id, err)
 	}
 	for _, bad := range []string{"", "  ", "0", "-1", "abc", "1x", "18446744073709551616"} {
-		if _, err := parseSessionID(bad); err == nil {
-			t.Errorf("parseSessionID(%q) succeeded, want error", bad)
+		if _, err := ParseSessionID(bad); err == nil {
+			t.Errorf("ParseSessionID(%q) succeeded, want error", bad)
 		}
 	}
 }

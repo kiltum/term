@@ -1,0 +1,237 @@
+// Package corecmd implements the hidden headless core role of the launcher.
+// It is pure Go: no Gio, cgo or presentation code, so the same core can run on
+// a remote Linux host through term-headless.
+package corecmd
+
+import (
+	"flag"
+	"log/slog"
+	"os"
+	"os/exec"
+	"os/signal"
+	"runtime"
+	"sort"
+	"strings"
+	"sync"
+	"syscall"
+
+	"github.com/kiltum/term/internal/config"
+	"github.com/kiltum/term/internal/protocol"
+	"github.com/kiltum/term/internal/server"
+	"github.com/kiltum/term/internal/state"
+	"github.com/kiltum/term/internal/version"
+)
+
+// Run serves the per-user core until it has no sessions or receives a signal.
+// It loads only session/worker configuration; presentation config belongs to
+// each UI client.
+func Run(args []string) error {
+	fs := flag.NewFlagSet("__core", flag.ContinueOnError)
+	configPath := fs.String("config", "", "config file")
+	execCmd := fs.String("exec", "", "run this command instead of the configured shell")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	cfg, err := config.Load(*configPath)
+	if err != nil {
+		return err
+	}
+	sess := cfg.SessionSettings()
+	prog, progArgs := shellCommand(*execCmd, fs.Args(), sess.Shell)
+	dir := startupWorkingDir(sess.Shell.WorkingDirectory, lastWorkingDirectory())
+	s, err := server.Start(server.Options{
+		CoreVersion: version.Terminal(),
+		Session: protocol.WorkerSessionConfig{
+			Name:       prog,
+			Args:       progArgs,
+			Env:        mergedEnv(sess.Env),
+			Dir:        dir,
+			Scrollback: uint32(sess.Scrollback),
+		},
+		NewWorker: server.NewProcessWorker,
+	})
+	if err != nil {
+		return err
+	}
+	defer func() { _ = s.Close() }()
+	signals := make(chan os.Signal, 1)
+	signal.Notify(signals, os.Interrupt, syscall.SIGTERM)
+	defer signal.Stop(signals)
+	select {
+	case <-s.Done():
+		return nil
+	case <-signals:
+		return s.Close()
+	}
+}
+
+// shellCommand resolves the process to start. -e has two compatible forms:
+//
+//	term -e 'shell command'   runs the value through /bin/sh -c
+//	term -e vim file          runs vim with the remaining arguments as argv
+func shellCommand(execCmd string, execArgs []string, cfg config.Shell) (string, []string) {
+	if execCmd != "" {
+		if len(execArgs) > 0 {
+			return execCmd, append([]string(nil), execArgs...)
+		}
+		return "/bin/sh", []string{"-c", execCmd}
+	}
+	prog := cfg.Program
+	if prog == "" {
+		prog = loginShell()
+		if len(cfg.Args) == 0 {
+			return prog, []string{"-l"}
+		}
+	}
+	return prog, append([]string(nil), cfg.Args...)
+}
+
+// startupWorkingDir returns the directory a new session starts in.
+func startupWorkingDir(configured, inherited string) string {
+	if configured != "" {
+		return configured
+	}
+	if isDirectory(inherited) {
+		return inherited
+	}
+	cwd, _ := os.Getwd()
+	home, _ := os.UserHomeDir()
+	return chooseWorkingDir("", cwd, home, launchedFromBundle())
+}
+
+func isDirectory(path string) bool {
+	if path == "" {
+		return false
+	}
+	info, err := os.Stat(path)
+	return err == nil && info.IsDir()
+}
+
+func chooseWorkingDir(configured, cwd, home string, bundled bool) string {
+	if configured != "" {
+		return configured
+	}
+	if (bundled || cwd == "" || cwd == "/") && home != "" {
+		return home
+	}
+	if cwd != "" {
+		return cwd
+	}
+	return home
+}
+
+func launchedFromBundle() bool {
+	return os.Getenv("__CFBundleIdentifier") != ""
+}
+
+// loginShell returns the user's account shell. A GUI launch does not inherit
+// SHELL, so fall back to the directory service rather than /bin/sh.
+func loginShell() string {
+	if sh := os.Getenv("SHELL"); sh != "" {
+		return sh
+	}
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		if out, err := exec.Command("/usr/bin/dscl", ".", "-read", home, "UserShell").Output(); err == nil {
+			if sh := parseUserShell(string(out)); sh != "" {
+				return sh
+			}
+		}
+	}
+	if runtime.GOOS == "darwin" {
+		return "/bin/zsh"
+	}
+	return "/bin/sh"
+}
+
+func parseUserShell(out string) string {
+	line := strings.TrimSpace(out)
+	if i := strings.IndexByte(line, ':'); i >= 0 {
+		line = strings.TrimSpace(line[i+1:])
+	}
+	if strings.HasPrefix(line, "/") {
+		return line
+	}
+	return ""
+}
+
+var (
+	defaultLocaleOnce sync.Once
+	defaultLocaleName string
+)
+
+// defaultLocale returns a UTF-8 locale for a GUI launch, which does not inherit
+// LANG.
+func defaultLocale() string {
+	defaultLocaleOnce.Do(func() {
+		if runtime.GOOS != "darwin" {
+			defaultLocaleName = "C.UTF-8"
+			return
+		}
+		out, err := exec.Command("/usr/bin/defaults", "read", "-g", "AppleLocale").Output()
+		if err != nil {
+			defaultLocaleName = "en_US.UTF-8"
+			return
+		}
+		defaultLocaleName = localeFromApple(string(out))
+	})
+	return defaultLocaleName
+}
+
+func localeFromApple(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if i := strings.IndexByte(raw, '@'); i >= 0 {
+		raw = raw[:i]
+	}
+	raw = strings.TrimSuffix(raw, ".UTF-8")
+	raw = strings.TrimSuffix(raw, ".UTF8")
+	if raw == "" || raw == "C" || raw == "POSIX" {
+		return "en_US.UTF-8"
+	}
+	return strings.ReplaceAll(raw, "-", "_") + ".UTF-8"
+}
+
+func isLocaleKey(key string) bool {
+	return key == "LANG" || key == "LANGUAGE" || strings.HasPrefix(key, "LC_")
+}
+
+// mergedEnv overlays config values on the current environment.
+func mergedEnv(extra map[string]string) []string {
+	values := make(map[string]string, len(extra)+32)
+	for _, entry := range os.Environ() {
+		if i := strings.IndexByte(entry, '='); i > 0 {
+			values[entry[:i]] = entry[i+1:]
+		}
+	}
+	for k, v := range extra {
+		values[k] = v
+	}
+	for k, v := range values {
+		if v == "" && isLocaleKey(k) {
+			delete(values, k)
+		}
+	}
+	if values["LC_ALL"] == "" && values["LANG"] == "" && values["LC_CTYPE"] == "" {
+		values["LANG"] = defaultLocale()
+	}
+	out := make([]string, 0, len(values))
+	for k, v := range values {
+		out = append(out, k+"="+v)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// lastWorkingDirectory returns the persisted working directory used to seed a
+// new session. A missing or malformed state file is ignored.
+func lastWorkingDirectory() string {
+	path := state.DefaultPath()
+	if path == "" {
+		return ""
+	}
+	st, err := state.Load(path)
+	if err != nil {
+		slog.Debug("state load", "err", err)
+		return ""
+	}
+	return st.LastDirectory
+}

@@ -86,8 +86,8 @@ history messages as the UI. See
 ### Transport
 
 The local client/core hop is a Unix socket. A remote core is reached by
-`term attach --ssh host`, which runs `ssh -T host term __remote-proxy` and
-tunnels TERM-IPC/1 over the SSH child's stdio. The remote proxy ensures the
+`term attach --ssh host`, which runs `ssh -T host term-headless __remote-proxy`
+and tunnels TERM-IPC/1 over the SSH child's stdio. The remote proxy ensures the
 per-user core, writes a transport marker and copies bytes to the core socket;
 the local client scans past shell startup noise and then hands the stream to
 the normal handshake. SSH supplies authentication, encryption and host-key

@@ -101,6 +101,13 @@ candidates tagged `-rc.N`.
   macOS client attached to a Linux core over SSH. See `docs/LINUX.md` and the
   Linux CI job.
 
+- `term-headless`: a pure-Go, CGO-disabled companion binary with the per-user
+  core, pane worker, SSH proxy and the `ls`/`ctl`/`mcp` CLIs. `make build` now
+  builds it next to the GUI; `make build-headless-linux` cross-builds a static
+  Linux binary. Remote hosts need no Go toolchain, Gio, X11/Wayland or desktop
+  libraries, and `term attach --ssh host` now targets `term-headless` by
+  default.
+
 ### Changed
 
 - `term` now launches the new core/client architecture by default: a detached

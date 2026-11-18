@@ -50,9 +50,11 @@ in `vt`, `internal/*` and esctest2; this file is the interactive layer.
 
 ## Remote over SSH
 
-- [ ] With sshd enabled for the same user, `term attach --ssh localhost
-      --remote-term "$PWD/bin/term"` opens a window that renders a remote
-      session; `term ls --ssh localhost --remote-term ...` lists it.
+- [ ] Build `term-headless` (or copy the static Linux binary to a server with
+      no Go/desktop libraries), then with sshd for the same user,
+      `term attach --ssh localhost --remote-term "$PWD/bin/term-headless"`
+      opens a window that renders a remote session; `term ls --ssh localhost
+      --remote-term ...` lists it.
 - [ ] Closing the remote window leaves the remote core/worker running and the
       session free; `term attach --ssh localhost ... <id>` reattaches it.
 - [ ] A host requiring a password or an unknown host key fails with a clear

@@ -1,7 +1,9 @@
 # Linux
 
 The core, workers, renderer, input, control plane, MCP server and Gio client
-build and run on Linux. macOS remains the packaged distribution; Linux has no
+build and run on Linux. A **static `term-headless`** binary contains the core,
+workers, SSH proxy and the `ls`/`ctl`/`mcp` CLIs without Gio, X11/Wayland or
+desktop libraries, so a server host can be prepared with one file. macOS remains the packaged distribution; Linux has no
 `.deb`/AppImage yet.
 
 ## Requirements
@@ -29,20 +31,38 @@ sudo apt-get install -y build-essential pkg-config \
 make build
 ./bin/term -version
 ./bin/term                 # X11 or Wayland session
+./bin/term-headless -version
+```
+
+Cross-build the server companion from any machine:
+
+```sh
+make build-headless-linux                 # static bin/term-headless-linux-amd64
+make build-headless-linux LINUX_ARCH=arm64
+```
+
+Copy that file to the server as `term-headless`; no Go toolchain or desktop
+libraries are needed there. The GUI client then uses it by default:
+
+```sh
+term attach --ssh user@server
+term ls --ssh user@server
+# override if installed elsewhere:
+term attach --ssh user@server --remote-term /opt/term/term-headless
 ```
 
 Headless and remote workflows work without a display:
 
 ```sh
-./bin/term ctl new --name build
-./bin/term ctl send 1 1 'make test' --enter
-./bin/term mcp             # stdio MCP server
-./bin/term __remote-proxy  # used by `term attach --ssh` from another machine
+./bin/term-headless ctl new --name build
+./bin/term-headless ctl send 1 1 'make test' --enter
+./bin/term-headless mcp             # stdio MCP server
+./bin/term-headless __remote-proxy  # used by `term attach --ssh`
 ```
 
-The proxy and core/worker roles are pure Go apart from the client/ui package
-that the single binary still links. A dedicated `term-server` package is a
-planned follow-up.
+The headless binary is built with `CGO_ENABLED=0`, is statically linked and
+`go list -deps` contains no Gio packages. The GUI binary still provides the
+same hidden roles for local development.
 
 ## Verification without a desktop
 

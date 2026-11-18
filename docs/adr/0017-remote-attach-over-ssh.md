@@ -30,10 +30,11 @@ fallback for terminals where a local term is not available.
 Use the user's OpenSSH client as the transport for option 2.
 
 - The local client spawns:
-  `ssh -T -o BatchMode=yes host term __remote-proxy`
-- `term __remote-proxy` is a hidden, presentation-free mode that ensures the
-  remote per-user core is running, connects to its Unix socket, writes a fixed
-  transport marker, and copies bytes between stdin/stdout and the socket.
+  `ssh -T -o BatchMode=yes host term-headless __remote-proxy`
+- `term-headless __remote-proxy` is a hidden, presentation-free mode that
+  ensures the remote per-user core is running, connects to its Unix socket,
+  writes a fixed transport marker, and copies bytes between stdin/stdout and
+  the socket. The full `term` binary provides the same mode for local testing.
   TERM-IPC/1 is unchanged end to end.
 - The local side scans SSH stdout until the marker, discarding remote shell
   startup noise, and then hands the rest of the stream to
@@ -54,9 +55,11 @@ Use the user's OpenSSH client as the transport for option 2.
   There is no TCP listener on either side, no `-L`/`-R` forwarding and no
   change to the sshd configuration.
 
-`term-server` (a pure-Go core/worker/proxy binary) is the deployment target for
-machines that should not install the Gio client. The local `term` binary also
-provides the hidden proxy mode for developer testing.
+`term-headless` (a pure-Go, CGO-disabled core/worker/proxy plus
+`ls`/`ctl`/`mcp` binary) is the deployment target for machines that should not
+install the Gio client. `make build-headless-linux` cross-builds a static
+binary that needs no Go toolchain or desktop libraries on the server. The
+local `term` binary also provides the hidden proxy mode for developer testing.
 
 ## Security
 

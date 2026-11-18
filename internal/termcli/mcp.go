@@ -1,4 +1,4 @@
-package main
+package termcli
 
 import (
 	"context"
@@ -14,11 +14,11 @@ import (
 	"github.com/kiltum/term/internal/mcp"
 )
 
-// runMCP serves the terminal core to an MCP client over stdio. Standard output
+// MCP serves the terminal core to an MCP client over stdio. Standard output
 // carries JSON-RPC only; diagnostics go to stderr.
-func runMCP(args []string) error {
+func MCP(args []string) error {
 	if len(args) == 1 && (args[0] == "-h" || args[0] == "--help") {
-		mcpUsage(os.Stdout)
+		MCPUsage(os.Stdout)
 		return nil
 	}
 	fs := flag.NewFlagSet("mcp", flag.ContinueOnError)

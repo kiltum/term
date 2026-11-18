@@ -72,7 +72,7 @@ func Open(ctx context.Context, target Target) (io.ReadWriteCloser, error) {
 	}
 	term := target.Term
 	if term == "" {
-		term = "term"
+		term = "term-headless"
 	}
 	remoteCmd := shellJoin(term, "__remote-proxy")
 	if target.Config != "" {

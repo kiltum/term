@@ -1,4 +1,4 @@
-package main
+package termcli
 
 import (
 	"context"
@@ -16,16 +16,16 @@ import (
 	"github.com/kiltum/term/internal/protocol"
 )
 
-// runCtl implements `term ctl`: a headless control CLI over the local core.
-func runCtl(args []string) error {
+// Ctl implements `term ctl`: a headless control CLI over the local core.
+func Ctl(args []string) error {
 	if len(args) == 0 {
-		ctlUsage(os.Stdout)
+		CtlUsage(os.Stdout)
 		return nil
 	}
 	cmd, rest := args[0], args[1:]
 	switch cmd {
 	case "help", "-h", "--help":
-		ctlUsage(os.Stdout)
+		CtlUsage(os.Stdout)
 		return nil
 	case "ls", "list":
 		return ctlList(rest)
@@ -149,7 +149,7 @@ func ctlPanes(args []string) error {
 	if len(pos) != 1 {
 		return errors.New("usage: term ctl panes <session-id>")
 	}
-	sid, err := parseSessionID(pos[0])
+	sid, err := ParseSessionID(pos[0])
 	if err != nil {
 		return err
 	}
@@ -182,7 +182,7 @@ func ctlSend(args []string) error {
 	if len(pos) < 3 {
 		return errors.New("usage: term ctl send <session-id> <pane-id> <text> [more text]")
 	}
-	sid, err := parseSessionID(pos[0])
+	sid, err := ParseSessionID(pos[0])
 	if err != nil {
 		return err
 	}
@@ -206,7 +206,7 @@ func ctlKeys(args []string) error {
 	if len(args) < 3 {
 		return errors.New("usage: term ctl keys <session-id> <pane-id> <key> [more keys]")
 	}
-	sid, err := parseSessionID(args[0])
+	sid, err := ParseSessionID(args[0])
 	if err != nil {
 		return err
 	}
@@ -234,7 +234,7 @@ func ctlCapture(args []string) error {
 	if len(pos) != 2 {
 		return errors.New("usage: term ctl capture <session-id> <pane-id>")
 	}
-	sid, err := parseSessionID(pos[0])
+	sid, err := ParseSessionID(pos[0])
 	if err != nil {
 		return err
 	}
@@ -278,7 +278,7 @@ func ctlWait(args []string) error {
 	if len(pos) != 2 {
 		return errors.New("usage: term ctl wait <session-id> <pane-id>")
 	}
-	sid, err := parseSessionID(pos[0])
+	sid, err := ParseSessionID(pos[0])
 	if err != nil {
 		return err
 	}
@@ -318,7 +318,7 @@ func ctlResize(args []string) error {
 	if len(args) != 4 {
 		return errors.New("usage: term ctl resize <session-id> <pane-id> <cols> <rows>")
 	}
-	sid, err := parseSessionID(args[0])
+	sid, err := ParseSessionID(args[0])
 	if err != nil {
 		return err
 	}
@@ -346,7 +346,7 @@ func ctlClose(args []string) error {
 	if len(args) != 1 {
 		return errors.New("usage: term ctl close <session-id>")
 	}
-	sid, err := parseSessionID(args[0])
+	sid, err := ParseSessionID(args[0])
 	if err != nil {
 		return err
 	}

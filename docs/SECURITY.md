@@ -203,7 +203,8 @@ socket and same-UID peer check.
 
 `term attach --ssh host` reaches a remote core through the user's OpenSSH
 client. The local side runs `ssh -T`, sets `BatchMode=yes`, and tunnels
-TERM-IPC/1 over the child's stdio to `term __remote-proxy`.
+TERM-IPC/1 over the child's stdio to `term-headless __remote-proxy` (the full
+`term` binary also supports the hidden mode).
 
 - SSH owns authentication, encryption, agent use and host-key verification.
   term never accepts passwords, never disables known_hosts checks and never

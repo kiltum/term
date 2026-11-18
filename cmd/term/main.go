@@ -10,7 +10,6 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
-	"sort"
 	"strings"
 	"syscall"
 
@@ -21,6 +20,7 @@ import (
 	"github.com/kiltum/term/internal/client"
 	"github.com/kiltum/term/internal/clientui"
 	"github.com/kiltum/term/internal/config"
+	"github.com/kiltum/term/internal/corecmd"
 	"github.com/kiltum/term/internal/fonts"
 	"github.com/kiltum/term/internal/keybind"
 	"github.com/kiltum/term/internal/launch"
@@ -28,7 +28,6 @@ import (
 	"github.com/kiltum/term/internal/protocol"
 	"github.com/kiltum/term/internal/remote"
 	"github.com/kiltum/term/internal/render"
-	"github.com/kiltum/term/internal/server"
 	"github.com/kiltum/term/internal/themes"
 	"github.com/kiltum/term/internal/version"
 	"github.com/kiltum/term/internal/workerproc"
@@ -51,14 +50,14 @@ func main() {
 		return
 	}
 	if len(os.Args) > 1 && os.Args[1] == "__remote-proxy" {
-		if err := runRemoteProxy(os.Args[2:]); err != nil {
+		if err := remote.RunProxy(os.Args[2:]); err != nil {
 			fmt.Fprintf(os.Stderr, "term remote-proxy: %v\n", err)
 			os.Exit(1)
 		}
 		return
 	}
 	if len(os.Args) > 1 && os.Args[1] == "__core" {
-		if err := runCore(os.Args[2:]); err != nil {
+		if err := corecmd.Run(os.Args[2:]); err != nil {
 			fmt.Fprintf(os.Stderr, "term core: %v\n", err)
 			os.Exit(1)
 		}
@@ -121,7 +120,7 @@ func main() {
 	listThemes := flag.Bool("list-themes", false, "list the embedded theme names and exit")
 	sshHost := flag.String("ssh", "", "attach to a core on a remote host over SSH")
 	sshPort := flag.Int("ssh-port", 0, "remote SSH port (0 = ssh config)")
-	remoteTerm := flag.String("remote-term", "term", "remote term executable or path")
+	remoteTerm := flag.String("remote-term", "term-headless", "remote headless executable or path")
 	remoteConfig := flag.String("remote-config", "", "remote core config path")
 	var sshArgs stringListFlag
 	var sshEnv envFlags
@@ -555,36 +554,6 @@ func resolveFontParts(family, file string, index int, configPath string) (fonts.
 	return fonts.Resolve(family, file, index)
 }
 
-// mergedEnv overlays config values on the current environment. Empty locale
-// variables are dropped: a Finder launch inherits LC_CTYPE= and LC_COLLATE=
-// from LaunchServices, and bash then prints setlocale warnings at startup.
-// When no locale survives, a UTF-8 LANG is derived from the system locale.
-func mergedEnv(extra map[string]string) []string {
-	values := make(map[string]string, len(extra)+32)
-	for _, entry := range os.Environ() {
-		if i := strings.IndexByte(entry, '='); i > 0 {
-			values[entry[:i]] = entry[i+1:]
-		}
-	}
-	for k, v := range extra {
-		values[k] = v
-	}
-	for k, v := range values {
-		if v == "" && isLocaleKey(k) {
-			delete(values, k)
-		}
-	}
-	if values["LC_ALL"] == "" && values["LANG"] == "" && values["LC_CTYPE"] == "" {
-		values["LANG"] = defaultLocale()
-	}
-	out := make([]string, 0, len(values))
-	for k, v := range values {
-		out = append(out, k+"="+v)
-	}
-	sort.Strings(out)
-	return out
-}
-
 func configDir(path string) string {
 	if path == "" {
 		path = config.DefaultPath()
@@ -603,74 +572,6 @@ func cursorStyle(name string) vt.CursorStyle {
 		return vt.CursorUnderline
 	default:
 		return vt.CursorBlock
-	}
-}
-
-// shellCommand resolves the process to start. -e has two compatible forms:
-//
-//	term -e 'shell command'   runs the value through /bin/sh -c
-//	term -e vim file          runs vim with the remaining arguments as argv
-//
-// The argument form wins when flag.Args() is non-empty (Go's flag package stops
-// at the first non-flag argument, so everything after the -e value is argv).
-// Flag-like arguments need a "--" separator: term -e vim -- -R file.
-func shellCommand(execCmd string, execArgs []string, cfg config.Shell) (string, []string) {
-	if execCmd != "" {
-		if len(execArgs) > 0 {
-			return execCmd, append([]string(nil), execArgs...)
-		}
-		return "/bin/sh", []string{"-c", execCmd}
-	}
-	prog := cfg.Program
-	if prog == "" {
-		prog = loginShell()
-		if len(cfg.Args) == 0 {
-			return prog, []string{"-l"}
-		}
-	}
-	return prog, append([]string(nil), cfg.Args...)
-}
-
-// runCore is the hidden headless-core role. It loads only session/worker
-// configuration and serves local clients; presentation config belongs to each
-// UI client.
-func runCore(args []string) error {
-	fs := flag.NewFlagSet("__core", flag.ContinueOnError)
-	configPath := fs.String("config", "", "config file")
-	execCmd := fs.String("exec", "", "run this command instead of the configured shell")
-	if err := fs.Parse(args); err != nil {
-		return err
-	}
-	cfg, err := config.Load(*configPath)
-	if err != nil {
-		return err
-	}
-	sess := cfg.SessionSettings()
-	prog, progArgs := shellCommand(*execCmd, fs.Args(), sess.Shell)
-	dir := startupWorkingDir(sess.Shell.WorkingDirectory, lastWorkingDirectory())
-	s, err := server.Start(server.Options{
-		CoreVersion: version.Terminal(),
-		Session: protocol.WorkerSessionConfig{
-			Name:       prog,
-			Args:       progArgs,
-			Env:        mergedEnv(sess.Env),
-			Dir:        dir,
-			Scrollback: uint32(sess.Scrollback),
-		},
-		NewWorker: server.NewProcessWorker,
-	})
-	if err != nil {
-		return err
-	}
-	defer func() { _ = s.Close() }()
-	signals := make(chan os.Signal, 1)
-	signal.Notify(signals, os.Interrupt, syscall.SIGTERM)
-	defer signal.Stop(signals)
-	select {
-	case <-s.Done():
-		return nil
-	case <-signals:
-		return s.Close()
 	}
 }
 

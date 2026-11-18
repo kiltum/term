@@ -23,7 +23,8 @@ A GPU-accelerated terminal emulator written in Go, targeting macOS first.
 > `cmd+alt+r`, SIGHUP). Inline images (iTerm2, kitty, sixel and placeholders)
 > and the multiple-session picker are implemented; image replay after
 > reattaching to a session that already has images is still pending. A local
-> client can attach to a remote core over SSH (`term attach --ssh host`). The v1
+> client can attach to a remote core over SSH (`term attach --ssh host`); the
+> remote host only needs the static `term-headless` binary. The v1
 > in-process window has been removed; the core/client path is the only UI. Developer ID signing/notarization and Linux
 > packaging are paused. See [docs/ROADMAP.md](docs/ROADMAP.md).
 
@@ -50,6 +51,7 @@ A GPU-accelerated terminal emulator written in Go, targeting macOS first.
 ```sh
 make build
 ./bin/term --version
+./bin/term-headless --version   # pure-Go core/worker/proxy companion
 make run                # login shell
 ./bin/term -e 'vim'     # arbitrary command
 ./bin/term -font-size 16
@@ -65,6 +67,7 @@ make run                # login shell
 ./bin/term ctl send 2 1 'make test' --enter
 ./bin/term ctl capture 2 1    # print the pane's visible text
 ./bin/term mcp                # stdio MCP server for local agents
+make build-headless-linux     # static Linux term-headless for a remote host
 TERM_DEBUG=1 make run        # event-loop debug logging
 ```
 

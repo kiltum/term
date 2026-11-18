@@ -38,7 +38,8 @@ background/keybindings/policy and render session content themselves.
 
 | Command | Purpose |
 |---|---|
-| `make build` | build `bin/term` |
+| `make build` | build `bin/term` and the pure-Go `bin/term-headless` |
+| `make build-headless-linux` | cross-build static `bin/term-headless-linux-amd64` (`LINUX_ARCH=arm64` for arm64) |
 | `make run` | run from source |
 | `make test` | unit + golden tests |
 | `make test-race` | suite under the race detector |
@@ -73,7 +74,8 @@ background/keybindings/policy and render session content themselves.
 ## Layout
 
 ```
-cmd/term/             entrypoint: flags, session bootstrap, app.Main
+cmd/term/             GUI entrypoint: flags, session bootstrap, app.Main
+cmd/term-headless/    pure-Go server: core/worker/proxy/ls/ctl/mcp, no Gio
 vt/                   PUBLIC, pure terminal core: parser, screen, modes, OSC
 internal/pty/         PTY spawn, resize, child lifecycle
 internal/session/     PTY + vt.Screen + response write-back
@@ -82,6 +84,8 @@ internal/input/       keyboard and mouse encoding
 internal/presentation/ client presentation settings (fonts, theme, policy)
 internal/clientui/    Gio client: windows, event loop, key mapping, rendering
 internal/core/        pure workspace topology/liveness and attach model
+internal/corecmd/     shared __core role (session command/env/cwd config)
+internal/termcli/     shared ls/ctl/mcp CLI, also used by term-headless
 internal/server/      headless per-user core: listener, workers, forwarding
 internal/worker/      one pane: PTY + vt.Screen, snapshots, damage, history
 internal/workerproc/  hidden worker-process loop
@@ -165,7 +169,7 @@ Run flags: `-e <command>`, `-config <path>`, `-font-size <sp>`;
   tab bar, keybindings and policy without restarting sessions. The core does
   not yet push session/worker settings (scrollback, shell/env for new panes).
 - Remote attach uses the user's ssh in batch mode
-  (`ssh -T -o BatchMode=yes host term __remote-proxy`); the proxy only copies
+  (`ssh -T -o BatchMode=yes host term-headless __remote-proxy` by default); the proxy only copies
   bytes to the remote core socket after the `TERM-REMOTE/1` marker. Never add a
   network listener or weaken known_hosts; keys/agent and host-key acceptance
   are prerequisites. Each window opens its own ssh until multiplexing lands.

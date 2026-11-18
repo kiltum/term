@@ -18,6 +18,7 @@
 | Control | create/send/capture/observer against a real core with a fake worker; missing-core listing; key encoding; capture trimming/truncation | `internal/control/control_test.go` |
 | MCP | SDK handshake, tool catalogue/schemas, no-core list/create errors | `internal/mcp/mcp_test.go` |
 | Remote | SSH command quoting, marker scanning past shell noise, generic stream handshake | `internal/remote/remote_test.go`, `internal/client/conn_test.go` |
+| Headless | core command helpers (shell/env/cwd/locale), shared ctl/list/mcp CLI, static no-cgo build | `internal/corecmd/*_test.go`, `internal/termcli/*_test.go`, `make build-headless-linux` |
 | Inline images | placement decoding, delete/delete-all, document-row mapping, virtual sources, renderer compositing | `internal/clientui/image_test.go`, `internal/render/render_test.go` |
 | Protocol images | image event round-trip, payload validation and size caps | `internal/protocol/messages_test.go`, `internal/protocol/worker_test.go` |
 | Runtime state | atomic save/load, private permissions, malformed state, XDG path, cwd inheritance | `internal/state`, `internal/platform/cwd_test.go`, `cmd/term/state_test.go` |
@@ -432,6 +433,8 @@ packaging remain follow-ups.
 - **test** — macOS and Linux both run `go vet ./...`, `go test -race ./...`
   and `go build ./...`. The Linux job installs the X11/Wayland/EGL development
   packages first so the Gio client and `cmd/term` build and test there too.
+  A CGO-disabled `go build ./cmd/term-headless` check keeps the server
+  companion free of desktop dependencies.
 - **conformance** — `make conformance` on every push.
 - **lint** — golangci-lint v2 with the version pinned in the workflow (never
   `@latest`).

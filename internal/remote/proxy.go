@@ -1,4 +1,4 @@
-package main
+package remote
 
 import (
 	"flag"
@@ -8,13 +8,12 @@ import (
 	"os"
 
 	"github.com/kiltum/term/internal/launch"
-	"github.com/kiltum/term/internal/remote"
 )
 
-// runRemoteProxy is the remote half of `term attach --ssh`. It ensures the
-// per-user core is running and tunnels its Unix socket over stdin/stdout.
-// stderr is diagnostics; stdout carries the marker followed by TERM-IPC.
-func runRemoteProxy(args []string) error {
+// RunProxy is the remote half of `term attach --ssh`: it ensures the per-user
+// core and tunnels its Unix socket over stdin/stdout. stderr is diagnostics;
+// stdout carries Magic followed by TERM-IPC.
+func RunProxy(args []string) error {
 	fs := flag.NewFlagSet("__remote-proxy", flag.ContinueOnError)
 	configPath := fs.String("config", "", "core config file")
 	if err := fs.Parse(args); err != nil {
@@ -29,7 +28,7 @@ func runRemoteProxy(args []string) error {
 		return fmt.Errorf("connect core: %w", err)
 	}
 	defer func() { _ = conn.Close() }()
-	if _, err := io.WriteString(os.Stdout, remote.Magic); err != nil {
+	if _, err := io.WriteString(os.Stdout, Magic); err != nil {
 		return err
 	}
 	done := make(chan struct{}, 2)

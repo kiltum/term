@@ -25,7 +25,8 @@ background images, keybindings or UI policy.
   under a lock and start a new core.
 - A remote client may reach the same framing through an SSH stdio tunnel
   (`term attach --ssh host`): the local side spawns
-  `ssh -T host term __remote-proxy`, the marker `TERM-REMOTE/1\n` separates
+  `ssh -T host term-headless __remote-proxy` (the full `term` binary also
+  supports the hidden mode), the marker `TERM-REMOTE/1\n` separates
   remote shell startup output from the first frame, and the proxy copies bytes
   to the core's Unix socket. SSH is the authenticated, encrypted transport; no
   network listener or forwarding is added. The protocol bytes are unchanged.

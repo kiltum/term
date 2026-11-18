@@ -258,6 +258,10 @@ Post-M6 capabilities, using the core/client boundary.
 - [x] Remote attach over SSH stdio: `term attach --ssh host [id]`, remote
   `term ls --ssh`, a same-user `__remote-proxy`, and local UI rendering of the
   remote session. No listener and no forwarding; SSH does auth/encryption.
+- [x] `term-headless`: a CGO-disabled, statically linked pure-Go companion
+  with `__core`/`__worker`/`__remote-proxy` and `ls`/`ctl`/`mcp`. It installs
+  on a Linux server without Go or X11/Wayland/desktop libraries, and is the
+  default `--remote-term` client target.
 - [ ] Remote follow-ups: non-interactive SSH UX polish/ControlMaster reuse,
   bounded async transport writer and compression/coalescing for slow links,
   observer/takeover when a remote UI already controls the session, remote
