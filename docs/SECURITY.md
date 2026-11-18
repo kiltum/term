@@ -125,7 +125,8 @@ reference survives reflow and copy.
   controls (LRM, RLM, ALM, embeddings/overrides and isolates) and caps runes.
 - Notifications are rate-limited per session and never include arbitrary
   actionable links. Bells and notifications use separate token buckets so one
-  cannot starve the other.
+  cannot starve the other. A visual bell is a local window flash; it carries
+  no terminal data and follows the same rate limit as the audible bell.
 - The macOS backend (`internal/platform`) shows notifications through
   `osascript`; the session label is the notification title so a spoofed
   notification is identifiable. Text is passed as a separate argv value, never

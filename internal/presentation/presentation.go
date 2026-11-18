@@ -56,6 +56,9 @@ type Options struct {
 	NotificationsEnabled bool
 	// BellSound enables the system alert for BEL.
 	BellSound bool
+	// BellVisual flashes the window for BEL. Both may be enabled; neither
+	// means BEL is muted.
+	BellVisual bool
 	// PasteWarn asks before sending multiline or control-character paste.
 	PasteWarn bool
 	// PasteMaxBytes bounds one clipboard paste; zero uses 1 MiB.

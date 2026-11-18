@@ -880,3 +880,42 @@ func TestUserInputReturnsToLiveView(t *testing.T) {
 		t.Fatalf("state update moved the viewport to %d", p.scrollOffset)
 	}
 }
+
+func TestBellFlashOpacityFadesOut(t *testing.T) {
+	start := time.Unix(100, 0)
+	if got := bellFlashOpacity(start, time.Time{}); got != 0 {
+		t.Fatalf("idle alpha = %d, want 0", got)
+	}
+	if got := bellFlashOpacity(start, start); got != bellFlashAlpha {
+		t.Fatalf("start alpha = %d, want %d", got, bellFlashAlpha)
+	}
+	half := bellFlashOpacity(start.Add(bellFlashDuration/2), start)
+	if half == 0 || half >= bellFlashAlpha {
+		t.Fatalf("half alpha = %d, want between 0 and %d", half, bellFlashAlpha)
+	}
+	if got := bellFlashOpacity(start.Add(bellFlashDuration), start); got != 0 {
+		t.Fatalf("end alpha = %d, want 0", got)
+	}
+}
+
+func TestVisualBellMutedAndEnabled(t *testing.T) {
+	ui := presentationOptions()
+	ui.BellSound = false
+	ui.BellVisual = true
+	st := newClientState(&fakeConn{}, ui)
+	st.panes[1] = &paneState{}
+	st.handleEvent(&protocol.Event{PaneID: 1, Event: protocol.PaneEvent{Kind: protocol.EventBell}})
+	if st.bellFlashStart.IsZero() {
+		t.Fatal("visual bell did not start a flash")
+	}
+
+	muted := presentationOptions()
+	muted.BellSound = false
+	muted.BellVisual = false
+	st = newClientState(&fakeConn{}, muted)
+	st.panes[1] = &paneState{}
+	st.handleEvent(&protocol.Event{PaneID: 1, Event: protocol.PaneEvent{Kind: protocol.EventBell}})
+	if !st.bellFlashStart.IsZero() {
+		t.Fatal("muted bell started a flash")
+	}
+}

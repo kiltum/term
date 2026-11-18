@@ -256,8 +256,14 @@ Post-M6 capabilities, using the core/client boundary.
 - [ ] Local control follow-ups: split/move pane commands, `run --wait`,
   JSON output for every CLI command, controller promotion and multi-agent
   arbitration.
-- [ ] Agent status: idle/working/blocked/done/error, pane/tab attention UI and
-  adapters for coding agents.
+- [x] Visual bell: `[bell] visual` flashes the window briefly for BEL, so
+  `sound = false` gives a muted terminal. Shares the bell rate limiter.
+- [ ] Program status (OSC 7501): structured idle/working/done/blocked/error
+  records in `vt`, worker events, tab/picker indicators and `term ls`/MCP
+  aggregates. See [adr/0018-program-status-and-attention.md](adr/0018-program-status-and-attention.md)
+  and [reference/osc-7501-program-status.md](reference/osc-7501-program-status.md).
+- [ ] Agent status adapters on top of program status (attention inbox,
+  optional notifications).
 - [ ] Controller/observer clients, session picker and detach/attach UX.
 - [x] Remote attach over SSH stdio: `term attach --ssh host [id]`, remote
   `term ls --ssh`, a same-user `__remote-proxy`, and local UI rendering of the

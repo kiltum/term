@@ -265,6 +265,7 @@ Run flags: `-e <command>`, `-config <path>`, `-font-size <sp>`;
 - @docs/PROTOCOL.md — supported-sequence matrix (source of truth)
 - @docs/TESTING.md — golden/fuzz/conformance workflow
 - @docs/SECURITY.md — OSC 52/8, images, paste policy
+- @docs/reference/osc-7501-program-status.md — OSC 7501 program status spec
 - @docs/LINUX.md — Linux build dependencies, headless/Xvfb checks and gaps
 - @docs/ROADMAP.md — milestones
 - @docs/RELEASING.md — versioning, tagging and packaging

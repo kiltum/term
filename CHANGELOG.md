@@ -8,6 +8,13 @@ candidates tagged `-rc.N`.
 
 ### Added
 
+- Visual bell: `[bell] visual = true` flashes the window briefly for BEL and
+  shares the audible bell's rate limiter. With `[bell] sound = false` and
+  `visual = true` the terminal is muted but still signals a bell; both false
+  silences it.
+- Docs: a local reference for the Rex Program Status Protocol (OSC 7501) and
+  ADR 0018 covering its adoption, attention rules (BEL is one-shot state,
+  program status is persistent state) and the visual-bell decision.
 - Session identification: the picker and `term ls` now show each session's
   active-pane terminal title and working directory instead of only counts.
   Selecting a session in the picker also renders a small bounded preview of its

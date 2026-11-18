@@ -225,6 +225,7 @@ func (st *clientState) draw(gtx layout.Context) {
 	st.paintBackground(gtx, st.bgRect)
 	if st.picker != nil {
 		st.drawPicker(gtx)
+		st.paintBellFlash(gtx)
 		return
 	}
 	tab := st.activeTabState()
@@ -247,6 +248,52 @@ func (st *clientState) draw(gtx layout.Context) {
 		stack.Pop()
 	}
 	st.paintTabBar(gtx)
+	st.paintBellFlash(gtx)
+}
+
+// Visual bell timing. The flash is a short, translucent full-window overlay
+// that fades out; it is the muted alternative to the audible bell.
+const (
+	bellFlashDuration = 140 * time.Millisecond
+	bellFlashAlpha    = 0x60
+)
+
+// flashBell starts a visual-bell flash at now.
+func (st *clientState) flashBell(now time.Time) {
+	st.bellFlashStart = now
+	st.invalidate()
+}
+
+// bellFlashOpacity returns the overlay alpha for a flash that started at start.
+func bellFlashOpacity(now, start time.Time) uint8 {
+	if start.IsZero() {
+		return 0
+	}
+	elapsed := now.Sub(start)
+	if elapsed < 0 {
+		// The event that started the flash can be timestamped a hair after the
+		// frame's clock; treat that as the first frame, not as expired.
+		elapsed = 0
+	}
+	if elapsed >= bellFlashDuration {
+		return 0
+	}
+	frac := 1 - float64(elapsed)/float64(bellFlashDuration)
+	return uint8(float64(bellFlashAlpha) * frac)
+}
+
+// paintBellFlash draws the fading overlay and keeps frames coming until it
+// ends.
+func (st *clientState) paintBellFlash(gtx layout.Context) {
+	alpha := bellFlashOpacity(gtx.Now, st.bellFlashStart)
+	if alpha == 0 {
+		if !st.bellFlashStart.IsZero() {
+			st.bellFlashStart = time.Time{}
+		}
+		return
+	}
+	paint.Fill(gtx.Ops, color.NRGBA{R: 0xff, G: 0xff, B: 0xff, A: alpha})
+	gtx.Execute(op.InvalidateCmd{At: gtx.Now.Add(16 * time.Millisecond)})
 }
 
 // syncFrame decides how one frame interacts with synchronized output. hold

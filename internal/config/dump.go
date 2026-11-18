@@ -211,6 +211,9 @@ func Dump(c Config) string {
 	b.WriteString("[bell]\n")
 	b.WriteString("# Audible bell feedback for BEL (rate-limited).\n")
 	value(&b, c.Bell.Sound != defaults.Bell.Sound, "sound = %t", c.Bell.Sound)
+	b.WriteString("# Visual bell: flash the window briefly for BEL (rate-limited). Set\n")
+	b.WriteString("# sound = false and visual = true for a muted terminal.\n")
+	value(&b, c.Bell.Visual != defaults.Bell.Visual, "visual = %t", c.Bell.Visual)
 	b.WriteString("\n")
 
 	b.WriteString("[paste]\n")

@@ -182,6 +182,9 @@ in `vt`, `internal/*` and esctest2; this file is the interactive layer.
       burst is rate-limited.
 - [ ] `printf '\a'` beeps; a burst is rate-limited. Disable with
       `[bell] sound = false`.
+- [ ] With `[bell] sound = false` and `visual = true`, `printf '\a'` flashes
+      the window briefly and makes no sound; a burst is rate-limited. With both
+      false, BEL is silent and shows nothing.
 - [ ] Control characters and bidirectional overrides in titles/notifications are
       not displayed.
 - [ ] `sh tests/hyperlink-demo.sh` underlines the OSC 8 links; Command-click

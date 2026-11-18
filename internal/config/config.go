@@ -154,9 +154,13 @@ type Notifications struct {
 	Enabled bool `toml:"enabled"`
 }
 
-// Bell controls audible bell feedback.
+// Bell controls bell feedback. BEL can play a sound, flash the window, both or
+// neither; a visual bell is the muted option for users who do not want audio.
 type Bell struct {
+	// Sound plays the system alert, rate-limited.
 	Sound bool `toml:"sound"`
+	// Visual flashes the window content briefly, rate-limited.
+	Visual bool `toml:"visual"`
 }
 
 // Paste controls paste safety.

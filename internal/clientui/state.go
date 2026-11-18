@@ -327,6 +327,9 @@ type clientState struct {
 	sessionClosed bool
 	failed        bool
 	lastMouse     input.MouseButton
+
+	// bellFlashStart marks an active visual-bell flash. Zero means idle.
+	bellFlashStart time.Time
 }
 
 func newClientState(conn coreConn, opts presentation.Options) *clientState {
@@ -652,12 +655,21 @@ func (st *clientState) handleEvent(m *protocol.Event) {
 	case protocol.EventCWD:
 		p.mirror.SetCWD(m.Event.Text)
 	case protocol.EventBell:
-		if st.opts.BellSound && st.bellLimiter.Allow() {
+		if !st.opts.BellSound && !st.opts.BellVisual {
+			break
+		}
+		if !st.bellLimiter.Allow() {
+			break
+		}
+		if st.opts.BellSound {
 			go func() {
 				if err := platform.Default().Beep(); err != nil {
 					slog.Debug("clientui: bell", "err", err)
 				}
 			}()
+		}
+		if st.opts.BellVisual {
+			st.flashBell(time.Now())
 		}
 	case protocol.EventNotification:
 		if st.opts.NotificationsEnabled && st.notifLimiter.Allow() {

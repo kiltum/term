@@ -154,6 +154,9 @@
 [bell]
 # Audible bell feedback for BEL (rate-limited).
 # sound = true
+# Visual bell: flash the window briefly for BEL (rate-limited). Set
+# sound = false and visual = true for a muted terminal.
+# visual = false
 
 [paste]
 # Ask before sending a paste containing newlines or control

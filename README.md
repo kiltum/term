@@ -179,7 +179,8 @@ Settings cover:
   `[shell] program/args/working-directory`, `[env]`, `[cursor] style/blink`.
 - **Behavior** — `scrollback`, `scroll-multiplier`, `[selection]
   copy-on-select/clear-on-copy/word-chars`, `[clipboard] osc52`,
-  `[notifications]`, `[bell]`, `[paste] warn/max-bytes` and `[search] case`.
+  `[notifications]`, `[bell] sound/visual`, `[paste] warn/max-bytes` and
+  `[search] case`.
 - **Font fallback** — `font-fallback = true` (default) and
   `fallback-fonts = ["Family", ...]` cover glyphs the primary font lacks.
 - **Ligatures and OSC 50** — `font-ligatures = true` shapes printable ASCII
