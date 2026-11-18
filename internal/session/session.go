@@ -380,8 +380,11 @@ func (s *Session) notify() {
 	}
 }
 
-// mergeEnv returns env with the terminal-related variables normalized.
-// A nil env means the current process environment.
+// mergeEnv returns env with duplicates removed and the terminal-related
+// variables normalized. The last entry per key wins, so explicit overrides
+// (ctl -env, MCP env) replace inherited values instead of being shadowed by
+// the first match in the child's libc. A nil env means the current process
+// environment.
 func mergeEnv(env []string) []string {
 	if len(env) == 0 {
 		env = os.Environ()
@@ -393,9 +396,16 @@ func mergeEnv(env []string) []string {
 		"TERM_PROGRAM_VERSION": true,
 		"FORCE_HYPERLINK":      true,
 	}
+	last := make(map[string]int, len(env))
+	for i, kv := range env {
+		if k, _, ok := strings.Cut(kv, "="); ok {
+			last[k] = i
+		}
+	}
 	out := make([]string, 0, len(env)+5)
-	for _, kv := range env {
-		if k, _, ok := strings.Cut(kv, "="); ok && skip[k] {
+	for i, kv := range env {
+		k, _, ok := strings.Cut(kv, "=")
+		if !ok || last[k] != i || skip[k] {
 			continue
 		}
 		out = append(out, kv)

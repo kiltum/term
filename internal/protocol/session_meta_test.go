@@ -44,3 +44,35 @@ func TestSessionMetaValidation(t *testing.T) {
 		t.Fatalf("bad preview row index encode error = %v", err)
 	}
 }
+
+// TestSessionMetaListCoreGenerationRoundTrip pins the session-metadata v2
+// trailing field: it decodes when present, reads as zero for an exact v1
+// payload, and a v1 layout never carries trailing bytes.
+func TestSessionMetaListCoreGenerationRoundTrip(t *testing.T) {
+	m := &SessionMetaList{Sessions: []SessionMeta{{Title: "t"}}, CoreGeneration: 0xdeadbeefcafe}
+	payload, err := m.Encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	back, err := DecodeSessionMetaList(payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if back.CoreGeneration != 0xdeadbeefcafe {
+		t.Fatalf("generation = %#x, want %#x", back.CoreGeneration, uint64(0xdeadbeefcafe))
+	}
+
+	// A zero generation encodes the exact v1 layout.
+	v1 := &SessionMetaList{Sessions: m.Sessions}
+	payload, err = v1.Encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	back, err = DecodeSessionMetaList(payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if back.CoreGeneration != 0 {
+		t.Fatalf("v1 payload decoded generation = %#x, want 0", back.CoreGeneration)
+	}
+}

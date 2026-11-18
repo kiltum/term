@@ -189,7 +189,13 @@ func (c *clientConn) listSessionMeta(m *protocol.ListSessionMeta) error {
 			c.s.mu.Unlock()
 		}
 	}
-	return c.send(&protocol.SessionMetaList{Sessions: metas})
+	list := &protocol.SessionMetaList{Sessions: metas}
+	// Only peers that negotiated session-metadata v2 see the trailing core
+	// generation; a v1 decoder rejects trailing bytes.
+	if c.featureVersion(protocol.FeatureSessionMetadata) >= 2 {
+		list.CoreGeneration = c.s.generation
+	}
+	return c.send(list)
 }
 
 // previewReply routes a worker's preview to the listing that asked for it.

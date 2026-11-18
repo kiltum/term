@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"text/tabwriter"
+	"time"
 
 	"github.com/kiltum/term/internal/client"
 	"github.com/kiltum/term/internal/policy"
@@ -196,8 +197,11 @@ func listRemoteSessions(target remote.Target) ([]protocol.SessionSummary, []prot
 }
 
 // listingFrom reads the handshake summaries and, when the core supports it,
-// the richer session metadata.
+// the richer session metadata. The whole listing is bounded: a core that is
+// alive but wedged must not hang the CLI forever.
 func listingFrom(conn *client.Conn) ([]protocol.SessionSummary, []protocol.SessionMeta, []protocol.SessionProgram, error) {
+	defer conn.SetDeadline(time.Time{})
+	conn.SetDeadline(time.Now().Add(10 * time.Second))
 	sessions := conn.HelloOK().Sessions
 	if sessions == nil {
 		sessions = []protocol.SessionSummary{}
@@ -263,7 +267,7 @@ func fetchSessionMeta(conn *client.Conn) ([]protocol.SessionMeta, error) {
 // listFeatures lists the optional contracts this CLI understands.
 func listFeatures() []protocol.Feature {
 	return []protocol.Feature{
-		{Name: protocol.FeatureSessionMetadata, Version: 1},
+		{Name: protocol.FeatureSessionMetadata, Version: 2},
 		{Name: protocol.FeatureProgramStatus, Version: 1},
 		{Name: protocol.FeatureObserverClient, Version: 1},
 	}

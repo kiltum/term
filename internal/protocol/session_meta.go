@@ -93,6 +93,13 @@ type SessionPreview struct {
 type SessionMetaList struct {
 	// Sessions holds the metadata entries.
 	Sessions []SessionMeta
+	// CoreGeneration identifies the core epoch that produced this list.
+	// Session ids are per-epoch counters, so an id from an older epoch can
+	// name a different session after the core restarts. It is zero when the
+	// peer negotiated session-metadata v1 (or an old core answered): the
+	// guard is disabled then. Sent as a trailing u64 only when non-zero, so
+	// v1 decoders never see it.
+	CoreGeneration uint64
 }
 
 // Type implements [Message].
@@ -109,6 +116,9 @@ func (m *SessionMetaList) Encode() ([]byte, error) {
 		if err := enc.sessionMeta(&m.Sessions[i]); err != nil {
 			return nil, err
 		}
+	}
+	if m.CoreGeneration != 0 {
+		enc.u64(m.CoreGeneration)
 	}
 	return enc.bounded()
 }
@@ -133,6 +143,11 @@ func DecodeSessionMetaList(payload []byte) (*SessionMetaList, error) {
 			return nil, dec.err
 		}
 		m.Sessions = append(m.Sessions, meta)
+	}
+	// session-metadata v2 appends the core generation. An exact v1 payload
+	// has no trailing bytes; anything else is an error.
+	if len(dec.b)-dec.off == 8 {
+		m.CoreGeneration = dec.u64()
 	}
 	if err := dec.finish(); err != nil {
 		return nil, err

@@ -30,6 +30,20 @@ var (
 // defaultGrid is used when a caller does not ask for a size.
 var defaultGrid = protocol.GridSize{Cols: 80, Rows: 24}
 
+// clampDim bounds one grid dimension to [1, limit]; zero falls back to def.
+func clampDim(v, limit, def int) uint16 {
+	if v == 0 {
+		v = def
+	}
+	if v < 1 {
+		v = 1
+	}
+	if v > limit {
+		v = limit
+	}
+	return uint16(v)
+}
+
 // defaultCell keeps pixel reports meaningful without a renderer.
 var defaultCell = protocol.CellSize{W: 8, H: 16}
 
@@ -40,12 +54,17 @@ type Manager struct {
 
 	mu       sync.Mutex
 	sessions map[protocol.SessionID]*Session
+
+	// idsSeen records the core epoch each listed or created session id came
+	// from, so an attach for an id from a previous core epoch is refused
+	// instead of silently hitting whatever session now owns that id.
+	idsSeen map[protocol.SessionID]uint64
 }
 
 // NewManager returns a manager for the given core socket. An empty path uses
 // the per-user runtime socket at dial time.
 func NewManager(corePath string) *Manager {
-	return &Manager{corePath: corePath, sessions: make(map[protocol.SessionID]*Session)}
+	return &Manager{corePath: corePath, sessions: make(map[protocol.SessionID]*Session), idsSeen: make(map[protocol.SessionID]uint64)}
 }
 
 func (m *Manager) socket() (string, error) {
@@ -64,7 +83,7 @@ func controlHello(mode protocol.AttachMode) protocol.Hello {
 		Features: []protocol.Feature{
 			{Name: protocol.FeatureObserverClient, Version: 1},
 			{Name: protocol.FeatureSessionConfig, Version: 1},
-			{Name: protocol.FeatureSessionMetadata, Version: 1},
+			{Name: protocol.FeatureSessionMetadata, Version: 2},
 			{Name: protocol.FeatureProgramStatus, Version: 1},
 		},
 	}
@@ -102,20 +121,29 @@ func (m *Manager) ListMeta(ctx context.Context) ([]protocol.SessionSummary, []pr
 		return nil, nil, err
 	}
 	defer func() { _ = conn.Close() }()
+	// A wedged core must not hang the caller; every read loop below is
+	// bounded by this deadline.
+	defer conn.SetDeadline(time.Time{})
+	conn.SetDeadline(time.Now().Add(30 * time.Second))
 	sessions := conn.HelloOK().Sessions
 	if sessions == nil {
 		sessions = []protocol.SessionSummary{}
 	}
-	metas, err := controlListMeta(conn)
+	var gen uint64
+	metas, err := controlListMeta(conn, &gen)
 	if err != nil {
 		// Metadata is an enhancement; a listing still works without it.
 		metas = nil
 	}
+	for _, s := range sessions {
+		m.noteEpoch(s.ID, gen)
+	}
 	return sessions, metas, nil
 }
 
-// controlListMeta requests metadata without previews.
-func controlListMeta(conn *client.Conn) ([]protocol.SessionMeta, error) {
+// controlListMeta requests metadata without previews. When gen is non-nil the
+// core epoch from the reply is stored through it.
+func controlListMeta(conn *client.Conn, gen *uint64) ([]protocol.SessionMeta, error) {
 	if conn.Supports(protocol.FeatureSessionMetadata) == 0 {
 		return nil, nil
 	}
@@ -129,6 +157,9 @@ func controlListMeta(conn *client.Conn) ([]protocol.SessionMeta, error) {
 		}
 		switch m := msg.(type) {
 		case *protocol.SessionMetaList:
+			if gen != nil {
+				*gen = m.CoreGeneration
+			}
 			return m.Sessions, nil
 		case *protocol.Error:
 			return nil, m
@@ -152,6 +183,8 @@ func (m *Manager) ListProgram(ctx context.Context) ([]protocol.SessionProgram, e
 		return nil, err
 	}
 	defer func() { _ = conn.Close() }()
+	defer conn.SetDeadline(time.Time{})
+	conn.SetDeadline(time.Now().Add(30 * time.Second))
 	if conn.Supports(protocol.FeatureProgramStatus) == 0 {
 		return nil, nil
 	}
@@ -269,10 +302,16 @@ func (m *Manager) Create(ctx context.Context, req CreateRequest) (*Session, erro
 		_ = conn.Close()
 		return nil, errors.New("control: core does not support per-session config")
 	}
+	// The session is born in this conn's core epoch; record it before the
+	// create so a later attach (after a restart reused the id) is refused.
+	// Fetching before the create keeps the reply stream undisturbed.
+	gen := fetchCoreGeneration(conn)
 	grid := req.Grid
-	if grid.Cols == 0 || grid.Rows == 0 {
-		grid = defaultGrid
-	}
+	// A zero dimension means unset and defaults per side; an explicit
+	// dimension is clamped to the same bounds Resize enforces (an unclamped
+	// cast would wrap uint16).
+	grid.Cols = clampDim(int(grid.Cols), 1000, 80)
+	grid.Rows = clampDim(int(grid.Rows), 500, 24)
 	cell := req.CellPx
 	if cell.W == 0 || cell.H == 0 {
 		cell = defaultCell
@@ -301,8 +340,11 @@ func (m *Manager) Create(ctx context.Context, req CreateRequest) (*Session, erro
 		_ = conn.Close()
 		return nil, err
 	}
+	// The created id belongs to this core epoch; record it so a later attach
+	// (after a restart reused the id) is refused.
 	s := newSession(m, conn, attached, pending, false)
 	m.add(s)
+	m.noteEpoch(s.id, gen)
 	if err := s.waitReady(ctx, 5*time.Second); err != nil {
 		_ = s.Close()
 		return nil, err
@@ -311,11 +353,19 @@ func (m *Manager) Create(ctx context.Context, req CreateRequest) (*Session, erro
 }
 
 // Attach joins an existing session. An observer connection can capture panes
-// but cannot send input, resize or close anything.
+// but cannot send input, resize or close anything. An id recorded from a
+// previous core epoch (before the core restarted and reassigned ids) is
+// refused when the core supports epoch reporting.
 func (m *Manager) Attach(ctx context.Context, sid protocol.SessionID, observer bool) (*Session, error) {
 	conn, err := m.dial(protocol.AttachObserver)
 	if err != nil {
 		return nil, err
+	}
+	if gen := fetchCoreGeneration(conn); gen != 0 {
+		if err := m.checkEpoch(sid, gen); err != nil {
+			_ = conn.Close()
+			return nil, err
+		}
 	}
 	mode := protocol.AttachController
 	if observer {
@@ -348,6 +398,59 @@ func (m *Manager) add(s *Session) {
 	m.mu.Lock()
 	m.sessions[s.id] = s
 	m.mu.Unlock()
+}
+
+// fetchCoreGeneration returns the core epoch the connection talks to, or zero
+// when the core does not report one (session-metadata v1). It consumes the
+// reply and must run before any other request on the connection.
+func fetchCoreGeneration(conn *client.Conn) uint64 {
+	if conn.Supports(protocol.FeatureSessionMetadata) < 2 {
+		return 0
+	}
+	if err := conn.Send(&protocol.ListSessionMeta{}); err != nil {
+		return 0
+	}
+	for i := 0; i < 8; i++ {
+		msg, err := conn.Read()
+		if err != nil {
+			return 0
+		}
+		switch r := msg.(type) {
+		case *protocol.SessionMetaList:
+			return r.CoreGeneration
+		case *protocol.Error:
+			return 0
+		}
+	}
+	return 0
+}
+
+// checkEpoch refuses an id that was learned under a different core epoch:
+// ids are per-epoch counters, so after a core restart the same number can
+// name an unrelated session.
+func (m *Manager) checkEpoch(id protocol.SessionID, gen uint64) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if seen, ok := m.idsSeen[id]; ok && seen != gen {
+		return fmt.Errorf("control: session %d was listed before the core restarted; list sessions again", id)
+	}
+	return nil
+}
+
+// noteEpoch records the epoch an id came from and forgets ids from older
+// epochs, which can no longer be reached anyway.
+func (m *Manager) noteEpoch(id protocol.SessionID, gen uint64) {
+	if gen == 0 {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for i, seen := range m.idsSeen {
+		if seen != gen {
+			delete(m.idsSeen, i)
+		}
+	}
+	m.idsSeen[id] = gen
 }
 
 func (m *Manager) remove(id protocol.SessionID) {

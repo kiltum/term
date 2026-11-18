@@ -74,11 +74,15 @@ func Run(rw io.ReadWriter) error {
 	var (
 		interest atomic.Bool
 		gen      atomic.Uint64
+		pendGen  atomic.Uint64
 		nextReq  atomic.Uint64
 		stop     = make(chan struct{})
+		snapReq  = make(chan struct{}, 1)
 		stopOnce sync.Once
 	)
 	gen.Store(1)
+	// pendingSnapshot returns and clears a requested snapshot generation.
+	pendingSnapshot := func() uint64 { return pendGen.Swap(0) }
 	stopWorker := func() {
 		stopOnce.Do(func() {
 			close(stop)
@@ -114,16 +118,15 @@ func Run(rw io.ReadWriter) error {
 					_ = send(&protocol.WorkerError{Code: protocol.CodeInternal, Message: err.Error()})
 				}
 			case *protocol.WorkerSnapshotRequest:
-				gen.Store(m.Generation)
-				f := p.TakeFrame(true)
-				if err := send(f.WorkerFull(m.Generation)); err != nil {
-					stopWorker()
-					return
-				}
-				if err := sendEvents(send, f, &nextReq); err != nil {
-					slog.Debug("worker snapshot events", "err", err)
-					stopWorker()
-					return
+				// The reply is captured and sent by the output loop below:
+				// one goroutine serializes capture with send, so wire order
+				// equals capture order and a full snapshot can never be
+				// followed on the wire by an older damage frame that the
+				// client would accept against the new generation.
+				pendGen.Store(m.Generation)
+				select {
+				case snapReq <- struct{}{}:
+				default:
 				}
 			case *protocol.WorkerHistoryRequest:
 				h, err := p.TakeHistory(int(m.First), int(m.Count))
@@ -154,7 +157,8 @@ func Run(rw io.ReadWriter) error {
 		}
 	}()
 
-	// Output: coalesced damage and state, plus side-effect events.
+	// Output: coalesced damage and state, plus side-effect events. Snapshot
+	// requests are serviced here too so one goroutine orders every frame.
 	for {
 		select {
 		case <-stop:
@@ -169,6 +173,22 @@ func Run(rw io.ReadWriter) error {
 			status, signal := exitStatus(p.Err())
 			_ = send(&protocol.WorkerExit{PaneID: init.PaneID, Status: status, Signal: signal})
 			return nil
+		case <-snapReq:
+			g := pendingSnapshot()
+			if g == 0 {
+				continue
+			}
+			gen.Store(g)
+			f := p.TakeFrame(true)
+			if err := send(f.WorkerFull(g)); err != nil {
+				stopWorker()
+				return err
+			}
+			if err := sendEvents(send, f, &nextReq); err != nil {
+				slog.Debug("worker snapshot events", "err", err)
+				stopWorker()
+				return err
+			}
 		case <-p.Damage():
 			f := p.TakeFrame(false)
 			g := gen.Load()

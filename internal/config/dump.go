@@ -83,7 +83,9 @@ func Dump(c Config) string {
 	value(&b, c.LineHeight != defaults.LineHeight, "line-height = %s", float(c.LineHeight))
 	b.WriteString("\n")
 
-	b.WriteString("# Lines kept in scrollback (0 disables scrollback).\n")
+	b.WriteString("# Lines kept in scrollback (0 disables scrollback). Each line retains full\n")
+	b.WriteString("# cells, so 100000 lines on a 200-column pane uses roughly 900 MB of memory\n")
+	b.WriteString("# per pane; the default is far cheaper.\n")
 	value(&b, c.Scrollback != defaults.Scrollback, "scrollback = %d", c.Scrollback)
 	b.WriteString("\n")
 

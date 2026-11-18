@@ -228,7 +228,8 @@ func (s *Server) createSession(ctx context.Context, _ *sdk.CallToolRequest, args
 		req.Env = env
 	}
 	if args.Cols > 0 || args.Rows > 0 {
-		req.Grid = protocol.GridSize{Cols: uint16(max(1, args.Cols)), Rows: uint16(max(1, args.Rows))}
+		// Zero means unset; the core defaults and clamps each side.
+		req.Grid = protocol.GridSize{Cols: uint16(args.Cols), Rows: uint16(args.Rows)}
 	}
 	slog.Info("mcp: create session", "name_len", len(req.Name), "command", req.Command != "", "argv", req.Args != nil)
 	sess, err := s.manager().Create(ctx, req)
@@ -254,8 +255,8 @@ func (s *Server) listPanes(ctx context.Context, _ *sdk.CallToolRequest, args ses
 }
 
 func (s *Server) send(ctx context.Context, _ *sdk.CallToolRequest, args sendArgs) (*sdk.CallToolResult, any, error) {
-	if args.Text == "" && len(args.Keys) == 0 {
-		return nil, nil, fmt.Errorf("text or keys is required")
+	if args.Text == "" && len(args.Keys) == 0 && !args.Enter {
+		return nil, nil, fmt.Errorf("text, keys or enter is required")
 	}
 	sess, err := s.sessionFor(ctx, protocol.SessionID(args.SessionID), true)
 	if err != nil {

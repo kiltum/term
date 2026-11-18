@@ -748,8 +748,10 @@ func (c Config) Validate() error {
 		c.LineHeight < 0.5 || c.LineHeight > 3 {
 		return fmt.Errorf("config: line-height must be a finite number between 0.5 and 3, got %g", c.LineHeight)
 	}
-	if c.Scrollback < 0 || c.Scrollback > 1_000_000 {
-		return fmt.Errorf("config: scrollback must be between 0 and 1000000, got %d", c.Scrollback)
+	if c.Scrollback < 0 || c.Scrollback > 100_000 {
+		// Lines hold full cells (~44 B each), so the cap is memory-honest: at
+		// 100k lines a 200-column pane retains roughly 900 MB in the worker.
+		return fmt.Errorf("config: scrollback must be between 0 and 100000, got %d", c.Scrollback)
 	}
 	if math.IsNaN(c.ScrollMultiplier) || math.IsInf(c.ScrollMultiplier, 0) ||
 		c.ScrollMultiplier < 0.1 || c.ScrollMultiplier > 100 {

@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/kiltum/term/internal/client"
 	"github.com/kiltum/term/internal/policy"
@@ -86,8 +87,11 @@ func Rename(args []string) error {
 	return renameOn(conn, id, name)
 }
 
-// renameOn sends the rename and waits for the core's confirmation.
+// renameOn sends the rename and waits for the core's confirmation. The whole
+// exchange is deadline-bounded so a wedged core cannot hang the CLI.
 func renameOn(conn *client.Conn, id protocol.SessionID, name string) error {
+	defer conn.SetDeadline(time.Time{})
+	conn.SetDeadline(time.Now().Add(10 * time.Second))
 	if conn.Supports(protocol.FeatureSessionMetadata) == 0 {
 		return errors.New("this core does not support renaming sessions")
 	}

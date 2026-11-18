@@ -45,7 +45,9 @@
 # Cell height multiplier applied to the font's natural line height.
 # line-height = 1.0
 
-# Lines kept in scrollback (0 disables scrollback).
+# Lines kept in scrollback (0 disables scrollback). Each line retains full
+# cells, so 100000 lines on a 200-column pane uses roughly 900 MB of memory
+# per pane; the default is far cheaper.
 # scrollback = 10000
 
 # Lines scrolled per wheel notch when the application is not using

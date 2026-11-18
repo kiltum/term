@@ -4,6 +4,8 @@
 package server
 
 import (
+	"crypto/rand"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -19,6 +21,9 @@ import (
 	"github.com/kiltum/term/internal/protocol"
 	"github.com/kiltum/term/internal/transport"
 )
+
+// crand is an alias so the mint above reads clearly.
+var crand = rand.Reader
 
 // Options configures the local core server.
 type Options struct {
@@ -68,6 +73,8 @@ type Server struct {
 	program    map[core.PaneID]map[string]protocol.ProgramStatus
 	programSeq map[core.PaneID]uint64
 	paneMeta   map[core.PaneID]paneMeta
+	// generation identifies this core epoch (random per Start).
+	generation uint64
 	// sessionConfigs holds a per-session worker config created through
 	// CREATE_SESSION_EX; sessions without an entry use opts.Session.
 	sessionConfigs map[core.SessionID]protocol.WorkerSessionConfig
@@ -100,11 +107,20 @@ func Start(opts Options) (*Server, error) {
 	if opts.CoreVersion == "" {
 		opts.CoreVersion = "dev"
 	}
+	// The generation identifies this core epoch. Session ids are per-epoch
+	// counters, so a client that keeps ids across a restart needs it to tell
+	// epochs apart (see SESSION_META_LIST, session-metadata v2).
+	gen, err := coreGeneration()
+	if err != nil {
+		_ = lock.Close()
+		return nil, err
+	}
 	s := &Server{
 		opts:           opts,
 		ws:             core.NewWorkspace(),
 		ln:             ln,
 		lock:           lock,
+		generation:     gen,
 		conns:          make(map[protocol.ClientID]*clientConn),
 		done:           make(chan struct{}),
 		workers:        make(map[core.PaneID]*workerSlot),
@@ -128,9 +144,24 @@ func coreFeatures() []protocol.Feature {
 		{Name: protocol.FeatureObserverClient, Version: 1},
 		{Name: protocol.FeatureSessionConfig, Version: 1},
 		{Name: protocol.FeatureInlineImages, Version: 1},
-		{Name: protocol.FeatureSessionMetadata, Version: 1},
+		// Version 2 adds SESSION_META_LIST's trailing core generation, which
+		// lets control clients detect an id from a previous core epoch.
+		{Name: protocol.FeatureSessionMetadata, Version: 2},
 		{Name: protocol.FeatureProgramStatus, Version: 1},
 	}
+}
+
+// coreGeneration mints a non-zero random epoch identifier.
+func coreGeneration() (uint64, error) {
+	var b [8]byte
+	if _, err := crand.Read(b[:]); err != nil {
+		return 0, fmt.Errorf("server: core generation: %w", err)
+	}
+	gen := binary.LittleEndian.Uint64(b[:])
+	if gen == 0 {
+		gen = 1
+	}
+	return gen, nil
 }
 
 // Done closes when the server has shut down.
@@ -335,6 +366,10 @@ func (c *clientConn) writeLoop() {
 			err := c.w.WriteMessage(m)
 			c.pending.Add(-1)
 			if err != nil {
+				// A frame that cannot be encoded (e.g. a malformed worker
+				// snapshot) drops this client; log it so the cause is not a
+				// mystery EOF on the other side.
+				slog.Debug("core client write", "type", m.Type(), "err", err)
 				_ = c.Close()
 				return
 			}
@@ -385,6 +420,13 @@ func (c *clientConn) allows(name string) bool {
 	defer c.mu.RUnlock()
 	_, ok := c.features[name]
 	return ok
+}
+
+// featureVersion returns the version of name this client advertised, or zero.
+func (c *clientConn) featureVersion(name string) uint16 {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.features[name]
 }
 
 func (c *clientConn) attachment() (protocol.SessionID, core.ClientID, protocol.AttachMode) {

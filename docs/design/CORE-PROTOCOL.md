@@ -159,7 +159,7 @@ change gets a new name or a new major.
 | `observer-client` | client → core | 1.0 (implemented) | attach mode observer, read-only snapshots |
 | `session-config` | client → core | 1.0 (implemented) | `CREATE_SESSION_EX`, per-session worker config |
 | `inline-images` | core → client | 1.0 (implemented) | `EVENT` kind image: inline put/delete/move/frame/animate/virtual payloads |
-| `session-metadata` | both | 1.1 (implemented) | `LIST_SESSION_META`/`SESSION_META_LIST`, `RENAME_SESSION`/`SESSION_RENAMED`; active-pane title, working directory and bounded preview |
+| `session-metadata` | both | 1.1 (implemented) | `LIST_SESSION_META`/`SESSION_META_LIST`, `RENAME_SESSION`/`SESSION_RENAMED`; active-pane title, working directory and bounded preview. Feature version 2 appends a trailing `u64 core_generation` to `SESSION_META_LIST` so control clients can detect ids from a previous core epoch (session ids are per-epoch counters); a v1 payload carries none and v1 decoders reject trailing bytes, so the core gates the field on the negotiated feature version |
 | `program-status` | both | 1.2 (implemented) | OSC 7501 `PANE_PROGRAM`/`SESSION_PROGRAM_LIST` full-state messages and aggregates |
 | `agent-status` | core → client | reserved | unused placeholder from the 1.0 baseline; superseded by `program-status`, kept so the baseline event kind stays stable |
 | `file-transfer` | both | 1.2 (planned) | transfer commands and data frames |
@@ -270,7 +270,7 @@ Core → client:
 | `EVENT` | pane_id, kind, payload | title/bell/notify/clipboard/OSC50/OSC22/image/cwd (program status uses `PANE_PROGRAM`) |
 | `POLICY_REQUEST` | request_id, kind, payload | to controller; timeout enforced |
 | `SESSION_CLOSED` | session_id, reason | client closes window or shows empty state |
-| `SESSION_META_LIST` | entries | feature `session-metadata`: reply to `LIST_SESSION_META`; each entry carries the summary plus active pane id, sanitized title, display directory and optional preview |
+| `SESSION_META_LIST` | entries (+ trailing `core_generation` u64 at `session-metadata` v2) | feature `session-metadata`: reply to `LIST_SESSION_META`; each entry carries the summary plus active pane id, sanitized title, display directory and optional preview. The trailing generation (omitted at v1) identifies the core epoch; a zero means unknown and the epoch guard is disabled |
 | `SESSION_RENAMED` | session_id, name | feature `session-metadata`: broadcast to every client that negotiated the feature, so open pickers and listings update |
 | `SESSION_PROGRAM_LIST` | entries | feature `program-status`: reply to `LIST_SESSION_PROGRAM`; each entry carries a session id, whether any record exists, the most urgent state/kind/app/title/msg and counts by state |
 | `PANE_PROGRAM` | pane_id, seq, records | feature `program-status`: replaces a pane's complete OSC 7501 record set. `seq` is a monotonic per-pane core counter; a client ignores a state whose seq is older than the last one it applied, so attach replay cannot resurrect a cleared record. |

@@ -92,7 +92,8 @@ func ctlNew(args []string) error {
 	req.Name = *name
 	req.Dir = *cwd
 	req.Scrollback = uint32(*scrollback)
-	req.Grid = protocol.GridSize{Cols: uint16(max(1, *cols)), Rows: uint16(max(1, *rows))}
+	// Zero means unset; the core defaults and clamps each side.
+	req.Grid = protocol.GridSize{Cols: uint16(*cols), Rows: uint16(*rows)}
 	req.CellPx = protocol.CellSize{W: 8, H: 16}
 	switch {
 	case *shell != "" && len(argv) > 0:

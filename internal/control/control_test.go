@@ -24,6 +24,7 @@ type fakeWorker struct {
 	mu     sync.Mutex
 	input  []byte
 	config protocol.WorkerSessionConfig
+	grid   protocol.GridSize
 	once   sync.Once
 }
 
@@ -36,6 +37,7 @@ func (w *fakeWorker) Send(msg protocol.Message) error {
 	case *protocol.WorkerInit:
 		w.mu.Lock()
 		w.config = m.Config
+		w.grid = m.Grid
 		w.mu.Unlock()
 		w.push(&protocol.WorkerReady{PaneID: m.PaneID, Major: protocol.MajorVersion, Minor: protocol.MinorVersion})
 		w.push(fullFrame(m.PaneID))
@@ -233,4 +235,29 @@ func waitFor(t *testing.T, cond func() bool, what string) {
 		time.Sleep(5 * time.Millisecond)
 	}
 	t.Fatalf("timed out waiting for %s", what)
+}
+
+// TestCreateGridClampedAndDefaulted pins create-vs-resize consistency: an
+// oversized dimension clamps instead of wrapping uint16, and a one-sided
+// grid keeps the other side's default instead of collapsing to 1.
+func TestCreateGridClampedAndDefaulted(t *testing.T) {
+	path, worker := startControlCore(t)
+	ctx := context.Background()
+	mgr := NewManager(path)
+
+	sess, err := mgr.Create(ctx, CreateRequest{Name: "wide", Command: "true", Grid: protocol.GridSize{Cols: 4464}})
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	defer func() { _ = sess.Close() }()
+	w := worker()
+	if w == nil {
+		t.Fatal("worker was not started")
+	}
+	w.mu.Lock()
+	grid := w.grid
+	w.mu.Unlock()
+	if grid.Cols != 1000 || grid.Rows != 24 {
+		t.Fatalf("grid = %dx%d, want 1000x24 (clamped cols, default rows)", grid.Cols, grid.Rows)
+	}
 }

@@ -131,6 +131,18 @@ func (c *Conn) Negotiated() protocol.Negotiated {
 	return c.negotiated
 }
 
+// SetDeadline bounds the next read and write on the underlying connection, so
+// a wedged peer cannot hang a CLI or MCP call forever. Zero clears it. It
+// returns false when the transport has no deadline support.
+func (c *Conn) SetDeadline(t time.Time) bool {
+	d, ok := c.conn.(interface{ SetDeadline(time.Time) error })
+	if !ok {
+		return false
+	}
+	_ = d.SetDeadline(t)
+	return true
+}
+
 // ClientID returns the id assigned by the core.
 func (c *Conn) ClientID() protocol.ClientID {
 	c.mu.RLock()
