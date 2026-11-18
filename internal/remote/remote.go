@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"os/exec"
 	"strconv"
 	"strings"
@@ -62,6 +63,35 @@ func Connect(ctx context.Context, target Target, hello protocol.Hello) (*client.
 	return conn, nil
 }
 
+// mayPrompt reports whether ssh may ask the user for a password, one-time
+// code or host-key confirmation. A child ssh inherits our controlling
+// terminal, and ssh writes its prompts to /dev/tty directly, so the protocol
+// stream on stdout stays clean. Without a terminal, BatchMode fails fast
+// instead of hanging on a prompt nobody can answer.
+var mayPrompt = hasControllingTTY
+
+func hasControllingTTY() bool {
+	f, err := os.OpenFile("/dev/tty", os.O_RDWR, 0)
+	if err != nil {
+		return false
+	}
+	_ = f.Close()
+	return true
+}
+
+// connectionArgs builds the ssh arguments that do not depend on the remote
+// command. prompts controls BatchMode.
+func connectionArgs(target Target, prompts bool) []string {
+	args := []string{"-T", "-o", "ConnectTimeout=10"}
+	if !prompts {
+		args = append(args, "-o", "BatchMode=yes")
+	}
+	if target.Port > 0 {
+		args = append(args, "-p", strconv.Itoa(target.Port))
+	}
+	return append(args, target.SSHArgs...)
+}
+
 // Open starts ssh and returns the raw tunnel stream after the marker. Callers
 // usually use Connect instead.
 func Open(ctx context.Context, target Target) (io.ReadWriteCloser, error) {
@@ -69,7 +99,7 @@ func Open(ctx context.Context, target Target) (io.ReadWriteCloser, error) {
 		return nil, errors.New("remote: empty ssh host")
 	}
 	if strings.HasPrefix(target.Host, "-") {
-		return nil, fmt.Errorf("remote: invalid ssh host %q", target.Host)
+		return nil, fmt.Errorf("remote: invalid ssh host %q: put ssh flags (like -J) before --ssh, or use --ssh=host", target.Host)
 	}
 	term := target.Term
 	if term == "" {
@@ -88,11 +118,8 @@ func Open(ctx context.Context, target Target) (io.ReadWriteCloser, error) {
 		}
 		remoteCmd = shellJoin(env...)
 	}
-	args := []string{"-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10"}
-	if target.Port > 0 {
-		args = append(args, "-p", strconv.Itoa(target.Port))
-	}
-	args = append(args, target.SSHArgs...)
+	prompts := mayPrompt()
+	args := connectionArgs(target, prompts)
 	args = append(args, target.Host, remoteCmd)
 
 	cmd := exec.CommandContext(ctx, "ssh", args...)
@@ -126,6 +153,16 @@ func Open(ctx context.Context, target Target) (io.ReadWriteCloser, error) {
 		_ = cmd.Process.Kill()
 		_ = cmd.Wait()
 		detail := strings.TrimSpace(policy.SanitizeText(stderr.String(), 512))
+		if !prompts {
+			// No controlling terminal: ssh could not show its password,
+			// one-time-code or host-key prompts. Say so instead of leaving a
+			// bare "Permission denied".
+			if detail != "" {
+				detail += " (no terminal for ssh prompts; use a key or ssh-agent, or run from a terminal)"
+			} else {
+				detail = "no terminal for ssh prompts; use a key or ssh-agent, or run from a terminal"
+			}
+		}
 		if detail != "" {
 			return nil, fmt.Errorf("remote: %w: %s", err, detail)
 		}

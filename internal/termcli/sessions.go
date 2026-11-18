@@ -42,6 +42,7 @@ func List(args []string) error {
 	asJSON := fs.Bool("json", false, "print JSON")
 	sshHost := fs.String("ssh", "", "list sessions on a remote host over SSH")
 	sshPort := fs.Int("ssh-port", 0, "remote SSH port (0 = ssh config)")
+	jump := fs.String("J", "", "ssh ProxyJump host(s), like ssh -J")
 	remoteTerm := fs.String("remote-term", "term-headless", "remote headless executable or path")
 	remoteConfig := fs.String("remote-config", "", "remote core config path")
 	var sshArgs stringListFlag
@@ -50,6 +51,12 @@ func List(args []string) error {
 	fs.Var(&sshEnv, "ssh-env", "remote environment KEY=VALUE (repeatable)")
 	if err := fs.Parse(args); err != nil {
 		return err
+	}
+	if *jump != "" {
+		sshArgs = append([]string{"-J", *jump}, sshArgs...)
+	}
+	if strings.HasPrefix(*sshHost, "-") {
+		return fmt.Errorf("--ssh needs the host right after it (got %q); put ssh flags like -J before --ssh, or use --ssh=host", *sshHost)
 	}
 	if fs.NArg() != 0 {
 		return fmt.Errorf("unexpected argument %q", fs.Arg(0))

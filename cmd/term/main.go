@@ -131,6 +131,7 @@ func main() {
 	listThemes := flag.Bool("list-themes", false, "list the embedded theme names and exit")
 	sshHost := flag.String("ssh", "", "attach to a core on a remote host over SSH")
 	sshPort := flag.Int("ssh-port", 0, "remote SSH port (0 = ssh config)")
+	jump := flag.String("J", "", "ssh ProxyJump host(s), like ssh -J")
 	remoteTerm := flag.String("remote-term", "term-headless", "remote headless executable or path")
 	remoteConfig := flag.String("remote-config", "", "remote core config path")
 	var sshArgs stringListFlag
@@ -177,6 +178,13 @@ func main() {
 	if remoteMode && *execCmd != "" {
 		fmt.Fprintln(os.Stderr, "term: -e cannot be combined with --ssh")
 		os.Exit(1)
+	}
+	if *jump != "" {
+		sshArgs = append([]string{"-J", *jump}, sshArgs...)
+	}
+	if strings.HasPrefix(*sshHost, "-") {
+		fmt.Fprintf(os.Stderr, "term: --ssh needs the host right after it (got %q); put ssh flags like -J before --ssh, or use --ssh=host\n", *sshHost)
+		os.Exit(2)
 	}
 	if flag.NArg() > 0 {
 		// `term attach --ssh host 3` and `term --ssh host 3` put the session id

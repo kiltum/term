@@ -16,9 +16,14 @@ Usage:
   term [--ssh host] [id]    attach to a remote core over SSH
   term attach [--ssh host] [session-id]
                             attach a window to a live local or remote session
-  term ls [--json]          list live sessions with their names and titles
+  term ls [--ssh host]      list live sessions with their names and titles
   term rename [--ssh host] <id> <name>
                             give a session a display name
+
+  With --ssh, ssh flags go before it: term ls -J jump --ssh user@host.
+  ssh may prompt for a password, one-time code or host key when a terminal
+  is available; scripts should use ssh keys, or pass
+  --ssh-arg "-o BatchMode=yes" (as --ssh-arg=-o --ssh-arg=BatchMode=yes).
   term ctl <command>        headless control CLI (see: term ctl help)
   term mcp                  stdio MCP server for local agents
   term icat [flags] <image>...  display images/GIFs inline

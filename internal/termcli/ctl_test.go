@@ -3,6 +3,7 @@ package termcli
 import (
 	"flag"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -26,5 +27,14 @@ func TestParseCtlArgs(t *testing.T) {
 	}
 	if !*force {
 		t.Fatal("force flag was not applied")
+	}
+}
+
+// TestSSHFlagOrderingHint pins the guidance for the flag-after---ssh mistake:
+// --ssh consumes its host argument, so "-J" must precede it.
+func TestSSHFlagOrderingHint(t *testing.T) {
+	err := List([]string{"--ssh", "-J", "host"})
+	if err == nil || !strings.Contains(err.Error(), "before --ssh") {
+		t.Fatalf("List error = %v, want the ordering hint", err)
 	}
 }

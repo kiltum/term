@@ -115,3 +115,14 @@ Costs and follow-ups:
   return later for multiplexing or Windows.
 - **Binary TERM-IPC smuggled through a PTY escape channel.** Rejected: fragile
   line-discipline handling, high overhead and an untrusted-output trigger.
+
+## Amendment 2026-11-18: interactive authentication
+
+`BatchMode=yes` is now added only when the process has no controlling
+terminal. With a terminal available, ssh may prompt for a password, one-time
+code or host-key confirmation; ssh writes those prompts to `/dev/tty`, so the
+TERM-IPC stream on stdout is unaffected. Without a terminal the old fail-fast
+behavior stays and the error says why. Scripts that want the old strictness
+pass `--ssh-arg=-o --ssh-arg=BatchMode=yes`. `-J` (ProxyJump) is a first-class
+flag on `term ls`/`attach`/`rename`; ssh flags must precede `--ssh` because
+`--ssh` consumes its host argument.

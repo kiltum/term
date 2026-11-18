@@ -44,3 +44,21 @@ func TestWaitPreambleEnforcesByteLimit(t *testing.T) {
 		t.Fatalf("error = %v, want the byte-limit error", err)
 	}
 }
+
+// TestConnectionArgsBatchMode pins the auth behavior: with a terminal ssh may
+// prompt (password, one-time code, host key); without one it must fail fast.
+func TestConnectionArgsBatchMode(t *testing.T) {
+	target := Target{Host: "h", Port: 2222, SSHArgs: []string{"-J", "jump"}}
+	withPrompts := connectionArgs(target, true)
+	joined := strings.Join(withPrompts, " ")
+	if strings.Contains(joined, "BatchMode") {
+		t.Fatalf("prompting args carry BatchMode: %v", withPrompts)
+	}
+	if !strings.Contains(joined, "-p 2222") || !strings.Contains(joined, "-J jump") {
+		t.Fatalf("args lost port or jump: %v", withPrompts)
+	}
+	noPrompts := connectionArgs(target, false)
+	if !strings.Contains(strings.Join(noPrompts, " "), "-o BatchMode=yes") {
+		t.Fatalf("non-interactive args lack BatchMode: %v", noPrompts)
+	}
+}

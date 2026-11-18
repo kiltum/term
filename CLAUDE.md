@@ -181,11 +181,16 @@ Run flags: `-e <command>`, `-config <path>`, `-font-size <sp>`;
   `cmd+alt+r` and SIGHUP rebuild fonts, theme, padding, opacity, background,
   tab bar, keybindings and policy without restarting sessions. The core does
   not yet push session/worker settings (scrollback, shell/env for new panes).
-- Remote attach uses the user's ssh in batch mode
-  (`ssh -T -o BatchMode=yes host term-headless __remote-proxy` by default); the proxy only copies
-  bytes to the remote core socket after the `TERM-REMOTE/1` marker. Never add a
-  network listener or weaken known_hosts; keys/agent and host-key acceptance
-  are prerequisites. Each window opens its own ssh until multiplexing lands.
+- Remote attach uses the user's ssh
+  (`ssh -T host term-headless __remote-proxy`); the proxy only copies
+  bytes to the remote core socket after the `TERM-REMOTE/1` marker. ssh may
+  prompt for a password, one-time code or host-key confirmation when the
+  process has a controlling terminal (prompts go to /dev/tty, so the protocol
+  stream stays clean); without one, `-o BatchMode=yes` is added and auth
+  failure reports that no terminal is available. `-J jump` works on
+  `term ls`/`attach`/`rename`, with other flags via `--ssh-arg`. Never add a
+  network listener or weaken known_hosts. Each window opens its own ssh until
+  multiplexing lands.
 - Control clients obey the one-controller rule: a session has one writer.
   `term ctl`/`term mcp` write only to sessions they created or explicitly
   control; attaching to a UI-owned session is observer-only. `CREATE_SESSION_EX`
