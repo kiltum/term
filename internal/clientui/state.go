@@ -279,6 +279,10 @@ type pasteDecision struct {
 type pasteAsk struct {
 	pane protocol.PaneID
 	data []byte
+	// truncated reports that the paste was cut at the configured size limit,
+	// so the dialog can say the tail will be lost instead of claiming the
+	// payload contains control characters.
+	truncated bool
 }
 
 // imagePlacement is one decoded inline image. row is monotonic (scrollback

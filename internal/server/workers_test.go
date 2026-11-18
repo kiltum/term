@@ -331,3 +331,19 @@ func TestStopWorkerWaitsForGracefulExit(t *testing.T) {
 	w.exit()
 	readUntil[*protocol.SessionClosed](t, c)
 }
+
+// TestSessionConfigScrollbackClamped pins the memory guard on client-supplied
+// configs: an oversized scrollback from ctl/MCP must be capped like the
+// config file, or a worker retains gigabytes.
+func TestSessionConfigScrollbackClamped(t *testing.T) {
+	s := &Server{opts: Options{Session: protocol.WorkerSessionConfig{Name: "/bin/sh", Scrollback: 1000}}}
+	got := s.resolveSessionConfig(&protocol.WorkerSessionConfig{Scrollback: 5_000_000})
+	if got.Scrollback != 100_000 {
+		t.Fatalf("scrollback = %d, want capped at 100000", got.Scrollback)
+	}
+	// A zero override still inherits the configured value.
+	got = s.resolveSessionConfig(&protocol.WorkerSessionConfig{})
+	if got.Scrollback != 1000 {
+		t.Fatalf("inherited scrollback = %d, want 1000", got.Scrollback)
+	}
+}

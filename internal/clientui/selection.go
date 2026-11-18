@@ -191,7 +191,7 @@ func (st *clientState) deliverPaste(p *paneState, data []byte, truncated bool) {
 		return
 	}
 	if st.pasteNeedsConfirm(data, truncated) {
-		st.queuePasteAsk(p, data)
+		st.queuePasteAsk(p, data, truncated)
 		return
 	}
 	st.writePaste(p, data)
@@ -216,8 +216,8 @@ func (st *clientState) writePaste(p *paneState, data []byte) {
 // queuePasteAsk remembers the newest unconfirmed paste and shows one confirm
 // dialog at a time; a second paste while a dialog is open replaces the older
 // pending ask instead of being discarded.
-func (st *clientState) queuePasteAsk(p *paneState, data []byte) {
-	st.pasteAsk = &pasteAsk{pane: p.id, data: data}
+func (st *clientState) queuePasteAsk(p *paneState, data []byte, truncated bool) {
+	st.pasteAsk = &pasteAsk{pane: p.id, data: data, truncated: truncated}
 	if st.pasteBusy {
 		return
 	}
@@ -236,6 +236,9 @@ func (st *clientState) startPasteAsk() {
 		label = "term"
 	}
 	msg := fmt.Sprintf("Paste %d bytes containing newlines or control characters?", len(ask.data))
+	if ask.truncated {
+		msg = fmt.Sprintf("Paste the first %d bytes? The clipboard is larger than the paste limit, so the rest will be lost.", len(ask.data))
+	}
 	go func() {
 		ok, _ := platform.Default().Confirm(label+" — paste", msg)
 		select {

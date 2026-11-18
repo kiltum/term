@@ -645,6 +645,11 @@ func (s *Server) resolveSessionConfig(cfg *protocol.WorkerSessionConfig) protoco
 	if out.Scrollback == 0 {
 		out.Scrollback = base.Scrollback
 	}
+	// Client-supplied configs (ctl, MCP) bypass config validation; cap here so
+	// scrollback cannot grow a worker to gigabytes. Lines store full cells.
+	if out.Scrollback > 100_000 {
+		out.Scrollback = 100_000
+	}
 	return out
 }
 
