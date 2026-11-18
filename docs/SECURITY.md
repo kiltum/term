@@ -190,7 +190,12 @@ socket and same-UID peer check.
 - The MCP adapter writes only to sessions it controls. Destructive tools
   (`term_close_session`) are named as such and are not retried automatically.
 - MCP write/resize/close calls log the session, pane and byte/key counts to
-  stderr; the text itself is never logged. Text may still contain secrets, so
+  stderr; the text itself is never logged. Renaming logs the session id and
+  name length only.
+- Session titles, directories and previews are terminal state and may contain
+  secrets. They are cached in memory by the core, bounded and sanitized, and
+  never persisted. Renaming a session changes metadata only and cannot touch a
+  pane. Text may still contain secrets, so
   captured scrollback is bounded but not redacted; agents must treat it as
   sensitive.
 - No terminal output can invoke a control command or create/close a session.

@@ -14,10 +14,12 @@ import (
 // error prefixes local.
 func runCtl(args []string) error                          { return termcli.Ctl(args) }
 func runList(args []string) error                         { return termcli.List(args) }
+func runRename(args []string) error                       { return termcli.Rename(args) }
 func runMCP(args []string) error                          { return termcli.MCP(args) }
 func parseSessionID(s string) (protocol.SessionID, error) { return termcli.ParseSessionID(s) }
 func ctlUsage(w io.Writer)                                { termcli.CtlUsage(w) }
 func mcpUsage(w io.Writer)                                { termcli.MCPUsage(w) }
+func renameUsage(w io.Writer)                             { termcli.RenameUsage(w) }
 
 // envFlags collects a repeatable KEY=VALUE flag for --ssh-env.
 type envFlags []string

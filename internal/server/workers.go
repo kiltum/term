@@ -114,13 +114,18 @@ func (s *Server) readWorker(slot *workerSlot) {
 		case *protocol.WorkerError:
 			slog.Debug("worker error", "pane", slot.pane, "message", m.Message)
 		case *protocol.WorkerFull:
+			s.cachePaneMeta(slot.pane, m.Snapshot.State)
 			s.broadcastToPane(slot.pane, &protocol.PaneFull{PaneID: m.PaneID, Snapshot: m.Snapshot})
 		case *protocol.WorkerDamage:
+			s.cachePaneMeta(slot.pane, m.Damage.State)
 			s.broadcastToPane(slot.pane, &protocol.PaneDamageUpdate{PaneID: m.PaneID, Damage: m.Damage})
 		case *protocol.WorkerState:
+			s.cachePaneMeta(slot.pane, m.State)
 			s.broadcastToPane(slot.pane, &protocol.PaneStateUpdate{PaneID: m.PaneID, Generation: m.Generation, State: m.State})
 		case *protocol.WorkerRows:
 			s.historyReply(slot.pane, m)
+		case *protocol.WorkerPreview:
+			s.previewReply(m)
 		case *protocol.WorkerEvent:
 			s.workerEvent(slot.pane, m.Event)
 		}
@@ -309,9 +314,7 @@ func (s *Server) workerEvent(pane core.PaneID, ev protocol.PaneEvent) {
 		_ = target.send(&protocol.PolicyRequest{RequestID: id, Event: ev})
 		return
 	}
-	if ev.Kind == protocol.EventTitle {
-		_ = s.ws.SetPaneTitle(pane, ev.Text)
-	}
+	s.cachePaneEvent(pane, ev)
 	s.broadcastToPane(pane, &protocol.Event{PaneID: protocol.PaneID(pane), Event: ev})
 }
 

@@ -380,15 +380,33 @@ func (st *clientState) closeTabFace() {
 		_ = st.tabFace.face.Close()
 	}
 	st.tabFace = tabFaceCache{}
+	if st.previewFace.face != nil {
+		_ = st.previewFace.face.Close()
+	}
+	st.previewFace = tabFaceCache{}
 }
 
 // ensureTabFace parses the configured tab-bar font at px device pixels. A nil
 // face means tabs render without labels but the strip chrome still draws.
 func (st *clientState) ensureTabFace(px int) font.Face {
-	if st.tabFace.face != nil && st.tabFace.px == px {
-		return st.tabFace.face
+	return st.ensureUIFace(&st.tabFace, px)
+}
+
+// ensurePreviewFace parses the same family at a smaller size for picker
+// previews. It uses its own cache so alternating with the tab face does not
+// rebuild both every frame.
+func (st *clientState) ensurePreviewFace(px int) font.Face {
+	return st.ensureUIFace(&st.previewFace, px)
+}
+
+func (st *clientState) ensureUIFace(cache *tabFaceCache, px int) font.Face {
+	if cache.face != nil && cache.px == px {
+		return cache.face
 	}
-	st.closeTabFace()
+	if cache.face != nil {
+		_ = cache.face.Close()
+	}
+	*cache = tabFaceCache{}
 	data := st.opts.TabBar.FontData
 	var (
 		f   *opentype.Font
@@ -409,7 +427,7 @@ func (st *clientState) ensureTabFace(px int) font.Face {
 		}
 	}
 	if err != nil {
-		slog.Warn("clientui: tab bar font", "err", err)
+		slog.Warn("clientui: UI font", "err", err)
 		return nil
 	}
 	face, err := opentype.NewFace(f, &opentype.FaceOptions{
@@ -418,10 +436,10 @@ func (st *clientState) ensureTabFace(px int) font.Face {
 		Hinting: font.HintingFull,
 	})
 	if err != nil {
-		slog.Warn("clientui: tab bar font face", "err", err)
+		slog.Warn("clientui: UI font face", "err", err)
 		return nil
 	}
-	st.tabFace = tabFaceCache{face: face, font: f, px: px}
+	*cache = tabFaceCache{face: face, font: f, px: px}
 	return face
 }
 

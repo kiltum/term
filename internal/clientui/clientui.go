@@ -108,8 +108,8 @@ func Run(opts Options) error {
 		// With several sessions to choose from, let the user pick instead of
 		// silently attaching to the newest free one. One session (or none)
 		// keeps the direct attach/create path.
-		if sessions, err := m.listSessions(); err == nil && len(sessions) >= 2 {
-			m.openPicker(sessions)
+		if sessions, meta, err := m.listSessions(); err == nil && len(sessions) >= 2 {
+			m.openPicker(sessions, meta)
 		} else if err := m.open(0, false); err != nil {
 			return err
 		}
@@ -236,22 +236,53 @@ func (m *windowManager) Reload(ui presentation.Options) {
 	slog.Info("clientui: presentation reloaded", "windows", len(states))
 }
 
-// listSessions performs a HELLO-only listing over the manager's transport.
-func (m *windowManager) listSessions() ([]protocol.SessionSummary, error) {
+// listSessions lists sessions over the manager's transport. When the core
+// supports session metadata it also fetches titles, directories and a small
+// preview for the picker; an older core simply yields a nil map.
+func (m *windowManager) listSessions() ([]protocol.SessionSummary, map[protocol.SessionID]protocol.SessionMeta, error) {
 	m.mu.Lock()
 	connect := m.connect
 	ui := m.ui
 	m.mu.Unlock()
 	conn, err := connect(clientHello(ui))
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	defer func() { _ = conn.Close() }()
 	sessions := conn.HelloOK().Sessions
 	if sessions == nil {
 		sessions = []protocol.SessionSummary{}
 	}
-	return sessions, nil
+	meta, _ := fetchSessionMeta(conn, pickerPreviewCols, pickerPreviewRows)
+	return sessions, meta, nil
+}
+
+// fetchSessionMeta asks for session metadata when the core negotiated the
+// feature. Errors are non-fatal: the picker falls back to plain summaries.
+func fetchSessionMeta(conn *client.Conn, cols, rows int) (map[protocol.SessionID]protocol.SessionMeta, error) {
+	if conn.Supports(protocol.FeatureSessionMetadata) == 0 {
+		return nil, nil
+	}
+	if err := conn.Send(&protocol.ListSessionMeta{Cols: uint16(cols), Rows: uint16(rows)}); err != nil {
+		return nil, err
+	}
+	for i := 0; i < 8; i++ {
+		msg, err := conn.Read()
+		if err != nil {
+			return nil, err
+		}
+		switch m := msg.(type) {
+		case *protocol.SessionMetaList:
+			out := make(map[protocol.SessionID]protocol.SessionMeta, len(m.Sessions))
+			for _, meta := range m.Sessions {
+				out[meta.Summary.ID] = meta
+			}
+			return out, nil
+		case *protocol.Error:
+			return nil, m
+		}
+	}
+	return nil, errors.New("clientui: no session metadata reply")
 }
 
 // requestReload rebuilds the presentation config off the event loop and applies
@@ -316,6 +347,15 @@ func clientHello(uio presentation.Options) protocol.Hello {
 		CellPx:        protocol.CellSize{W: 8, H: 16},
 		QueryBaseline: &baseline,
 		ClientName:    "term-client",
+		Features:      clientFeatures(),
+	}
+}
+
+// clientFeatures lists the optional contracts this client understands.
+func clientFeatures() []protocol.Feature {
+	return []protocol.Feature{
+		{Name: protocol.FeatureSessionMetadata, Version: 1},
+		{Name: protocol.FeatureInlineImages, Version: 1},
 	}
 }
 
@@ -472,6 +512,7 @@ func (st *clientState) eventLoop(w *app.Window) error {
 			}
 			st.drainReload()
 			st.pollAttach()
+			st.pollPicker()
 
 			// A focused tag is required for key.EditEvent and for the platform
 			// to consider command keys handled.

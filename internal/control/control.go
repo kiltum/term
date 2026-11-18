@@ -64,6 +64,7 @@ func controlHello(mode protocol.AttachMode) protocol.Hello {
 		Features: []protocol.Feature{
 			{Name: protocol.FeatureObserverClient, Version: 1},
 			{Name: protocol.FeatureSessionConfig, Version: 1},
+			{Name: protocol.FeatureSessionMetadata, Version: 1},
 		},
 	}
 }
@@ -79,24 +80,94 @@ func (m *Manager) dial(mode protocol.AttachMode) (*client.Conn, error) {
 // List returns the core's session summaries without attaching. It never takes
 // a controller slot.
 func (m *Manager) List(ctx context.Context) ([]protocol.SessionSummary, error) {
+	sessions, _, err := m.ListMeta(ctx)
+	return sessions, err
+}
+
+// ListMeta returns the summaries plus session titles and working directories
+// when the core supports the session-metadata feature. It never takes a
+// controller slot.
+func (m *Manager) ListMeta(ctx context.Context) ([]protocol.SessionSummary, []protocol.SessionMeta, error) {
 	if err := ctx.Err(); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	conn, err := m.dial(protocol.AttachObserver)
 	if err != nil {
 		var op *net.OpError
 		if errors.As(err, &op) {
 			// No live core means no sessions, matching the launcher's view.
-			return []protocol.SessionSummary{}, nil
+			return []protocol.SessionSummary{}, nil, nil
 		}
-		return nil, err
+		return nil, nil, err
 	}
 	defer func() { _ = conn.Close() }()
 	sessions := conn.HelloOK().Sessions
 	if sessions == nil {
 		sessions = []protocol.SessionSummary{}
 	}
-	return sessions, nil
+	metas, err := controlListMeta(conn)
+	if err != nil {
+		// Metadata is an enhancement; a listing still works without it.
+		metas = nil
+	}
+	return sessions, metas, nil
+}
+
+// controlListMeta requests metadata without previews.
+func controlListMeta(conn *client.Conn) ([]protocol.SessionMeta, error) {
+	if conn.Supports(protocol.FeatureSessionMetadata) == 0 {
+		return nil, nil
+	}
+	if err := conn.Send(&protocol.ListSessionMeta{}); err != nil {
+		return nil, err
+	}
+	for i := 0; i < 8; i++ {
+		msg, err := conn.Read()
+		if err != nil {
+			return nil, err
+		}
+		switch m := msg.(type) {
+		case *protocol.SessionMetaList:
+			return m.Sessions, nil
+		case *protocol.Error:
+			return nil, m
+		}
+	}
+	return nil, errors.New("control: core did not answer session metadata")
+}
+
+// Rename sets a session's display name. It is metadata only and does not take
+// the controller slot.
+func (m *Manager) Rename(ctx context.Context, sid protocol.SessionID, name string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	conn, err := m.dial(protocol.AttachObserver)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = conn.Close() }()
+	if conn.Supports(protocol.FeatureSessionMetadata) == 0 {
+		return errors.New("control: core does not support session metadata")
+	}
+	if err := conn.Send(&protocol.RenameSession{SessionID: sid, Name: name}); err != nil {
+		return err
+	}
+	for i := 0; i < 16; i++ {
+		msg, err := conn.Read()
+		if err != nil {
+			return err
+		}
+		switch got := msg.(type) {
+		case *protocol.SessionRenamed:
+			if got.SessionID == sid {
+				return nil
+			}
+		case *protocol.Error:
+			return got
+		}
+	}
+	return errors.New("control: core did not confirm the rename")
 }
 
 // CreateRequest describes a new session.

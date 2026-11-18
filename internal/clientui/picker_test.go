@@ -12,6 +12,7 @@ import (
 	"golang.org/x/image/font/opentype"
 
 	"github.com/kiltum/term/internal/protocol"
+	"github.com/kiltum/term/vt"
 )
 
 func pickerSessions() []protocol.SessionSummary {
@@ -75,7 +76,7 @@ func TestPickerRowsMatchSessionsAndNew(t *testing.T) {
 		fg:       color.NRGBA{R: 0xe0, G: 0xe0, B: 0xe0, A: 255},
 		activeBG: color.NRGBA{R: 0x30, G: 0x30, B: 0x30, A: 255},
 		accent:   color.NRGBA{R: 0x3b, G: 0x82, B: 0xf6, A: 255},
-	}, testPickerFace(t))
+	}, testPickerFace(t), testPickerFace(t), vt.DefaultPalette())
 	if img.Bounds().Dx() != 900 || img.Bounds().Dy() != 600 {
 		t.Fatalf("picker image = %v", img.Bounds())
 	}
@@ -93,4 +94,92 @@ func testPickerFace(t *testing.T) font.Face {
 	}
 	t.Cleanup(func() { _ = face.Close() })
 	return face
+}
+
+func TestPickerLabelsUseNameAndTitle(t *testing.T) {
+	cases := []struct {
+		name  string
+		sum   protocol.SessionSummary
+		meta  protocol.SessionMeta
+		prim  string
+		detai string
+	}{
+		{
+			name: "renamed wins",
+			sum:  protocol.SessionSummary{ID: 1, Name: "auth-refactor"},
+			meta: protocol.SessionMeta{Title: "claude ✳ auth-refactor", CWD: "/src/api"},
+			prim: "auth-refactor", detai: "claude ✳ auth-refactor  ·  /src/api",
+		},
+		{
+			name: "title for default name",
+			sum:  protocol.SessionSummary{ID: 2, Name: "term"},
+			meta: protocol.SessionMeta{Title: "vim ~/src", CWD: "/home/me/src"},
+			prim: "vim ~/src", detai: "/home/me/src",
+		},
+		{
+			name: "fallback to id",
+			sum:  protocol.SessionSummary{ID: 3, Name: "term"},
+			prim: "session 3",
+		},
+	}
+	for _, tc := range cases {
+		prim, detail := pickerLabels(tc.sum, tc.meta)
+		if prim != tc.prim || detail != tc.detai {
+			t.Errorf("%s: labels = %q / %q, want %q / %q", tc.name, prim, detail, tc.prim, tc.detai)
+		}
+	}
+}
+
+func TestPickerPreviewRendersSampledGrid(t *testing.T) {
+	p := &pickerState{
+		sessions: []protocol.SessionSummary{{ID: 1, Name: "term"}},
+		meta: map[protocol.SessionID]protocol.SessionMeta{
+			1: {
+				Summary: protocol.SessionSummary{ID: 1, Name: "term"},
+				Title:   "vim ~/src",
+				CWD:     "/home/me/src",
+				Preview: &protocol.SessionPreview{
+					PaneID: 10, Cols: 2, Rows: 1,
+					Lines: []protocol.CellRow{{
+						Index: 0,
+						Cells: []vt.Cell{
+							{Rune: 'x', Width: 1, FG: vt.RGBColor(255, 255, 255), BG: vt.RGBColor(200, 10, 10)},
+							{Rune: 'y', Width: 1},
+						},
+					}},
+				},
+			},
+		},
+		index: 0,
+	}
+	size := image.Pt(900, 600)
+	if !pickerShowsPreview(p, size) {
+		t.Fatal("preview panel was not shown for a session with a sample")
+	}
+	face := testPickerFace(t)
+	textH := face.Metrics().Ascent.Ceil() + face.Metrics().Descent.Ceil()
+	panel, _ := pickerLayout(size, p, textH)
+	list, preview := pickerColumns(panel, true)
+	if list.Dx() <= 0 || preview.Dx() <= 0 {
+		t.Fatalf("columns = %v / %v", list, preview)
+	}
+	img := renderPicker(size.X, size.Y, p, tabStyle{
+		bg:       color.NRGBA{R: 0x10, G: 0x10, B: 0x10, A: 255},
+		fg:       color.NRGBA{R: 0xe0, G: 0xe0, B: 0xe0, A: 255},
+		activeBG: color.NRGBA{R: 0x30, G: 0x30, B: 0x30, A: 255},
+		accent:   color.NRGBA{R: 0x3b, G: 0x82, B: 0xf6, A: 255},
+	}, face, face, vt.DefaultPalette())
+	found := false
+	for y := preview.Min.Y; y < preview.Max.Y && !found; y++ {
+		for x := preview.Min.X; x < preview.Max.X; x++ {
+			c := img.RGBAAt(x, y)
+			if c.R > 150 && c.G < 60 && c.B < 60 {
+				found = true
+				break
+			}
+		}
+	}
+	if !found {
+		t.Fatal("preview cell background was not rendered")
+	}
 }

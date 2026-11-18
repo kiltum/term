@@ -53,6 +53,7 @@ type Server struct {
 	workerWG      sync.WaitGroup
 	historyTarget map[protocol.RequestID]protocol.ClientID
 	policyWait    map[protocol.RequestID]policyWait
+	previewWait   map[protocol.RequestID]previewWait
 	// sessionConfigs holds a per-session worker config created through
 	// CREATE_SESSION_EX; sessions without an entry use opts.Session.
 	sessionConfigs map[core.SessionID]protocol.WorkerSessionConfig
@@ -92,6 +93,7 @@ func Start(opts Options) (*Server, error) {
 		workers:        make(map[core.PaneID]*workerSlot),
 		historyTarget:  make(map[protocol.RequestID]protocol.ClientID),
 		policyWait:     make(map[protocol.RequestID]policyWait),
+		previewWait:    make(map[protocol.RequestID]previewWait),
 		sessionConfigs: make(map[core.SessionID]protocol.WorkerSessionConfig),
 	}
 	go s.acceptLoop()
@@ -105,6 +107,7 @@ func coreFeatures() []protocol.Feature {
 		{Name: protocol.FeatureObserverClient, Version: 1},
 		{Name: protocol.FeatureSessionConfig, Version: 1},
 		{Name: protocol.FeatureInlineImages, Version: 1},
+		{Name: protocol.FeatureSessionMetadata, Version: 1},
 	}
 }
 
@@ -176,16 +179,17 @@ type clientConn struct {
 	r  *protocol.Reader
 	w  *protocol.Writer
 
-	id      protocol.ClientID
-	mu      sync.RWMutex
-	core    core.ClientID
-	sid     protocol.SessionID
-	mode    protocol.AttachMode
-	hello   protocol.Hello
-	out     chan protocol.Message
-	done    chan struct{}
-	closed  bool
-	pending atomic.Int64
+	id       protocol.ClientID
+	mu       sync.RWMutex
+	core     core.ClientID
+	sid      protocol.SessionID
+	mode     protocol.AttachMode
+	hello    protocol.Hello
+	features map[string]uint16
+	out      chan protocol.Message
+	done     chan struct{}
+	closed   bool
+	pending  atomic.Int64
 }
 
 func (s *Server) serveConn(nc *net.UnixConn) {
@@ -254,6 +258,10 @@ func (c *clientConn) handshake() error {
 	}
 	_ = neg
 	c.hello = *hello
+	c.features = make(map[string]uint16, len(hello.Features))
+	for _, f := range hello.Features {
+		c.features[f.Name] = f.Version
+	}
 	c.id = protocol.ClientID(c.s.nextID.Add(1))
 	c.w = protocol.NewWriter(c.nc, hello.Limits)
 	sessions := summaries(c.s.ws.Sessions())
@@ -348,6 +356,15 @@ func (c *clientConn) Close() error {
 	return c.nc.Close()
 }
 
+// allows reports whether this client advertised a feature in its HELLO. The
+// core sends optional messages only to clients that understand them.
+func (c *clientConn) allows(name string) bool {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	_, ok := c.features[name]
+	return ok
+}
+
 func (c *clientConn) attachment() (protocol.SessionID, core.ClientID, protocol.AttachMode) {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
@@ -382,6 +399,10 @@ func (c *clientConn) handle(msg protocol.Message) error {
 		return c.createSession(m)
 	case *protocol.CreateSessionEx:
 		return c.createSessionEx(m)
+	case *protocol.ListSessionMeta:
+		return c.listSessionMeta(m)
+	case *protocol.RenameSession:
+		return c.renameSession(m)
 	case *protocol.Attach:
 		return c.attach(m)
 	case *protocol.Detach:

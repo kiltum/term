@@ -200,6 +200,10 @@ The v1 implementation is preserved in
   chooser (free, attached and `New session` rows) instead of attaching to the
   newest free one.
 - [ ] Image replay to a client that attaches after placements were created.
+- [x] Session identification: per-session title and working directory from the
+  active pane in the picker and `term ls`, an optional bounded screen preview
+  for the selected session, and `term rename`/picker `r` for a user-chosen
+  name. New `session-metadata` protocol feature; `SessionSummary` is unchanged.
 - [x] Client presentation reload: `[reload] watch`, `cmd+alt+r` and SIGHUP
   rebuild fonts, theme, padding, opacity, background, tab bar, keybindings and
   policy without restarting sessions. Core-side session/worker settings

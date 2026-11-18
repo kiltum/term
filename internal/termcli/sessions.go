@@ -2,6 +2,7 @@ package termcli
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -36,6 +37,7 @@ func ParseSessionID(s string) (protocol.SessionID, error) {
 func List(args []string) error {
 	fs := flag.NewFlagSet("ls", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
+	asJSON := fs.Bool("json", false, "print JSON")
 	sshHost := fs.String("ssh", "", "list sessions on a remote host over SSH")
 	sshPort := fs.Int("ssh-port", 0, "remote SSH port (0 = ssh config)")
 	remoteTerm := fs.String("remote-term", "term-headless", "remote headless executable or path")
@@ -52,68 +54,193 @@ func List(args []string) error {
 	}
 	var (
 		sessions []protocol.SessionSummary
+		metas    []protocol.SessionMeta
 		err      error
 	)
 	if *sshHost != "" {
-		sessions, err = listRemoteSessions(remote.Target{
+		sessions, metas, err = listRemoteSessions(remote.Target{
 			Host: *sshHost, Port: *sshPort, Term: *remoteTerm, Config: *remoteConfig,
 			SSHArgs: sshArgs, Env: sshEnv,
 		})
 	} else {
-		sessions, err = listSessions()
+		sessions, metas, err = listSessions()
 	}
 	if err != nil {
 		return err
+	}
+	if *asJSON {
+		return writeSessionJSON(os.Stdout, sessions, metas)
 	}
 	if len(sessions) == 0 {
 		fmt.Println("no sessions")
 		return nil
 	}
-	return writeSessionTable(os.Stdout, sessions)
+	return writeSessionTable(os.Stdout, sessions, metas)
 }
 
-func writeSessionTable(w io.Writer, sessions []protocol.SessionSummary) error {
+// sessionRow is the JSON view of one session.
+type sessionRow struct {
+	ID          protocol.SessionID `json:"id"`
+	Name        string             `json:"name"`
+	Title       string             `json:"title,omitempty"`
+	CWD         string             `json:"cwd,omitempty"`
+	Tabs        uint16             `json:"tabs"`
+	Panes       uint16             `json:"panes"`
+	Controllers uint16             `json:"controllers"`
+	Status      string             `json:"status"`
+}
+
+func sessionRows(sessions []protocol.SessionSummary, metas []protocol.SessionMeta) []sessionRow {
+	metaByID := make(map[protocol.SessionID]protocol.SessionMeta, len(metas))
+	for _, meta := range metas {
+		metaByID[meta.Summary.ID] = meta
+	}
+	rows := make([]sessionRow, len(sessions))
+	for i, s := range sessions {
+		status := "free"
+		if s.Controllers > 0 {
+			status = "attached"
+		}
+		meta := metaByID[s.ID]
+		rows[i] = sessionRow{
+			ID: s.ID, Name: s.Name, Title: meta.Title, CWD: meta.CWD,
+			Tabs: s.Tabs, Panes: s.Panes, Controllers: s.Controllers, Status: status,
+		}
+	}
+	return rows
+}
+
+func writeSessionJSON(w io.Writer, sessions []protocol.SessionSummary, metas []protocol.SessionMeta) error {
+	rows := sessionRows(sessions, metas)
+	if rows == nil {
+		rows = []sessionRow{}
+	}
+	enc := json.NewEncoder(w)
+	enc.SetIndent("", "  ")
+	return enc.Encode(rows)
+}
+
+func writeSessionTable(w io.Writer, sessions []protocol.SessionSummary, metas []protocol.SessionMeta) error {
+	metaByID := make(map[protocol.SessionID]protocol.SessionMeta, len(metas))
+	for _, meta := range metas {
+		metaByID[meta.Summary.ID] = meta
+	}
 	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
-	_, _ = fmt.Fprintln(tw, "ID\tTABS\tPANES\tSTATUS")
+	_, _ = fmt.Fprintln(tw, "ID\tNAME\tTITLE\tCWD\tSTATUS")
 	for _, s := range sessions {
 		status := "free"
 		if s.Controllers > 0 {
 			status = "attached"
 		}
-		_, _ = fmt.Fprintf(tw, "%d\t%d\t%d\t%s\n", s.ID, s.Tabs, s.Panes, status)
+		meta := metaByID[s.ID]
+		_, _ = fmt.Fprintf(tw, "%d\t%s\t%s\t%s\t%s\n",
+			s.ID, tableText(s.Name, 24), tableText(meta.Title, 36), tableText(meta.CWD, 40), status)
 	}
 	return tw.Flush()
 }
 
+// tableText shortens a display field and keeps an empty value visible as "-".
+func tableText(s string, maxRunes int) string {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return "-"
+	}
+	runes := []rune(s)
+	if len(runes) > maxRunes {
+		return string(runes[:maxRunes-1]) + "…"
+	}
+	return s
+}
+
 // listRemoteSessions performs a HELLO-only listing over the SSH tunnel.
-func listRemoteSessions(target remote.Target) ([]protocol.SessionSummary, error) {
+func listRemoteSessions(target remote.Target) ([]protocol.SessionSummary, []protocol.SessionMeta, error) {
 	conn, err := remote.Connect(context.Background(), target, protocol.Hello{
 		AttachMode: protocol.AttachObserver,
 		Grid:       protocol.GridSize{Cols: 80, Rows: 24},
 		CellPx:     protocol.CellSize{W: 8, H: 16},
 		ClientName: "term-ls",
+		Features:   listFeatures(),
 	})
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	defer func() { _ = conn.Close() }()
+	return listingFrom(conn)
+}
+
+// listingFrom reads the handshake summaries and, when the core supports it,
+// the richer session metadata.
+func listingFrom(conn *client.Conn) ([]protocol.SessionSummary, []protocol.SessionMeta, error) {
 	sessions := conn.HelloOK().Sessions
 	if sessions == nil {
 		sessions = []protocol.SessionSummary{}
 	}
-	return sessions, nil
+	metas, err := fetchSessionMeta(conn)
+	if err != nil {
+		// Metadata is an enhancement; listings still work without it.
+		metas = nil
+	}
+	return sessions, metas, nil
+}
+
+// fetchSessionMeta requests metadata without previews.
+func fetchSessionMeta(conn *client.Conn) ([]protocol.SessionMeta, error) {
+	if conn.Supports(protocol.FeatureSessionMetadata) == 0 {
+		return nil, nil
+	}
+	if err := conn.Send(&protocol.ListSessionMeta{}); err != nil {
+		return nil, err
+	}
+	for i := 0; i < 8; i++ {
+		msg, err := conn.Read()
+		if err != nil {
+			return nil, err
+		}
+		switch m := msg.(type) {
+		case *protocol.SessionMetaList:
+			return m.Sessions, nil
+		case *protocol.Error:
+			return nil, m
+		}
+	}
+	return nil, errors.New("core did not answer session metadata")
+}
+
+// listFeatures lists the optional contracts this CLI understands.
+func listFeatures() []protocol.Feature {
+	return []protocol.Feature{
+		{Name: protocol.FeatureSessionMetadata, Version: 1},
+		{Name: protocol.FeatureObserverClient, Version: 1},
+	}
 }
 
 // listSessions performs the HELLO handshake only. It does not attach, so it
 // never takes a controller slot or affects a session's size.
-func listSessions() ([]protocol.SessionSummary, error) {
+func listSessions() ([]protocol.SessionSummary, []protocol.SessionMeta, error) {
+	conn, err := dialLocal("term-cli")
+	if err != nil {
+		if errors.Is(err, errNoCore) {
+			return nil, nil, nil
+		}
+		return nil, nil, err
+	}
+	defer func() { _ = conn.Close() }()
+	return listingFrom(conn)
+}
+
+// errNoCore reports that no core socket exists, so there is nothing to list.
+var errNoCore = errors.New("termcli: no core")
+
+// dialLocal connects to the per-user core socket. It reports errNoCore when the
+// socket is absent, and treats a refused connection like an absent socket.
+func dialLocal(clientName string) (*client.Conn, error) {
 	path, err := transport.SocketPath()
 	if err != nil {
 		return nil, err
 	}
 	if _, err := os.Stat(path); err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			return nil, nil
+			return nil, errNoCore
 		}
 		return nil, err
 	}
@@ -121,17 +248,17 @@ func listSessions() ([]protocol.SessionSummary, error) {
 		AttachMode: protocol.AttachController,
 		Grid:       protocol.GridSize{Cols: 80, Rows: 24},
 		CellPx:     protocol.CellSize{W: 8, H: 16},
-		ClientName: "term-cli",
+		ClientName: clientName,
+		Features:   listFeatures(),
 	})
 	if err != nil {
 		var op *net.OpError
 		if errors.As(err, &op) {
 			// A stale socket or a core that is shutting down leaves nothing
 			// to list. The next launch cleans the socket up.
-			return nil, nil
+			return nil, errNoCore
 		}
 		return nil, err
 	}
-	defer func() { _ = conn.Close() }()
-	return conn.HelloOK().Sessions, nil
+	return conn, nil
 }

@@ -84,6 +84,13 @@ const (
 	// TypeCreateSessionEx creates a session with an explicit worker config.
 	// The core advertises the "session-config" feature before a client uses it.
 	TypeCreateSessionEx MessageType = 23
+	// TypeListSessionMeta requests session metadata (titles, directories and
+	// optional previews). The core advertises "session-metadata" before a
+	// client uses it.
+	TypeListSessionMeta MessageType = 24
+	// TypeRenameSession changes a session's display name. It is gated by the
+	// "session-metadata" feature.
+	TypeRenameSession MessageType = 25
 
 	// TypeSessionList is the SESSION_LIST reply.
 	TypeSessionList MessageType = 30
@@ -111,6 +118,10 @@ const (
 	TypeSessionClosed MessageType = 41
 	// TypeError is a protocol or command failure.
 	TypeError MessageType = 42
+	// TypeSessionMetaList is the SESSION_META_LIST reply.
+	TypeSessionMetaList MessageType = 43
+	// TypeSessionRenamed reports a session display-name change.
+	TypeSessionRenamed MessageType = 44
 
 	// Core ↔ worker messages occupy the 64..80 block. It is deliberately
 	// disjoint from the client/core block above (1..42), so one registry can
@@ -151,6 +162,10 @@ const (
 	TypeWorkerError MessageType = 79
 	// TypeWorkerFatal reports a startup failure; the worker then exits.
 	TypeWorkerFatal MessageType = 80
+	// TypeWorkerPreviewRequest asks for a sampled visible-grid preview.
+	TypeWorkerPreviewRequest MessageType = 81
+	// TypeWorkerPreview is the reply to a preview request.
+	TypeWorkerPreview MessageType = 82
 )
 
 // messageTypeNames maps a registered type to its protocol name. It is immutable
@@ -171,6 +186,8 @@ var messageTypeNames = map[MessageType]string{
 	TypeSetActivePane:         "SET_ACTIVE_PANE",
 	TypeSetActiveTab:          "SET_ACTIVE_TAB",
 	TypeCreateSessionEx:       "CREATE_SESSION_EX",
+	TypeListSessionMeta:       "LIST_SESSION_META",
+	TypeRenameSession:         "RENAME_SESSION",
 	TypeSetController:         "SET_CONTROLLER",
 	TypeSetPaneSize:           "SET_PANE_SIZE",
 	TypePaneInput:             "PANE_INPUT",
@@ -192,6 +209,8 @@ var messageTypeNames = map[MessageType]string{
 	TypePolicyRequest:         "POLICY_REQUEST",
 	TypeSessionClosed:         "SESSION_CLOSED",
 	TypeError:                 "ERROR",
+	TypeSessionMetaList:       "SESSION_META_LIST",
+	TypeSessionRenamed:        "SESSION_RENAMED",
 	TypeWorkerInit:            "WORKER_INIT",
 	TypeWorkerReady:           "WORKER_READY",
 	TypeWorkerInput:           "WORKER_INPUT",
@@ -209,6 +228,8 @@ var messageTypeNames = map[MessageType]string{
 	TypeWorkerExit:            "WORKER_EXIT",
 	TypeWorkerError:           "WORKER_ERROR",
 	TypeWorkerFatal:           "WORKER_FATAL",
+	TypeWorkerPreviewRequest:  "WORKER_PREVIEW_REQUEST",
+	TypeWorkerPreview:         "WORKER_PREVIEW",
 }
 
 // Valid reports whether the type is registered in the protocol.

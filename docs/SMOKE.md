@@ -220,6 +220,21 @@ in `vt`, `internal/*` and esctest2; this file is the interactive layer.
       sees the new cell dimensions; `printf '\e]50;\a'` restores the default.
       Set `font-osc50 = false` to make OSC 50 ignored.
 
+## Session identification
+
+- [ ] With two or more live sessions running different things (`vim`, `make`,
+      a plain shell), `term ls` shows a NAME, the active pane's TITLE and CWD,
+      and `term ls --json` includes the same fields.
+- [ ] Launching `term` with those sessions shows the picker with title and
+      directory on each row; moving the selection renders a small preview of
+      that session's visible screen in the client's font and theme.
+- [ ] `term rename 2 build` changes the name in `term ls`, `term ctl ls`, the
+      MCP listing and the picker; the pane, its shell and its scrollback are
+      untouched. Press `r` in the picker to rename from the UI.
+- [ ] A session that sets no title or OSC 7 (plain `sh` without integration)
+      still lists by id and renamed name, and its preview shows the actual
+      screen rather than an empty box.
+
 ## Search and keybindings
 
 - [ ] `Cmd+F` prompts for text; a match in scrollback scrolls into view and is

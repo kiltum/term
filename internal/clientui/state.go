@@ -311,9 +311,11 @@ type clientState struct {
 	reloadCh     chan presentation.Options
 	reloadConfig func()
 
-	// tabBar caches the rendered strip; tabFace is the parsed label face.
-	tabBar  tabBarCache
-	tabFace tabFaceCache
+	// tabBar caches the rendered strip; tabFace is the parsed label face and
+	// previewFace a smaller face for picker previews.
+	tabBar      tabBarCache
+	tabFace     tabFaceCache
+	previewFace tabFaceCache
 
 	// in carries protocol messages from the read goroutine to the event loop.
 	// readErr receives the first terminal read error.

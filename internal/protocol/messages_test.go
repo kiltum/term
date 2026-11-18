@@ -83,6 +83,18 @@ func TestMessageRoundTrip(t *testing.T) {
 			{ID: 2, Name: "work"},
 		}},
 		&SessionList{},
+		&ListSessionMeta{Cols: 40, Rows: 10},
+		&ListSessionMeta{},
+		&SessionMetaList{Sessions: []SessionMeta{
+			{
+				Summary: SessionSummary{ID: 1, Name: "work", Tabs: 1, Panes: 1}, ActivePane: 10,
+				Title: "vim ~/src", CWD: "/home/me/src", Preview: ptr(sampleSessionPreview()),
+			},
+			{Summary: SessionSummary{ID: 2, Name: "term"}, ActivePane: 11},
+		}},
+		&SessionMetaList{},
+		&RenameSession{SessionID: 3, Name: "auth-refactor"},
+		&SessionRenamed{SessionID: 3, Name: "auth-refactor"},
 		&Attached{SessionID: 1, Tabs: sampleTabs(), ActiveTab: 200, PaneIDs: []PaneID{10, 11, 12, 20}},
 		&Attached{SessionID: 2},
 		&Topology{SessionID: 1, Tabs: sampleTabs(), ActiveTab: 100},
@@ -481,6 +493,10 @@ func TestSetActiveTabValidation(t *testing.T) {
 
 func TestClientMessageTrailingBytes(t *testing.T) {
 	messages := []Message{
+		&ListSessionMeta{Cols: 40, Rows: 10},
+		&RenameSession{SessionID: 1, Name: "work"},
+		&SessionMetaList{Sessions: []SessionMeta{{Summary: SessionSummary{ID: 1, Name: "work"}, Title: "vim", CWD: "/tmp"}}},
+		&SessionRenamed{SessionID: 1, Name: "work"},
 		&PaneFull{PaneID: 12, Snapshot: sampleSnapshot()},
 		&PaneDamageUpdate{PaneID: 12, Damage: sampleDamage()},
 		&PaneRows{PaneID: 12, RequestID: 7, History: sampleHistory()},
@@ -513,6 +529,8 @@ func TestClientMessageTypeNumbers(t *testing.T) {
 	}{
 		{TypeSetActiveTab, 22, "SET_ACTIVE_TAB"},
 		{TypeCreateSessionEx, 23, "CREATE_SESSION_EX"},
+		{TypeListSessionMeta, 24, "LIST_SESSION_META"},
+		{TypeRenameSession, 25, "RENAME_SESSION"},
 		{TypePaneFull, 34, "PANE_FULL"},
 		{TypePaneDamage, 35, "PANE_DAMAGE"},
 		{TypePaneRows, 36, "PANE_ROWS"},
@@ -520,6 +538,8 @@ func TestClientMessageTypeNumbers(t *testing.T) {
 		{TypePaneHistory, 38, "PANE_HISTORY"},
 		{TypeEvent, 39, "EVENT"},
 		{TypePolicyRequest, 40, "POLICY_REQUEST"},
+		{TypeSessionMetaList, 43, "SESSION_META_LIST"},
+		{TypeSessionRenamed, 44, "SESSION_RENAMED"},
 	}
 	for _, test := range cases {
 		if uint8(test.messageType) != test.number {
@@ -581,6 +601,8 @@ func FuzzDecodeMessage(f *testing.F) {
 		TypeSetActivePane,
 		TypeSetActiveTab,
 		TypeCreateSessionEx,
+		TypeListSessionMeta,
+		TypeRenameSession,
 		TypeSetController,
 		TypeSetPaneSize,
 		TypePaneInput,
@@ -602,6 +624,8 @@ func FuzzDecodeMessage(f *testing.F) {
 		TypePolicyRequest,
 		TypeSessionClosed,
 		TypeError,
+		TypeSessionMetaList,
+		TypeSessionRenamed,
 	}
 	f.Fuzz(func(t *testing.T, data []byte) {
 		for _, messageType := range messageTypes {

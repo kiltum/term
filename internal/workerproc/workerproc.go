@@ -135,6 +135,12 @@ func Run(rw io.ReadWriter) error {
 					stopWorker()
 					return
 				}
+			case *protocol.WorkerPreviewRequest:
+				pv := p.TakePreview(int(m.Cols), int(m.Rows))
+				if err := send(pv.WorkerPreview(uint64(init.PaneID), uint64(m.RequestID))); err != nil {
+					stopWorker()
+					return
+				}
 			case *protocol.WorkerSetInterest:
 				interest.Store(m.WantDamage)
 			case *protocol.WorkerPolicyReply:

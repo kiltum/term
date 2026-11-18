@@ -16,17 +16,34 @@ import (
 	"golang.org/x/image/math/fixed"
 
 	"github.com/kiltum/term/internal/client"
+	"github.com/kiltum/term/internal/platform"
+	"github.com/kiltum/term/internal/presentation"
 	"github.com/kiltum/term/internal/protocol"
+	"github.com/kiltum/term/vt"
 )
 
 // pickerState is the session chooser shown when a launch has several sessions
 // to choose from. It has no session attached until the user picks one.
 type pickerState struct {
 	sessions []protocol.SessionSummary
-	index    int
-	loading  bool
-	err      string
-	rows     []image.Rectangle
+	// meta holds per-session titles, directories and previews from the
+	// session-metadata feature. An older core leaves it nil.
+	meta  map[protocol.SessionID]protocol.SessionMeta
+	index int
+
+	loading bool
+	err     string
+	rows    []image.Rectangle
+
+	renameCh   chan pickerRenameResult
+	renameBusy bool
+}
+
+// pickerRenameResult is the outcome of a picker-initiated rename.
+type pickerRenameResult struct {
+	sid  protocol.SessionID
+	name string
+	err  error
 }
 
 // attachResult is the outcome of a picker-initiated attach.
@@ -38,13 +55,18 @@ type attachResult struct {
 }
 
 // openPicker opens a window with no session and the session list.
-func (m *windowManager) openPicker(sessions []protocol.SessionSummary) {
+func (m *windowManager) openPicker(sessions []protocol.SessionSummary, meta map[protocol.SessionID]protocol.SessionMeta) {
 	m.mu.Lock()
 	ui := m.ui
 	m.mu.Unlock()
 	st := newClientState(nil, ui)
 	st.connect = m.connect
-	st.picker = &pickerState{sessions: sessions, index: firstPickIndex(sessions)}
+	st.picker = &pickerState{
+		sessions: sessions,
+		meta:     meta,
+		index:    firstPickIndex(sessions),
+		renameCh: make(chan pickerRenameResult, 1),
+	}
 	st.quitAll = m.closeAll
 	st.reloadConfig = m.requestReload
 	registerChordClient(st)
@@ -58,6 +80,15 @@ func firstPickIndex(sessions []protocol.SessionSummary) int {
 		}
 	}
 	return len(sessions)
+}
+
+// selectedMeta returns the metadata for the highlighted session.
+func (p *pickerState) selectedMeta() (protocol.SessionMeta, bool) {
+	if p.index < 0 || p.index >= len(p.sessions) {
+		return protocol.SessionMeta{}, false
+	}
+	meta, ok := p.meta[p.sessions[p.index].ID]
+	return meta, ok
 }
 
 // beginAttach dials the chosen session (or creates one) off the event loop.
@@ -109,6 +140,108 @@ func (st *clientState) pollAttach() {
 	}
 }
 
+// pollPicker applies a completed rename on the event loop.
+func (st *clientState) pollPicker() {
+	if st.picker == nil {
+		return
+	}
+	select {
+	case res := <-st.picker.renameCh:
+		st.picker.renameBusy = false
+		if res.err != nil {
+			st.picker.err = res.err.Error()
+			st.invalidate()
+			return
+		}
+		for i := range st.picker.sessions {
+			if st.picker.sessions[i].ID != res.sid {
+				continue
+			}
+			st.picker.sessions[i].Name = res.name
+			meta := st.picker.meta[res.sid]
+			meta.Summary.Name = res.name
+			if st.picker.meta != nil {
+				st.picker.meta[res.sid] = meta
+			}
+		}
+		st.invalidate()
+	default:
+	}
+}
+
+// requestPickerRename prompts for a new session name and applies it. The prompt
+// and the connection run off the event loop; the result returns on renameCh.
+func (st *clientState) requestPickerRename() {
+	p := st.picker
+	if p == nil || p.loading || p.renameBusy || st.connect == nil || p.renameCh == nil {
+		return
+	}
+	if p.index >= len(p.sessions) {
+		return
+	}
+	sum := p.sessions[p.index]
+	meta := p.meta[sum.ID]
+	current := sum.Name
+	if current == "" {
+		current = meta.Title
+	}
+	p.renameBusy = true
+	p.err = ""
+	st.invalidate()
+	go func() {
+		label := fmt.Sprintf("Rename session #%d", sum.ID)
+		if current != "" {
+			label += " (" + current + ")"
+		}
+		name, ok, err := platform.PromptText(label, "New name:")
+		if err != nil || !ok || strings.TrimSpace(name) == "" {
+			select {
+			case p.renameCh <- pickerRenameResult{sid: sum.ID}:
+			case <-st.done:
+			}
+			st.frameInvalidate()
+			return
+		}
+		err = renameSessionOver(st.connect, st.opts, sum.ID, name)
+		select {
+		case p.renameCh <- pickerRenameResult{sid: sum.ID, name: strings.TrimSpace(name), err: err}:
+		case <-st.done:
+		}
+		st.frameInvalidate()
+	}()
+}
+
+// renameSessionOver renames a session on a short-lived connection with the
+// manager's transport, so it works locally and over SSH.
+func renameSessionOver(connect connectFunc, uio presentation.Options, sid protocol.SessionID, name string) error {
+	conn, err := connect(clientHello(uio))
+	if err != nil {
+		return err
+	}
+	defer func() { _ = conn.Close() }()
+	if conn.Supports(protocol.FeatureSessionMetadata) == 0 {
+		return fmt.Errorf("this core does not support renaming sessions")
+	}
+	if err := conn.Send(&protocol.RenameSession{SessionID: sid, Name: name}); err != nil {
+		return err
+	}
+	for i := 0; i < 8; i++ {
+		msg, err := conn.Read()
+		if err != nil {
+			return err
+		}
+		switch m := msg.(type) {
+		case *protocol.SessionRenamed:
+			if m.SessionID == sid {
+				return nil
+			}
+		case *protocol.Error:
+			return m
+		}
+	}
+	return fmt.Errorf("core did not confirm the rename")
+}
+
 // processPickerEvents handles input while the chooser is visible.
 func (st *clientState) processPickerEvents(gtx layout.Context, filters []event.Filter) {
 	for {
@@ -137,7 +270,7 @@ func (st *clientState) handlePickerKey(e key.Event) {
 		st.requestWindowClose()
 		return
 	}
-	if st.picker.loading {
+	if st.picker.loading || st.picker.renameBusy {
 		return
 	}
 	p := st.picker
@@ -178,6 +311,9 @@ func (st *clientState) handlePickerKey(e key.Event) {
 			} else {
 				p.index = 0
 			}
+		case "r":
+			st.requestPickerRename()
+			return
 		default:
 			return
 		}
@@ -228,7 +364,8 @@ func (st *clientState) drawPicker(gtx layout.Context) {
 	style := st.tabStyle()
 	px := max(12, int(float64(size.Y)*0.025))
 	face := st.ensureTabFace(px)
-	img := renderPicker(size.X, size.Y, st.picker, style, face)
+	previewFace := st.ensurePreviewFace(max(8, px*3/5))
+	img := renderPicker(size.X, size.Y, st.picker, style, face, previewFace, st.pickerPalette())
 	textH := px
 	if face != nil {
 		m := face.Metrics()
@@ -239,15 +376,36 @@ func (st *clientState) drawPicker(gtx layout.Context) {
 	paint.PaintOp{}.Add(gtx.Ops)
 }
 
+// pickerPalette resolves preview colors from the client theme.
+func (st *clientState) pickerPalette() vt.Palette {
+	pal := st.opts.Palette
+	if pal == (vt.Palette{}) {
+		return vt.DefaultPalette()
+	}
+	return pal
+}
+
 const (
 	pickerPadding  = 24
 	pickerTitleGap = 8
+	// pickerPreviewCols and pickerPreviewRows request the preview sample size.
+	pickerPreviewCols = 48
+	pickerPreviewRows = 12
+	// pickerPreviewGap separates the session list from the preview panel.
+	pickerPreviewGap = 16
+	// pickerMinPreviewWidth is the narrowest window that shows a preview.
+	pickerMinPreviewWidth = 620
 )
 
 // pickerLayout returns the panel rectangle and row height.
 func pickerLayout(size image.Point, picker *pickerState, fontPx int) (image.Rectangle, int) {
 	rowH := max(24, fontPx+10)
-	width := min(max(360, size.X*2/3), 720)
+	widthFactor, maxWidth := 2.0/3.0, 880
+	if pickerHasPreview(picker) && size.X >= pickerMinPreviewWidth {
+		// A preview needs more room than the plain chooser.
+		widthFactor, maxWidth = 4.0/5.0, 1080
+	}
+	width := min(max(360, int(float64(size.X)*widthFactor)), maxWidth)
 	width = min(width, size.X-2*pickerPadding)
 	rows := len(picker.sessions) + 1
 	height := pickerPadding*2 + rowH // title
@@ -265,18 +423,49 @@ func pickerLayout(size image.Point, picker *pickerState, fontPx int) (image.Rect
 	return image.Rect(x0, y0, x0+width, y0+height), rowH
 }
 
+// pickerHasPreview reports whether any listed session arrived with a sample.
+func pickerHasPreview(picker *pickerState) bool {
+	if picker == nil {
+		return false
+	}
+	for _, meta := range picker.meta {
+		if meta.Preview != nil {
+			return true
+		}
+	}
+	return false
+}
+
+// pickerShowsPreview reports whether the chooser has room and data for the
+// preview panel.
+func pickerShowsPreview(picker *pickerState, size image.Point) bool {
+	return size.X >= pickerMinPreviewWidth && pickerHasPreview(picker)
+}
+
+// pickerColumns splits the panel into the session list and the preview.
+func pickerColumns(panel image.Rectangle, showPreview bool) (list, preview image.Rectangle) {
+	if !showPreview {
+		return panel, image.Rectangle{}
+	}
+	previewW := min(420, panel.Dx()*9/20)
+	split := panel.Max.X - previewW - pickerPadding/2
+	return image.Rect(panel.Min.X, panel.Min.Y, split-pickerPreviewGap/2, panel.Max.Y),
+		image.Rect(split+pickerPreviewGap/2, panel.Min.Y, panel.Max.X, panel.Max.Y)
+}
+
 func pickerRows(size image.Point, picker *pickerState, fontPx int) []image.Rectangle {
 	panel, rowH := pickerLayout(size, picker, fontPx)
+	list, _ := pickerColumns(panel, pickerShowsPreview(picker, size))
 	rows := make([]image.Rectangle, 0, len(picker.sessions)+1)
 	y := panel.Min.Y + pickerPadding + rowH + pickerTitleGap
 	for i := 0; i <= len(picker.sessions); i++ {
-		rows = append(rows, image.Rect(panel.Min.X+pickerPadding/2, y, panel.Max.X-pickerPadding/2, y+rowH))
+		rows = append(rows, image.Rect(list.Min.X+pickerPadding/2, y, list.Max.X-pickerPadding/2, y+rowH))
 		y += rowH
 	}
 	return rows
 }
 
-func renderPicker(width, height int, picker *pickerState, style tabStyle, face font.Face) *image.RGBA {
+func renderPicker(width, height int, picker *pickerState, style tabStyle, face, previewFace font.Face, pal vt.Palette) *image.RGBA {
 	img := image.NewRGBA(image.Rect(0, 0, width, height))
 	draw.Draw(img, img.Bounds(), image.NewUniform(style.bg), image.Point{}, draw.Src)
 	if picker == nil || face == nil {
@@ -296,9 +485,15 @@ func renderPicker(width, height int, picker *pickerState, style tabStyle, face f
 	textH := ascent + descent
 	textY := func(rowTop int) int { return rowTop + (rowH-textH)/2 + ascent }
 
+	list, preview := pickerColumns(panel, pickerShowsPreview(picker, image.Pt(width, height)))
+
 	title := "Select a session"
 	drawText(title, panel.Min.X+pickerPadding, panel.Min.Y+pickerPadding+ascent, style.fg)
 	rows := pickerRows(image.Pt(width, height), picker, textH)
+	if !preview.Empty() && len(rows) > 0 {
+		// Keep the preview inside the row block so the footer stays clear.
+		preview.Max.Y = rows[len(rows)-1].Max.Y
+	}
 	for i, r := range rows {
 		selected := i == picker.index
 		if selected {
@@ -307,31 +502,246 @@ func renderPicker(width, height int, picker *pickerState, style tabStyle, face f
 				image.NewUniform(style.accent), image.Point{}, draw.Src)
 		}
 		var text string
+		status := "free"
 		c := style.fg
+		dim := blend(style.fg, style.bg, 0.45)
 		if i >= len(picker.sessions) {
 			text = "+ New session"
 			if picker.loading && selected {
 				text = "starting a new session…"
 			}
 		} else {
-			s := picker.sessions[i]
-			status := "free"
-			if s.Controllers > 0 {
+			sum := picker.sessions[i]
+			if sum.Controllers > 0 {
 				status = "attached"
-				c = blend(style.fg, style.bg, 0.45)
+				c = dim
 			}
-			text = fmt.Sprintf("#%d  %-8s  %d tab(s)  %d pane(s)  %s", s.ID, status, s.Tabs, s.Panes, s.Name)
+			primary, detail := pickerLabels(sum, picker.meta[sum.ID])
+			text = fmt.Sprintf("#%d  %s", sum.ID, primary)
+			if detail != "" {
+				text += "  —  " + detail
+			}
 		}
-		if selected && picker.loading && i == picker.index {
+		if selected && picker.loading {
 			text = "attaching…"
 		}
+		if selected && picker.renameBusy {
+			text = "renaming…"
+		}
+		statusX := list.Max.X - pickerPadding/2
+		if i < len(picker.sessions) {
+			statusW := font.MeasureString(face, status).Ceil()
+			drawText(status, statusX-statusW-8, textY(r.Min.Y), dim)
+			statusX -= statusW + 16
+		}
+		text = truncateText(face, text, max(0, statusX-(r.Min.X+12)))
 		drawText(text, r.Min.X+12, textY(r.Min.Y), c)
 	}
-	footer := "↑/↓ choose   Enter attach   Esc cancel"
+
+	if !preview.Empty() {
+		if meta, ok := picker.selectedMeta(); ok {
+			drawPickerPreview(img, preview, meta, style, previewFace, pal)
+		}
+	}
+
+	footer := "↑/↓ choose   Enter attach   r rename   Esc cancel"
 	footerY := panel.Max.Y - pickerPadding - descent
 	if picker.err != "" {
-		drawText(picker.err, panel.Min.X+pickerPadding, footerY-ascent-descent, color.NRGBA{R: 0xff, G: 0x8a, B: 0x80, A: 0xff})
+		drawText(truncateText(face, picker.err, panel.Dx()-2*pickerPadding), panel.Min.X+pickerPadding,
+			footerY-ascent-descent, color.NRGBA{R: 0xff, G: 0x8a, B: 0x80, A: 0xff})
 	}
 	drawText(footer, panel.Min.X+pickerPadding, footerY, blend(style.fg, style.bg, 0.25))
 	return img
+}
+
+// pickerLabels builds a row's primary and secondary labels. A user-chosen name
+// wins; otherwise the terminal title identifies the session, with the working
+// directory as detail.
+func pickerLabels(sum protocol.SessionSummary, meta protocol.SessionMeta) (primary, detail string) {
+	named := sum.Name != "" && sum.Name != "term"
+	switch {
+	case named:
+		primary = sum.Name
+		detail = meta.Title
+	case meta.Title != "":
+		primary = meta.Title
+	default:
+		primary = fmt.Sprintf("session %d", sum.ID)
+	}
+	if meta.CWD != "" && meta.CWD != primary && meta.CWD != detail {
+		if detail != "" {
+			detail += "  ·  " + meta.CWD
+		} else {
+			detail = meta.CWD
+		}
+	}
+	return primary, detail
+}
+
+// truncateText shortens text with an ellipsis so it fits maxW pixels.
+func truncateText(face font.Face, text string, maxW int) string {
+	if maxW <= 0 || face == nil {
+		return ""
+	}
+	if font.MeasureString(face, text).Ceil() <= maxW {
+		return text
+	}
+	ellipsis := "…"
+	ew := font.MeasureString(face, ellipsis).Ceil()
+	if ew > maxW {
+		return ""
+	}
+	runes := []rune(text)
+	lo, hi := 0, len(runes)
+	for lo < hi {
+		mid := (lo + hi + 1) / 2
+		if font.MeasureString(face, string(runes[:mid])).Ceil()+ew <= maxW {
+			lo = mid
+		} else {
+			hi = mid - 1
+		}
+	}
+	return string(runes[:lo]) + ellipsis
+}
+
+// drawPickerPreview paints the selected session's metadata and sampled grid.
+func drawPickerPreview(img *image.RGBA, rect image.Rectangle, meta protocol.SessionMeta, style tabStyle, face font.Face, pal vt.Palette) {
+	if rect.Empty() {
+		return
+	}
+	bg := blend(style.bg, style.fg, 0.04)
+	draw.Draw(img, rect, image.NewUniform(bg), image.Point{}, draw.Src)
+	draw.Draw(img, image.Rect(rect.Min.X, rect.Min.Y, rect.Min.X+1, rect.Max.Y),
+		image.NewUniform(blend(style.fg, style.bg, 0.7)), image.Point{}, draw.Src)
+	if face == nil {
+		return
+	}
+	ascent := face.Metrics().Ascent.Ceil()
+	descent := face.Metrics().Descent.Ceil()
+	textH := ascent + descent
+	inner := rect.Inset(pickerPadding / 2)
+
+	title := meta.Title
+	if title == "" {
+		title = meta.Summary.Name
+	}
+	if title == "" {
+		title = fmt.Sprintf("session %d", meta.Summary.ID)
+	}
+	x := inner.Min.X
+	y := inner.Min.Y
+	drawLine := func(text string, c color.NRGBA) {
+		d := font.Drawer{Dst: img, Src: image.NewUniform(c), Face: face, Dot: fixed.P(x, y+ascent)}
+		d.DrawString(truncateText(face, text, inner.Dx()))
+		y += textH
+	}
+	drawLine(title, style.fg)
+	if meta.CWD != "" {
+		drawLine(meta.CWD, blend(style.fg, style.bg, 0.4))
+	}
+	y += 4
+	if meta.Preview == nil {
+		drawLine("no preview yet", blend(style.fg, style.bg, 0.35))
+		return
+	}
+	drawGridSample(img, image.Rect(inner.Min.X, y, inner.Max.X, inner.Max.Y), meta.Preview, style, face, pal)
+}
+
+// drawGridSample renders a sampled terminal grid with the client's font and
+// theme. It is deliberately per-cell: the sample is at most 160x64 cells.
+func drawGridSample(img *image.RGBA, rect image.Rectangle, pv *protocol.SessionPreview, style tabStyle, face font.Face, pal vt.Palette) {
+	if rect.Empty() || pv == nil || len(pv.Lines) == 0 || pv.Cols == 0 {
+		return
+	}
+	cellW := font.MeasureString(face, "M").Ceil()
+	if cellW < 1 {
+		cellW = 1
+	}
+	m := face.Metrics()
+	cellH := m.Ascent.Ceil() + m.Descent.Ceil()
+	if cellH < 1 {
+		cellH = 1
+	}
+	ascent := m.Ascent.Ceil()
+	defFG := style.fg
+	baseBG := blend(style.bg, style.fg, 0.04)
+
+	maxRows := rect.Dy() / cellH
+	maxCols := rect.Dx() / cellW
+	lines := pv.Lines
+	if len(lines) > maxRows {
+		lines = lines[len(lines)-maxRows:]
+	}
+	for row, line := range lines {
+		y := rect.Min.Y + row*cellH
+		col := 0
+		for _, c := range line.Cells {
+			if col >= maxCols {
+				break
+			}
+			if c.Width == 0 {
+				continue
+			}
+			x := rect.Min.X + col*cellW
+			width := cellW
+			if c.Width > 1 {
+				width = cellW * 2
+			}
+			if c.Attr&vt.AttrReverse != 0 {
+				c.FG, c.BG = c.BG, c.FG
+			}
+			bg := baseBG
+			if c.BG.Mode != vt.ColorDefault {
+				bg = resolvePreviewColor(c.BG, baseBG, pal)
+			}
+			cellRect := image.Rect(x, y, min(x+width, rect.Max.X), y+cellH)
+			if !cellRect.Empty() {
+				draw.Draw(img, cellRect, image.NewUniform(bg), image.Point{}, draw.Src)
+			}
+			text := previewCellText(c, pv.Clusters)
+			if text != "" {
+				fg := defFG
+				if c.FG.Mode != vt.ColorDefault {
+					fg = resolvePreviewColor(c.FG, defFG, pal)
+				}
+				d := font.Drawer{
+					Dst: img, Src: image.NewUniform(fg), Face: face,
+					Dot: fixed.P(x, y+ascent),
+				}
+				d.DrawString(text)
+			}
+			col += int(c.Width)
+		}
+	}
+}
+
+// previewCellText resolves a cell's text, including grapheme clusters.
+func previewCellText(c vt.Cell, clusters map[uint32]string) string {
+	if c.Cluster != 0 {
+		if text, ok := clusters[c.Cluster]; ok && text != "" {
+			return text
+		}
+	}
+	if c.Rune == 0 || c.Rune == ' ' {
+		return ""
+	}
+	return string(c.Rune)
+}
+
+// resolvePreviewColor maps a terminal color to RGB using the client palette.
+func resolvePreviewColor(c vt.Color, def color.NRGBA, pal vt.Palette) color.NRGBA {
+	switch c.Mode {
+	case vt.ColorDefault:
+		return def
+	case vt.ColorIndexed:
+		pc := pal[c.Index()]
+		if pc.Mode != vt.ColorRGB {
+			pc = vt.DefaultPalette()[c.Index()]
+		}
+		return color.NRGBA{R: pc.R, G: pc.G, B: pc.B, A: 255}
+	case vt.ColorRGB:
+		return color.NRGBA{R: c.R, G: c.G, B: c.B, A: 255}
+	default:
+		return def
+	}
 }

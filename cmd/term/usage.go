@@ -16,7 +16,9 @@ Usage:
   term [--ssh host] [id]    attach to a remote core over SSH
   term attach [--ssh host] [session-id]
                             attach a window to a live local or remote session
-  term ls [--json]          list live sessions
+  term ls [--json]          list live sessions with their names and titles
+  term rename [--ssh host] <id> <name>
+                            give a session a display name
   term ctl <command>        headless control CLI (see: term ctl help)
   term mcp                  stdio MCP server for local agents
   term icat [flags] <image>...  display images/GIFs inline
@@ -58,12 +60,14 @@ func commandUsage(name string, w io.Writer) bool {
 	case "ls", "list":
 		_, _ = fmt.Fprint(w, `Usage: term ls [--json]
 
-List live sessions with their id, tab/pane counts and whether a controller
-(UI window or agent) is attached. Does not start a core.
+List live sessions with their id, name, terminal title, working directory and
+whether a controller (UI window or agent) is attached. Does not start a core.
 
 `)
 	case "attach":
 		attachUsage(w)
+	case "rename":
+		renameUsage(w)
 	case "ctl":
 		ctlUsage(w)
 	case "mcp":

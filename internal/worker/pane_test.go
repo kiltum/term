@@ -107,3 +107,42 @@ func TestTakeHistory(t *testing.T) {
 		t.Fatal("zero history count accepted")
 	}
 }
+
+func TestTakePreviewSamplesBottomRows(t *testing.T) {
+	p := startPane(t, "printf 'aa\\nbb\\ncc\\ndd'", 4)
+	waitExit(t, p)
+
+	pv := p.TakePreview(3, 2)
+	if pv.Cols != 3 || pv.Rows != 2 {
+		t.Fatalf("preview size = %dx%d, want 3x2", pv.Cols, pv.Rows)
+	}
+	if len(pv.Lines) != 2 {
+		t.Fatalf("preview lines = %d, want 2", len(pv.Lines))
+	}
+	if got := previewText(pv.Lines[0]); got != "cc" {
+		t.Fatalf("line 0 = %q, want the bottom rows", got)
+	}
+	if got := previewText(pv.Lines[1]); got != "dd" {
+		t.Fatalf("line 1 = %q, want dd", got)
+	}
+
+	wide := p.TakePreview(1, 4)
+	if wide.Cols != 1 || len(wide.Lines[0]) > 1 {
+		t.Fatalf("preview did not clamp columns: %dx%d line %d", wide.Cols, wide.Rows, len(wide.Lines[0]))
+	}
+}
+
+func previewText(cells []vt.Cell) string {
+	var out []rune
+	for _, c := range cells {
+		if c.Width == 0 {
+			continue
+		}
+		if c.Rune == 0 {
+			out = append(out, ' ')
+			continue
+		}
+		out = append(out, c.Rune)
+	}
+	return string(out)
+}

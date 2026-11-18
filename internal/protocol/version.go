@@ -12,7 +12,7 @@ const (
 	// the major version to connect.
 	MajorVersion uint16 = 1
 	// MinorVersion is the newest additive version implemented here.
-	MinorVersion uint16 = 0
+	MinorVersion uint16 = 1
 )
 
 // Feature names from the baseline registry in docs/design/CORE-PROTOCOL.md. An
@@ -24,6 +24,10 @@ const (
 	FeatureSessionConfig = "session-config"
 	// FeatureInlineImages marks EventImage inline-image payloads.
 	FeatureInlineImages = "inline-images"
+	// FeatureSessionMetadata marks session titles, directories, previews and
+	// display-name changes: LIST_SESSION_META, SESSION_META_LIST,
+	// SESSION_RENAMED and RENAME_SESSION.
+	FeatureSessionMetadata = "session-metadata"
 	// FeatureAgentStatus marks support for agent status fields and events.
 	FeatureAgentStatus = "agent-status"
 	// FeatureFileTransfer marks support for transfer commands and data frames.

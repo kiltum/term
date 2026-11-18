@@ -91,6 +91,17 @@ func main() {
 		}
 		return
 	}
+	if len(os.Args) > 1 && os.Args[1] == "rename" {
+		if len(os.Args) > 2 && (os.Args[2] == "-h" || os.Args[2] == "--help") {
+			renameUsage(os.Stdout)
+			return
+		}
+		if err := runRename(os.Args[2:]); err != nil && !errors.Is(err, flag.ErrHelp) {
+			fmt.Fprintf(os.Stderr, "term rename: %v\n", err)
+			os.Exit(1)
+		}
+		return
+	}
 	var attachID protocol.SessionID
 	attachRequested := false
 	if len(os.Args) > 1 && os.Args[1] == "attach" {

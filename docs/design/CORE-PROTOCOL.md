@@ -159,6 +159,7 @@ change gets a new name or a new major.
 | `observer-client` | client → core | 1.0 (implemented) | attach mode observer, read-only snapshots |
 | `session-config` | client → core | 1.0 (implemented) | `CREATE_SESSION_EX`, per-session worker config |
 | `inline-images` | core → client | 1.0 (implemented) | `EVENT` kind image: inline put/delete/move/frame/animate/virtual payloads |
+| `session-metadata` | both | 1.1 (implemented) | `LIST_SESSION_META`/`SESSION_META_LIST`, `RENAME_SESSION`/`SESSION_RENAMED`; active-pane title, working directory and bounded preview |
 | `agent-status` | core → client | 1.1 (planned) | status field/events and attention UI |
 | `file-transfer` | both | 1.2 (planned) | transfer commands and data frames |
 | `remote-attach` | client → core | future major/minor | authenticated remote handshake |
@@ -231,6 +232,8 @@ Client → core:
 | `LIST_SESSIONS` | — | returns summaries |
 | `CREATE_SESSION` | name, initial grid/cell size | core starts one pane with server session config and attaches the caller as controller; replies `ATTACHED` |
 | `CREATE_SESSION_EX` | name, grid/cell size, worker config | feature `session-config`: same as `CREATE_SESSION` with per-session executable/argv, environment, cwd and scrollback; empty fields inherit the core session config. Later tabs/splits reuse the resolved config. |
+| `LIST_SESSION_META` | preview cols/rows | feature `session-metadata`: the baseline `SESSION_LIST` summary is frozen, so richer identification data uses its own request. Non-zero cols/rows also ask for a bounded preview of each session's active pane. |
+| `RENAME_SESSION` | session_id, name | feature `session-metadata`: change a session's display name. Metadata only; panes, PTYs and terminal state are untouched, and it does not take the controller slot. |
 | `ATTACH` | session_id, attach_mode, grid/cell size, query_baseline? | reply `ATTACHED` + snapshots |
 | `DETACH` | — | closes this client's attachment; no PTY impact |
 | `CREATE_TAB` | session_id | core creates a tab with one pane |
@@ -265,6 +268,8 @@ Core → client:
 | `EVENT` | pane_id, kind, payload | title/bell/notify/clipboard/OSC50/OSC22/image/cwd/agent |
 | `POLICY_REQUEST` | request_id, kind, payload | to controller; timeout enforced |
 | `SESSION_CLOSED` | session_id, reason | client closes window or shows empty state |
+| `SESSION_META_LIST` | entries | feature `session-metadata`: reply to `LIST_SESSION_META`; each entry carries the summary plus active pane id, sanitized title, display directory and optional preview |
+| `SESSION_RENAMED` | session_id, name | feature `session-metadata`: broadcast to every client that negotiated the feature, so open pickers and listings update |
 | `ERROR` | code, message, request_id? | protocol or command failure |
 
 `CLOSE_PANE`, `CLOSE_TAB`, `SHUTDOWN` must never be reachable from a worker
@@ -347,6 +352,32 @@ core keeps the last baseline (bounded) or falls back to canonical xterm. This
 is the only presentation-derived value that affects terminal replies; it is
 not rendering config.
 
+### Session metadata and previews
+
+The baseline `SessionSummary` (id, name, tab/pane counts, controller count) is
+frozen and stays the attach decision input. Identifying *which* session is
+which needs more, so the optional `session-metadata` feature adds it:
+
+- The worker owns the active pane's title (OSC 0/2) and working directory
+  (OSC 7) and reports them in `PANE_STATE`, `PANE_DAMAGE`, `PANE_FULL` and
+  events. The core caches the last reported values only; it never parses
+  terminal output.
+- `LIST_SESSION_META` returns the cached values, sanitized (C0/C1/bidirectional
+  controls stripped, bounded runes) and with an OSC 7 `file://` URI reduced to a
+  display path. `RENAME_SESSION` changes only the session's display name.
+- With non-zero preview dimensions the core asks each active pane's worker for
+  a `WORKER_PREVIEW`: the visible grid sampled to at most 160x64 cells, bottom
+  rows and left columns, with links and image references cleared. The listing
+  waits a bounded time (250 ms) for replies; a slow or absent worker simply
+  yields metadata without a preview.
+- A preview is terminal state, not pixels. The client renders it with its own
+  fonts, theme and palette. The core never stores a bitmap or scrollback
+  contents, and the wire carries no rendering decisions.
+
+A client that did not advertise `session-metadata` never receives
+`SESSION_META_LIST` or `SESSION_RENAMED`, and sending the optional request
+without the feature yields `ERROR{code=unsupported_feature}`.
+
 ### Images and links
 
 - Link table maps small IDs to sanitized parameters and URI. Cells reference
@@ -367,6 +398,7 @@ Core ↔ worker uses the same framing with worker-specific types. Core sends:
 - `WORKER_HISTORY_REQUEST{pane_id, first, count}`;
 - `WORKER_POLICY_REPLY{request_id, allowed, data}`;
 - `WORKER_SET_INTEREST{pane_id, want_damage bool}`;
+- `WORKER_PREVIEW_REQUEST{pane_id, request_id, cols, rows}`;
 - `WORKER_SHUTDOWN`.
 
 Worker sends:
@@ -375,6 +407,7 @@ Worker sends:
 - `WORKER_FULL` / `WORKER_DAMAGE` / `WORKER_ROWS` / `WORKER_STATE`;
 - `WORKER_EVENT` (title, bell, notification, clipboard request, OSC 50/22,
   image, cwd, shell integration, agent status);
+- `WORKER_PREVIEW{pane_id, request_id, preview}` — a bounded sampled visible grid;
 - `WORKER_EXIT{status, signal}`;
 - `WORKER_ERROR{code, message}`.
 
@@ -432,7 +465,8 @@ continues to parse PTY output. On attach, core requests a full snapshot.
 - Chunking: the same snapshot must decode identically when split at any byte
   boundary.
 - Integration: real PTY, detach/attach, resize, worker crash, core exit,
-  stale socket, policy timeout, image replay, search history.
+  stale socket, policy timeout, image replay, search history, session metadata
+  and preview sampling.
 - Two-client: controller/observer, different fonts/themes, query baseline,
   promotion.
 - Race detector on core, workers and client mirror.

@@ -11,7 +11,7 @@ func TestMainUsageCoversCommands(t *testing.T) {
 	mainUsage(&buf)
 	text := buf.String()
 	for _, want := range []string{
-		"term attach", "term ls", "term ctl", "term mcp", "term icat",
+		"term attach", "term ls", "term rename", "term ctl", "term mcp", "term icat",
 		"term help", "TERM_DEBUG", "Examples:",
 	} {
 		if !strings.Contains(text, want) {
@@ -31,6 +31,10 @@ func TestCommandUsage(t *testing.T) {
 	if !strings.Contains(single, "term ctl") || !strings.Contains(single, "capture") ||
 		!strings.Contains(single, "wait") || !strings.Contains(single, "close") {
 		t.Fatalf("ctl usage = %s", single)
+	}
+	var rename bytes.Buffer
+	if !commandUsage("rename", &rename) || !strings.Contains(rename.String(), "term rename") {
+		t.Fatalf("rename usage = %s", rename.String())
 	}
 	var buf bytes.Buffer
 	if commandUsage("nope", &buf) {

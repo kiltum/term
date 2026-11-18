@@ -41,8 +41,9 @@ Add a headless control client, a CLI and an MCP adapter:
    window closing.
 3. **`term mcp`** — an stdio MCP server over `internal/control`, built on the
    official Go MCP SDK. Tools: list sessions/panes, create, send, capture,
-   wait, resize, close, observe and detach. It is a thin adapter; no terminal
-   parsing or policy lives in it.
+   wait, resize, close, rename, observe and detach. Listing includes the
+   session-metadata title and directory when the core supports them. It is a
+   thin adapter; no terminal parsing or policy lives in it.
 4. **Protocol addition** — `CREATE_SESSION_EX` (`session-config` feature) lets
    a client override the worker config for one session: executable/argv,
    environment, cwd and scrollback. Empty fields inherit the core's configured

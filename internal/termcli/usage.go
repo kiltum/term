@@ -47,7 +47,7 @@ output carries JSON-RPC only; diagnostics go to stderr. The server starts a
 core lazily when a tool creates the first session.
 
 Tools: term_list_sessions, term_create_session, term_list_panes, term_send,
-term_capture, term_wait, term_resize, term_close_session,
+term_capture, term_wait, term_resize, term_close_session, term_rename_session,
 term_observe_session, term_detach_session.
 
 Client configuration example:

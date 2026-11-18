@@ -8,6 +8,17 @@ candidates tagged `-rc.N`.
 
 ### Added
 
+- Session identification: the picker and `term ls` now show each session's
+  active-pane terminal title and working directory instead of only counts.
+  Selecting a session in the picker also renders a small bounded preview of its
+  visible screen with the client's own fonts and theme. `term rename <id>
+  <name>` (and `r` in the picker) gives a session a stable display name, and
+  `term ls --json` exposes the same fields. The data travels in the new
+  `session-metadata` feature (`LIST_SESSION_META`/`SESSION_META_LIST`,
+  `RENAME_SESSION`/`SESSION_RENAMED`, `WORKER_PREVIEW_REQUEST`/`WORKER_PREVIEW`);
+  the frozen `SessionSummary` layout is unchanged, and an older core simply
+  lists without titles or previews. MCP listings include the title and
+  directory, and `term_rename_session` names an agent's workspace.
 - First-run configuration: launching `term` with no flags when no config
   exists (neither the XDG/`~/.config` path nor the legacy Application Support
   path) writes a commented default `config.toml` with mode `0600` in a `0700`

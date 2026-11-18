@@ -48,6 +48,12 @@ func main() {
 				os.Exit(1)
 			}
 			return
+		case "rename":
+			if err := termcli.Rename(os.Args[2:]); err != nil {
+				fmt.Fprintf(os.Stderr, "term-headless rename: %v\n", err)
+				os.Exit(1)
+			}
+			return
 		case "ctl":
 			if err := termcli.Ctl(os.Args[2:]); err != nil {
 				fmt.Fprintf(os.Stderr, "term-headless ctl: %v\n", err)
@@ -91,6 +97,7 @@ remote machine that should host sessions but not run a graphical client.
 
 Usage:
   term-headless ls [flags]               list local or remote sessions
+  term-headless rename <id> <name>       name a session for listings and pickers
   term-headless ctl <command>            headless control CLI (see: ctl help)
   term-headless mcp                      stdio MCP server for agents
   term-headless __core [-config path]    run the per-user core (normally detached)

@@ -148,6 +148,13 @@ It keeps a mutable client-side mirror of each attached pane implementing the
 existing renderer `ScreenSource`/selection/search source contracts. It never
 mutates a worker's screen.
 
+Before attaching, the session picker and `term ls` use the optional
+`session-metadata` feature: the core reports each session's active-pane title,
+working directory and display name, and can ask workers for a bounded sampled
+preview of the visible grid. Preview content is terminal state; the client
+renders it with its own fonts and theme, and the core stores neither pixels nor
+scrollback.
+
 ### Control clients (`term ctl`, `term mcp`)
 
 `internal/control` is a headless TERM-IPC/1 client built on

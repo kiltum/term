@@ -27,20 +27,57 @@ func TestWriteSessionTable(t *testing.T) {
 	err := writeSessionTable(&buf, []protocol.SessionSummary{
 		{ID: 1, Tabs: 1, Panes: 1},
 		{ID: 2, Name: "build", Tabs: 2, Panes: 3, Controllers: 1},
+	}, []protocol.SessionMeta{
+		{Summary: protocol.SessionSummary{ID: 1}, Title: "vim ~/src", CWD: "/home/me/src"},
+		{Summary: protocol.SessionSummary{ID: 2, Name: "build"}, Title: "make", CWD: "/src/api"},
 	})
 	if err != nil {
 		t.Fatalf("writeSessionTable: %v", err)
 	}
 	got := buf.String()
-	for _, want := range []string{"ID", "TABS", "PANES", "STATUS"} {
+	for _, want := range []string{"ID", "NAME", "TITLE", "CWD", "STATUS"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("header missing %q:\n%s", want, got)
 		}
 	}
-	for _, want := range []string{"1  1  1  free", "2  2  3  attached"} {
-		if !strings.Contains(strings.Join(strings.Fields(got), " "), strings.Join(strings.Fields(want), " ")) {
-			// Compare token runs so tabwriter spacing differences do not matter.
+	flat := strings.Join(strings.Fields(got), " ")
+	for _, want := range []string{
+		"1 - vim ~/src /home/me/src free",
+		"2 build make /src/api attached",
+	} {
+		if !strings.Contains(flat, want) {
 			t.Errorf("row %q missing:\n%s", want, got)
 		}
+	}
+}
+
+func TestSessionJSONIncludesMetadata(t *testing.T) {
+	var buf bytes.Buffer
+	err := writeSessionJSON(&buf, []protocol.SessionSummary{
+		{ID: 2, Name: "build", Tabs: 2, Panes: 3, Controllers: 1},
+	}, []protocol.SessionMeta{
+		{Summary: protocol.SessionSummary{ID: 2, Name: "build"}, Title: "make", CWD: "/src/api"},
+	})
+	if err != nil {
+		t.Fatalf("writeSessionJSON: %v", err)
+	}
+	got := buf.String()
+	for _, want := range []string{`"id": 2`, `"name": "build"`, `"title": "make"`, `"cwd": "/src/api"`, `"status": "attached"`} {
+		if !strings.Contains(got, want) {
+			t.Errorf("JSON missing %q:\n%s", want, got)
+		}
+	}
+}
+
+func TestTableTextTruncates(t *testing.T) {
+	if got := tableText("", 10); got != "-" {
+		t.Fatalf("empty = %q", got)
+	}
+	if got := tableText("  hello  ", 10); got != "hello" {
+		t.Fatalf("trimmed = %q", got)
+	}
+	got := tableText(strings.Repeat("x", 20), 10)
+	if runes := []rune(got); len(runes) != 10 || !strings.HasSuffix(got, "…") {
+		t.Fatalf("truncated = %q", got)
 	}
 }

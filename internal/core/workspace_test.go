@@ -1213,3 +1213,23 @@ func TestConcurrentWorkspace(t *testing.T) {
 		t.Fatal("concurrent use emptied the workspace")
 	}
 }
+
+func TestPaneCWDAndSessionMeta(t *testing.T) {
+	w, sid, pane := newTestSession(t)
+	if err := w.SetPaneTitle(pane, "vim ~/src"); err != nil {
+		t.Fatalf("SetPaneTitle: %v", err)
+	}
+	if err := w.SetPaneCWD(pane, "/home/me/src"); err != nil {
+		t.Fatalf("SetPaneCWD: %v", err)
+	}
+	if got := mustPane(t, w, pane).CWD; got != "/home/me/src" {
+		t.Fatalf("pane cwd = %q, want /home/me/src", got)
+	}
+	info := mustSession(t, w, sid)
+	if info.ActivePane != pane || info.Title != "vim ~/src" || info.CWD != "/home/me/src" {
+		t.Fatalf("session meta = pane %d title %q cwd %q", info.ActivePane, info.Title, info.CWD)
+	}
+	if err := w.SetPaneCWD(PaneID(999), "/tmp"); err == nil {
+		t.Fatal("SetPaneCWD accepted an unknown pane")
+	}
+}

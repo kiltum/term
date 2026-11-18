@@ -285,15 +285,34 @@ func (e *encBuf) sessions(sessions []SessionSummary) error {
 	}
 	e.u16(uint16(len(sessions)))
 	for _, session := range sessions {
-		e.u64(uint64(session.ID))
-		if err := e.name(session.Name); err != nil {
+		if err := e.sessionSummary(&session); err != nil {
 			return err
 		}
-		e.u16(session.Tabs)
-		e.u16(session.Panes)
-		e.u16(session.Controllers)
 	}
 	return nil
+}
+
+// sessionSummary appends one summary entry.
+func (e *encBuf) sessionSummary(session *SessionSummary) error {
+	e.u64(uint64(session.ID))
+	if err := e.name(session.Name); err != nil {
+		return err
+	}
+	e.u16(session.Tabs)
+	e.u16(session.Panes)
+	e.u16(session.Controllers)
+	return nil
+}
+
+// sessionSummary reads one summary entry.
+func (d *decBuf) sessionSummary() SessionSummary {
+	return SessionSummary{
+		ID:          SessionID(d.u64()),
+		Name:        d.name(),
+		Tabs:        d.u16(),
+		Panes:       d.u16(),
+		Controllers: d.u16(),
+	}
 }
 
 // sessions reads a bounded session summary list.
@@ -311,13 +330,7 @@ func (d *decBuf) sessions() []SessionSummary {
 	}
 	sessions := make([]SessionSummary, 0, n)
 	for i := 0; i < n; i++ {
-		session := SessionSummary{
-			ID:          SessionID(d.u64()),
-			Name:        d.name(),
-			Tabs:        d.u16(),
-			Panes:       d.u16(),
-			Controllers: d.u16(),
-		}
+		session := d.sessionSummary()
 		if d.err != nil {
 			return nil
 		}

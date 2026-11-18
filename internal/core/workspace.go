@@ -38,6 +38,7 @@ type pane struct {
 	tab      *tab
 	node     *node
 	title    string
+	cwd      string
 	state    PaneState
 	exitCode int
 }
@@ -317,6 +318,21 @@ func (w *Workspace) SetPaneTitle(paneID PaneID, title string) error {
 		return fmt.Errorf("core: set pane title %d: %w", paneID, ErrPaneNotFound)
 	}
 	p.title = title
+	return nil
+}
+
+// SetPaneCWD updates the working directory the core associates with a pane. It
+// does not parse terminal output; callers forward OSC 7 events or pane state
+// here.
+func (w *Workspace) SetPaneCWD(paneID PaneID, cwd string) error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+
+	p, ok := w.panes[paneID]
+	if !ok {
+		return fmt.Errorf("core: set pane cwd %d: %w", paneID, ErrPaneNotFound)
+	}
+	p.cwd = cwd
 	return nil
 }
 
@@ -725,7 +741,41 @@ func (w *Workspace) sessionInfoLocked(s *session) SessionInfo {
 	for _, c := range s.clients {
 		info.Clients = append(info.Clients, clientInfoLocked(c))
 	}
+	info.ActivePane, info.Title, info.CWD = activePaneLocked(s)
 	return info
+}
+
+// activePaneLocked returns the active pane of the session's active tab and its
+// display metadata. It falls back to the first pane in tab order so a session
+// with an unset active pane still reports something useful.
+func activePaneLocked(s *session) (PaneID, string, string) {
+	for _, t := range s.tabs {
+		if t.id != s.activeTab {
+			continue
+		}
+		var active *pane
+		t.walk(func(n *node) {
+			if n.pane != nil && n.pane.id == t.activePane {
+				active = n.pane
+			}
+		})
+		if active != nil {
+			return active.id, active.title, active.cwd
+		}
+		break
+	}
+	for _, t := range s.tabs {
+		var first *pane
+		t.walk(func(n *node) {
+			if first == nil && n.pane != nil {
+				first = n.pane
+			}
+		})
+		if first != nil {
+			return first.id, first.title, first.cwd
+		}
+	}
+	return 0, "", ""
 }
 
 func tabInfoLocked(t *tab) TabInfo {
@@ -741,6 +791,7 @@ func paneInfoLocked(p *pane) PaneInfo {
 	info := PaneInfo{
 		ID:       p.id,
 		Title:    p.title,
+		CWD:      p.cwd,
 		State:    p.state,
 		ExitCode: p.exitCode,
 	}

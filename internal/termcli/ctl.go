@@ -69,7 +69,7 @@ func ctlList(args []string) error {
 		fmt.Println("no sessions")
 		return nil
 	}
-	return writeSessionTable(os.Stdout, sessions)
+	return writeSessionTable(os.Stdout, sessions, nil)
 }
 
 func ctlNew(args []string) error {

@@ -13,10 +13,13 @@ import (
 	"github.com/kiltum/term/internal/protocol"
 )
 
-// sessionSummary is a JSON-friendly view of SessionSummary.
+// sessionSummary is a JSON-friendly view of SessionSummary plus the optional
+// session-metadata title and directory.
 type sessionSummary struct {
 	ID          uint64 `json:"id"`
 	Name        string `json:"name,omitempty"`
+	Title       string `json:"title,omitempty"`
+	CWD         string `json:"cwd,omitempty"`
 	Tabs        uint16 `json:"tabs"`
 	Panes       uint16 `json:"panes"`
 	Controllers uint16 `json:"controllers"`
@@ -48,6 +51,11 @@ type createArgs struct {
 	Cols       int               `json:"cols,omitempty" jsonschema:"initial columns"`
 	Rows       int               `json:"rows,omitempty" jsonschema:"initial rows"`
 	Scrollback uint32            `json:"scrollback,omitempty" jsonschema:"retained scrollback lines; 0 uses the core default"`
+}
+
+type renameArgs struct {
+	SessionID uint64 `json:"session_id" jsonschema:"session id from term_list_sessions or term_create_session"`
+	Name      string `json:"name" jsonschema:"new display name"`
 }
 
 type sendArgs struct {
@@ -130,6 +138,11 @@ func (s *Server) register(srv *sdk.Server) {
 	}, s.closeSession)
 
 	sdk.AddTool(srv, &sdk.Tool{
+		Name:        "term_rename_session",
+		Description: "Give a session a display name for listings and the picker. Metadata only; panes and child processes are untouched.",
+	}, s.renameSession)
+
+	sdk.AddTool(srv, &sdk.Tool{
 		Name:        "term_observe_session",
 		Description: "Attach read-only to an existing session, including one a UI window controls. Use it to inspect the user's terminal without taking the keyboard.",
 	}, s.observeSession)
@@ -141,17 +154,37 @@ func (s *Server) register(srv *sdk.Server) {
 }
 
 func (s *Server) listSessions(ctx context.Context, _ *sdk.CallToolRequest, _ emptyArgs) (*sdk.CallToolResult, any, error) {
-	sessions, err := s.manager().List(ctx)
+	sessions, metas, err := s.manager().ListMeta(ctx)
 	if err != nil {
 		return nil, nil, err
 	}
+	metaByID := make(map[protocol.SessionID]protocol.SessionMeta, len(metas))
+	for _, meta := range metas {
+		metaByID[meta.Summary.ID] = meta
+	}
 	out := make([]sessionSummary, 0, len(sessions))
 	for _, sum := range sessions {
+		meta := metaByID[sum.ID]
 		out = append(out, sessionSummary{
-			ID: uint64(sum.ID), Name: sum.Name, Tabs: sum.Tabs, Panes: sum.Panes, Controllers: sum.Controllers,
+			ID: uint64(sum.ID), Name: sum.Name, Title: meta.Title, CWD: meta.CWD,
+			Tabs: sum.Tabs, Panes: sum.Panes, Controllers: sum.Controllers,
 		})
 	}
 	return jsonResult(out)
+}
+
+// renameSession sets a session's display name. It is not a write to a pane, so
+// it is allowed for any session the manager can see, and it logs only ids and
+// a length.
+func (s *Server) renameSession(ctx context.Context, _ *sdk.CallToolRequest, args renameArgs) (*sdk.CallToolResult, any, error) {
+	if args.Name == "" {
+		return nil, nil, fmt.Errorf("name is required")
+	}
+	slog.Info("mcp: rename", "session", args.SessionID, "name_len", len(args.Name))
+	if err := s.manager().Rename(ctx, protocol.SessionID(args.SessionID), args.Name); err != nil {
+		return nil, nil, err
+	}
+	return textResult("renamed")
 }
 
 func (s *Server) createSession(ctx context.Context, _ *sdk.CallToolRequest, args createArgs) (*sdk.CallToolResult, any, error) {

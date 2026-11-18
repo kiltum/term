@@ -249,3 +249,99 @@ func (p *Pane) TakeHistory(first, count int) (*History, error) {
 	})
 	return h, nil
 }
+
+// Preview sample bounds. They match the protocol's preview caps.
+const (
+	// MaxPreviewCols is the largest preview sample width.
+	MaxPreviewCols = 160
+	// MaxPreviewRows is the largest preview sample height.
+	MaxPreviewRows = 64
+)
+
+// Preview is a sampled copy of the visible grid. It is terminal state, not a
+// bitmap: clients render it with their own fonts and theme. Rows are the bottom
+// of the screen and columns start at the left edge, so the sample shows the
+// prompt area where activity is usually visible.
+type Preview struct {
+	// Cols and Rows are the sample size in cells.
+	Cols, Rows int
+	// Lines holds one sampled row per visible line, top to bottom.
+	Lines [][]vt.Cell
+	// Clusters holds the text for every cluster id in Lines.
+	Clusters map[uint32]string
+}
+
+// TakePreview samples the visible grid down to maxCols by maxRows cells. It
+// clears link, image and placement references: a preview is not interactive.
+func (p *Pane) TakePreview(maxCols, maxRows int) *Preview {
+	maxCols = clampPreviewDim(maxCols, MaxPreviewCols)
+	maxRows = clampPreviewDim(maxRows, MaxPreviewRows)
+	pv := &Preview{Cols: maxCols, Clusters: make(map[uint32]string)}
+	p.sess.WithScreen(func(sc *vt.Screen) {
+		cols, rows := sc.Size()
+		if maxCols > cols {
+			maxCols = cols
+		}
+		pv.Cols = maxCols
+		lines := make([][]vt.Cell, 0, rows)
+		for y := 0; y < rows; y++ {
+			cells := sc.Row(y)
+			if len(cells) > maxCols {
+				cells = cells[:maxCols]
+			}
+			line := append([]vt.Cell(nil), cells...)
+			for i := range line {
+				line[i].Link = 0
+				line[i].Image = 0
+				line[i].Placement = 0
+				line[i].ImageRow = 0
+				line[i].ImageCol = 0
+			}
+			// Do not leave a wide cell without its continuation at the cut.
+			if n := len(line); n > 0 && line[n-1].Width > 1 {
+				line[n-1].Width = 1
+			}
+			for len(line) > 0 && blankPreviewCell(line[len(line)-1]) {
+				line = line[:len(line)-1]
+			}
+			lines = append(lines, line)
+		}
+		// Drop trailing empty screen rows so a short session shows its
+		// content instead of a blank prompt area.
+		for len(lines) > 0 && len(lines[len(lines)-1]) == 0 {
+			lines = lines[:len(lines)-1]
+		}
+		if len(lines) > maxRows {
+			lines = lines[len(lines)-maxRows:]
+		}
+		pv.Rows = len(lines)
+		pv.Lines = lines
+		for _, line := range lines {
+			for i := range line {
+				if line[i].Cluster != 0 {
+					if _, ok := pv.Clusters[line[i].Cluster]; !ok {
+						pv.Clusters[line[i].Cluster] = sc.CellText(line[i])
+					}
+				}
+			}
+		}
+	})
+	return pv
+}
+
+func clampPreviewDim(v, limit int) int {
+	if v < 1 {
+		return 1
+	}
+	if v > limit {
+		return limit
+	}
+	return v
+}
+
+func blankPreviewCell(c vt.Cell) bool {
+	return (c.Rune == 0 || c.Rune == ' ') &&
+		c.Width <= 1 && c.Attr == 0 && c.Underline == 0 &&
+		c.FG.Mode == vt.ColorDefault && c.BG.Mode == vt.ColorDefault && c.UL.Mode == vt.ColorDefault &&
+		c.Cluster == 0
+}

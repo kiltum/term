@@ -1233,6 +1233,10 @@ func DecodeMessage(messageType MessageType, payload []byte) (Message, error) {
 		return DecodeCreateSession(payload)
 	case TypeCreateSessionEx:
 		return DecodeCreateSessionEx(payload)
+	case TypeListSessionMeta:
+		return DecodeListSessionMeta(payload)
+	case TypeRenameSession:
+		return DecodeRenameSession(payload)
 	case TypeAttach:
 		return DecodeAttach(payload)
 	case TypeDetach:
@@ -1293,6 +1297,10 @@ func DecodeMessage(messageType MessageType, payload []byte) (Message, error) {
 		return DecodePolicyRequest(payload)
 	case TypeError:
 		return DecodeError(payload)
+	case TypeSessionMetaList:
+		return DecodeSessionMetaList(payload)
+	case TypeSessionRenamed:
+		return DecodeSessionRenamed(payload)
 	case TypeWorkerInit:
 		return DecodeWorkerInit(payload)
 	case TypeWorkerReady:
@@ -1327,6 +1335,10 @@ func DecodeMessage(messageType MessageType, payload []byte) (Message, error) {
 		return DecodeWorkerError(payload)
 	case TypeWorkerFatal:
 		return DecodeWorkerFatal(payload)
+	case TypeWorkerPreviewRequest:
+		return DecodeWorkerPreviewRequest(payload)
+	case TypeWorkerPreview:
+		return DecodeWorkerPreview(payload)
 	case TypeMovePane:
 		return nil, fmt.Errorf("%w: %s", ErrUnsupportedPayload, messageType)
 	case MessageInvalid:

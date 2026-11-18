@@ -88,6 +88,30 @@ func (h *History) WorkerRows(paneID uint64, requestID uint64) *protocol.WorkerRo
 	}
 }
 
+// ProtocolPreview converts a sampled grid to the wire type.
+func (p *Preview) ProtocolPreview(paneID uint64) protocol.SessionPreview {
+	rows := make([]protocol.CellRow, len(p.Lines))
+	for i := range p.Lines {
+		rows[i] = protocol.CellRow{Index: uint16(i), Cells: p.Lines[i]}
+	}
+	return protocol.SessionPreview{
+		PaneID:   protocol.PaneID(paneID),
+		Cols:     uint16(p.Cols),
+		Rows:     uint16(p.Rows),
+		Lines:    rows,
+		Clusters: p.Clusters,
+	}
+}
+
+// WorkerPreview converts a sampled grid to a WORKER_PREVIEW message.
+func (p *Preview) WorkerPreview(paneID uint64, requestID uint64) *protocol.WorkerPreview {
+	return &protocol.WorkerPreview{
+		PaneID:    protocol.PaneID(paneID),
+		RequestID: protocol.RequestID(requestID),
+		Preview:   p.ProtocolPreview(paneID),
+	}
+}
+
 // ProtocolEvent maps one vt event to the presentation-neutral wire envelope.
 // Clipboard events receive requestID so a client can answer with POLICY_REPLY.
 func ProtocolEvent(ev vt.Event, requestID protocol.RequestID) (protocol.PaneEvent, bool) {

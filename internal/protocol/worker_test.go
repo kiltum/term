@@ -91,6 +91,8 @@ func workerMessages() []Message {
 		&WorkerExit{PaneID: 12, Status: -1, Signal: 15},
 		&WorkerError{Code: CodeInternal, Message: "reader failed", RequestID: 7, Retryable: true},
 		&WorkerFatal{Code: CodeInternal, Message: "pty failed"},
+		&WorkerPreviewRequest{PaneID: 12, RequestID: 21, Cols: 40, Rows: 10},
+		&WorkerPreview{PaneID: 12, RequestID: 21, Preview: sampleSessionPreview()},
 	}
 	for _, event := range sampleWorkerEvents() {
 		messages = append(messages, &WorkerEvent{PaneID: 12, Event: event})
@@ -139,6 +141,8 @@ func TestWorkerMessageTypeNumbers(t *testing.T) {
 		{TypeWorkerExit, 78, "WORKER_EXIT"},
 		{TypeWorkerError, 79, "WORKER_ERROR"},
 		{TypeWorkerFatal, 80, "WORKER_FATAL"},
+		{TypeWorkerPreviewRequest, 81, "WORKER_PREVIEW_REQUEST"},
+		{TypeWorkerPreview, 82, "WORKER_PREVIEW"},
 	}
 	for _, test := range cases {
 		if uint8(test.messageType) != test.number {
@@ -154,7 +158,7 @@ func TestWorkerMessageTypeNumbers(t *testing.T) {
 }
 
 func TestDecodeMessageUnknownWorkerBlockTypes(t *testing.T) {
-	for _, messageType := range []MessageType{MessageType(63), MessageType(81), MessageType(0xEE)} {
+	for _, messageType := range []MessageType{MessageType(63), MessageType(83), MessageType(0xEE)} {
 		if _, err := DecodeMessage(messageType, nil); !errors.Is(err, ErrUnknownMessage) {
 			t.Fatalf("type %d: error = %v, want ErrUnknownMessage", messageType, err)
 		}
@@ -434,6 +438,8 @@ func FuzzDecodeWorkerMessage(f *testing.F) {
 		TypeWorkerExit,
 		TypeWorkerError,
 		TypeWorkerFatal,
+		TypeWorkerPreviewRequest,
+		TypeWorkerPreview,
 	}
 	f.Fuzz(func(t *testing.T, data []byte) {
 		for _, messageType := range messageTypes {

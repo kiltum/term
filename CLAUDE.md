@@ -164,6 +164,12 @@ Run flags: `-e <command>`, `-config <path>`, `-font-size <sp>`;
   non-Latin input source does not change Ctrl+D or `cmd+alt+r`/`cmd+alt+w`.
   Command chords are claimed only when `[keybindings]` owns them; unbound ones
   return to AppKit for Hide/Minimize/Spotlight. Add bindings normally.
+- `SessionSummary` and the 1.0 message layouts are frozen. Session titles,
+  working directories, previews and renames travel in the optional
+  `session-metadata` feature (`LIST_SESSION_META`, `SESSION_META_LIST`,
+  `RENAME_SESSION`, `SESSION_RENAMED`, worker preview requests). The core only
+  caches what workers report; it never parses terminal output, and previews are
+  bounded cell samples that clients render themselves.
 - The client reloads presentation config live: `[reload] watch` (default),
   `cmd+alt+r` and SIGHUP rebuild fonts, theme, padding, opacity, background,
   tab bar, keybindings and policy without restarting sessions. The core does

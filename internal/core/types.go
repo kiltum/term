@@ -173,7 +173,11 @@ type PaneInfo struct {
 	TabID     TabID
 	// Title is the display title known to the core. The worker owns terminal
 	// title content; the protocol layer forwards updates through SetPaneTitle.
-	Title    string
+	Title string
+	// CWD is the working directory known to the core. The worker owns the
+	// terminal's OSC 7 state; the protocol layer forwards updates through
+	// SetPaneCWD.
+	CWD      string
 	State    PaneState
 	ExitCode int
 }
@@ -209,6 +213,13 @@ type SessionInfo struct {
 	Panes int
 	// LivePanes is the number of starting or running panes.
 	LivePanes int
+	// ActivePane is the pane whose Title and CWD are reported: the active
+	// pane of the active tab, or the first pane when none is active.
+	ActivePane PaneID
+	// Title and CWD identify the session for pickers and listings. They come
+	// from the active pane and are empty when the terminal has not set them.
+	Title string
+	CWD   string
 }
 
 // Healthy reports whether the session has at least one live pane. Detached

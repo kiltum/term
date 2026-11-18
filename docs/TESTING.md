@@ -70,6 +70,15 @@
   `TestImageClearOnDeleteAll` in `internal/clientui/image_test.go`;
   `TestParseSessionID` and `TestWriteSessionTable` in
   `cmd/term/sessions_test.go`.
+- Session metadata: `TestPaneCWDAndSessionMeta` in `internal/core`;
+  `TestTakePreviewSamplesBottomRows` in `internal/worker`;
+  `TestSessionMetadataTitleCWDAndPreview`, `TestSessionMetaRequiresFeature`
+  and `TestRenameSessionBroadcast` in `internal/server`;
+  `TestPickerLabelsUseNameAndTitle` and `TestPickerPreviewRendersSampledGrid`
+  in `internal/clientui`; `TestWriteSessionTable`,
+  `TestSessionJSONIncludesMetadata` and `TestTableTextTruncates` in
+  `internal/termcli`; protocol round-trips for the metadata, rename and worker
+  preview messages.
 - Control and MCP: `TestCreateSendCaptureAndObserve`,
   `TestListWhenNoCore`, `TestToolsAreListed`,
   `TestListSessionsWithoutCoreIsEmpty` and `TestCreateWithoutCoreReportsError`

@@ -159,6 +159,20 @@ func TestCreateSendCaptureAndObserve(t *testing.T) {
 	if w.config.Name != "/bin/sh" || len(w.config.Args) != 2 || w.config.Args[0] != "-c" || w.config.Args[1] != "echo hi" {
 		t.Fatalf("worker config = %+v", w.config)
 	}
+	sessions, metas, err := mgr.ListMeta(ctx)
+	if err != nil {
+		t.Fatalf("ListMeta: %v", err)
+	}
+	if len(sessions) != 1 || len(metas) != 1 || metas[0].Summary.ID != sess.ID() {
+		t.Fatalf("ListMeta = %+v / %+v", sessions, metas)
+	}
+	if err := mgr.Rename(ctx, sess.ID(), "renamed-agent"); err != nil {
+		t.Fatalf("Rename: %v", err)
+	}
+	if _, metas, err = mgr.ListMeta(ctx); err != nil || metas[0].Summary.Name != "renamed-agent" {
+		t.Fatalf("renamed metadata = %+v, %v", metas, err)
+	}
+
 	panes := sess.Panes()
 	if len(panes) != 1 {
 		t.Fatalf("panes = %d, want 1", len(panes))
