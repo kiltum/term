@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"syscall"
 
@@ -134,6 +135,7 @@ func main() {
 	jump := flag.String("J", "", "ssh ProxyJump host(s), like ssh -J")
 	remoteTerm := flag.String("remote-term", "term-headless", "remote headless executable or path")
 	remoteConfig := flag.String("remote-config", "", "remote core config path")
+	forceGL := flag.Bool("opengl", false, "macOS: force the OpenGL renderer (fallback for VMs without Metal)")
 	var sshArgs stringListFlag
 	var sshEnv envFlags
 	flag.Var(&sshArgs, "ssh-arg", "extra ssh argument (repeatable)")
@@ -234,6 +236,15 @@ func main() {
 		return
 	}
 
+	// macOS without a Metal device (most GPU-less VMs) runs the OpenGL build
+	// next to this binary; -opengl forces it. On success this never returns.
+	if needsGLFallback(*forceGL) {
+		if err := execGL(); err != nil {
+			fmt.Fprintf(os.Stderr, "term: %v\n", err)
+			os.Exit(1)
+		}
+	}
+
 	opts, err := buildUIOptions(cfg, *configPath)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "term: %v\n", err)
@@ -288,6 +299,14 @@ func main() {
 	go func() {
 		err := <-errCh
 		if err != nil {
+			// The startup probe can miss an environment where Metal exists but
+			// context creation fails; give the OpenGL build one chance then.
+			if runtime.GOOS == "darwin" && os.Getenv(glActiveEnv) == "" &&
+				strings.Contains(err.Error(), "metal:") {
+				if execErr := execGL(); execErr == nil {
+					return // replaced by the OpenGL build
+				}
+			}
 			fmt.Fprintf(os.Stderr, "term: %v\n", err)
 			os.Exit(1)
 		}

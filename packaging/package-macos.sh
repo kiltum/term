@@ -41,24 +41,32 @@ trap 'rm -rf "$tmp"' EXIT
 
 mkdir -p "$out"
 binaries=''
+glbinaries=''
 for arch in $archs; do
 	printf 'building darwin/%s\n' "$arch" >&2
 	CGO_ENABLED=1 GOOS=darwin GOARCH="$arch" \
 		go build -trimpath -ldflags "$ldflags" -o "$tmp/term-$arch" ./cmd/term
 	binaries="$binaries $tmp/term-$arch"
+	# OpenGL fallback for VMs without Metal; term execs it on demand.
+	CGO_ENABLED=1 GOOS=darwin GOARCH="$arch" \
+		go build -trimpath -tags nometal -ldflags "$ldflags" -o "$tmp/term-gl-$arch" ./cmd/term
+	glbinaries="$glbinaries $tmp/term-gl-$arch"
 done
 # shellcheck disable=SC2086
 if [ "$(printf '%s\n' $binaries | wc -l | tr -d ' ')" -gt 1 ]; then
 	lipo -create $binaries -output "$tmp/term"
+	lipo -create $glbinaries -output "$tmp/term-gl"
 else
 	cp "$(printf '%s\n' $binaries | head -n 1)" "$tmp/term"
+	cp "$(printf '%s\n' $glbinaries | head -n 1)" "$tmp/term-gl"
 fi
 
 app="$out/term.app"
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "$tmp/term" "$app/Contents/MacOS/term"
-chmod +x "$app/Contents/MacOS/term"
+cp "$tmp/term-gl" "$app/Contents/MacOS/term-gl"
+chmod +x "$app/Contents/MacOS/term" "$app/Contents/MacOS/term-gl"
 cp icon/platform/terminal.icns "$app/Contents/Resources/AppIcon.icns"
 printf 'APPL????' >"$app/Contents/PkgInfo"
 sed \

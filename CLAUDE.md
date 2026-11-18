@@ -37,7 +37,7 @@ background/keybindings/policy and render session content themselves.
 
 | Command | Purpose |
 |---|---|
-| `make build` | build `bin/term` and the pure-Go `bin/term-headless` |
+| `make build` | build `bin/term`, the macOS OpenGL fallback `bin/term-gl`, and the pure-Go `bin/term-headless` |
 | `make build-headless-linux` | cross-build static `bin/term-headless-linux-amd64` (`LINUX_ARCH=arm64` for arm64) |
 | `make run` | run from source |
 | `make test` | unit + golden tests |
@@ -246,6 +246,13 @@ Run flags: `-e <command>`, `-config <path>`, `-font-size <sp>`;
   selection/search tints, inline images, glyphs and the cursor stay opaque.
   Window opacity is an AppKit property applied through `platform.SetWindowOpacity`
   after the first frame and after reload, never from inside a frame.
+- macOS without a Metal device (most GPU-less VMs) runs `bin/term-gl`, built
+  with `-tags nometal` (Gio's OpenGL backend) and shipped next to `term` in the
+  bundle. `term` probes `MTLCreateSystemDefaultDevice` at startup and
+  `syscall.Exec`s the sibling when Metal is missing; `-opengl` forces it, and a
+  late `metal:` failure from the window loop tries the same fallback once.
+  `TERM_GL_ACTIVE=1` guards against exec loops. Never solve this by changing
+  Gio's backend at runtime: the choice is a build tag in `gioui.org/app`.
 - Font zoom is per pane (`paneState.fontZoom`); the configured `font-size` is
   the shared base. The zoom actions and `Cmd+0` change only the focused pane,
   new tabs/splits inherit its delta, and a config reload keeps each pane's

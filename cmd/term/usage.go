@@ -24,6 +24,9 @@ Usage:
   ssh may prompt for a password, one-time code or host key when a terminal
   is available; scripts should use ssh keys, or pass
   --ssh-arg "-o BatchMode=yes" (as --ssh-arg=-o --ssh-arg=BatchMode=yes).
+
+  On macOS without a Metal GPU (most virtual machines) term runs the OpenGL
+  build "term-gl" next to the binary; -opengl forces it.
   term ctl <command>        headless control CLI (see: term ctl help)
   term mcp                  stdio MCP server for local agents
   term icat [flags] <image>...  display images/GIFs inline

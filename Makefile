@@ -1,6 +1,7 @@
 SHELL := /bin/bash
 
 BINARY := bin/term
+GL_BINARY := bin/term-gl
 HEADLESS_BINARY := bin/term-headless
 PKG := ./...
 GO ?= go
@@ -50,8 +51,17 @@ all: fmt-check vet test build
 
 build: build-gui build-headless
 
-build-gui:
+build-gui: build-gui-metal build-gui-gl
+
+build-gui-metal:
 	$(GO) build -trimpath -ldflags "$(VERSION_LDFLAGS)" -o $(BINARY) ./cmd/term
+
+# OpenGL build of the UI for macOS VMs without Metal. The main binary execs it
+# next to itself when MTLCreateSystemDefaultDevice fails, or with -opengl.
+build-gui-gl:
+	@if [ "$$(uname -s)" = Darwin ]; then \
+		$(GO) build -trimpath -tags nometal -ldflags "$(VERSION_LDFLAGS)" -o $(GL_BINARY) ./cmd/term; \
+	fi
 
 # Pure Go, CGO disabled: the core, worker and SSH proxy only. Use this on a
 # remote Linux host with no X11/Wayland or desktop libraries.
