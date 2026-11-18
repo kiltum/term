@@ -173,38 +173,67 @@ func (m *Manager) ListProgram(ctx context.Context) ([]protocol.SessionProgram, e
 	return nil, errors.New("control: core did not answer program status")
 }
 
-// Rename sets a session's display name. It is metadata only and does not take
-// the controller slot.
+// Rename sets a session's display name. A controller session uses its existing
+// connection; otherwise it briefly attaches as controller, matching the core's
+// rule that only a controller (or a free session) may rename.
 func (m *Manager) Rename(ctx context.Context, sid protocol.SessionID, name string) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	conn, err := m.dial(protocol.AttachObserver)
+	if sess, ok := m.Session(sid); ok {
+		if !sess.Observer() {
+			return sess.Rename(ctx, name)
+		}
+		// Replace the observer with a short-lived controller connection so the
+		// manager does not keep two attachments for one session.
+		_ = sess.Close()
+	}
+	sess, err := m.Attach(ctx, sid, false)
 	if err != nil {
 		return err
 	}
-	defer func() { _ = conn.Close() }()
-	if conn.Supports(protocol.FeatureSessionMetadata) == 0 {
-		return errors.New("control: core does not support session metadata")
+	defer func() { _ = sess.Close() }()
+	return sess.Rename(ctx, name)
+}
+
+// Rename renames this controlled session.
+func (s *Session) Rename(ctx context.Context, name string) error {
+	if s.observer {
+		return ErrObserver
 	}
-	if err := conn.Send(&protocol.RenameSession{SessionID: sid, Name: name}); err != nil {
+	s.mu.Lock()
+	closed := s.closed
+	ch := s.renameCh
+	s.mu.Unlock()
+	if closed {
+		return ErrClosed
+	}
+	if ch == nil {
+		return errors.New("control: connection does not support rename replies")
+	}
+	if err := s.conn.Send(&protocol.RenameSession{SessionID: s.id, Name: name}); err != nil {
 		return err
 	}
-	for i := 0; i < 16; i++ {
-		msg, err := conn.Read()
-		if err != nil {
-			return err
+	for {
+		s.mu.Lock()
+		closed = s.closed
+		notify := s.notify
+		s.mu.Unlock()
+		if closed {
+			return ErrClosed
 		}
-		switch got := msg.(type) {
-		case *protocol.SessionRenamed:
-			if got.SessionID == sid {
-				return nil
+		select {
+		case renamed := <-ch:
+			if renamed.SessionID != s.id {
+				return errors.New("control: unexpected rename confirmation")
 			}
-		case *protocol.Error:
-			return got
+			return nil
+		case <-notify:
+			// Another message arrived; loop and check closed.
+		case <-ctx.Done():
+			return ctx.Err()
 		}
 	}
-	return errors.New("control: core did not confirm the rename")
 }
 
 // CreateRequest describes a new session.
@@ -406,6 +435,7 @@ type Session struct {
 	activeTab protocol.TabID
 	closed    bool
 	reason    string
+	renameCh  chan protocol.SessionRenamed
 	lastError string
 
 	// captureMu serializes scrollback fetches so replies cannot cross.
@@ -428,6 +458,7 @@ func newSession(m *Manager, conn *client.Conn, attached *protocol.Attached, pend
 		id:       attached.SessionID,
 		observer: observer,
 		notify:   make(chan struct{}),
+		renameCh: make(chan protocol.SessionRenamed, 1),
 		panes:    make(map[protocol.PaneID]*pane),
 	}
 	s.applyLocked(attached)
@@ -497,6 +528,12 @@ func (s *Session) readLoop() {
 		if err != nil {
 			s.finish(err)
 			return
+		}
+		if pm, ok := msg.(*protocol.PolicyRequest); ok {
+			// Control clients have no UI policy prompt; deny and release the
+			// core's pending decision instead of leaving it unanswered.
+			_ = s.conn.Send(&protocol.PolicyReply{RequestID: pm.RequestID})
+			continue
 		}
 		s.mu.Lock()
 		s.applyMessageLocked(msg)
@@ -570,6 +607,13 @@ func (s *Session) applyMessageLocked(msg protocol.Message) {
 	case *protocol.Event:
 		// Events are presentation policy, not terminal text. Capture reads the
 		// grid and state frames.
+	case *protocol.SessionRenamed:
+		if m.SessionID == s.id && s.renameCh != nil {
+			select {
+			case s.renameCh <- *m:
+			default:
+			}
+		}
 	case *protocol.Error:
 		s.lastError = m.Error()
 	}

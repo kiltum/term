@@ -3,6 +3,7 @@ package server
 import (
 	"log/slog"
 	"sync"
+	"time"
 
 	"github.com/kiltum/term/internal/core"
 	"github.com/kiltum/term/internal/protocol"
@@ -126,6 +127,8 @@ func (s *Server) readWorker(slot *workerSlot) {
 			s.historyReply(slot.pane, m)
 		case *protocol.WorkerPreview:
 			s.previewReply(m)
+		case *protocol.WorkerProgram:
+			s.applyProgramRecords(slot.pane, m.Records)
 		case *protocol.WorkerEvent:
 			s.workerEvent(slot.pane, m.Event)
 		}
@@ -149,6 +152,13 @@ func (s *Server) removeWorker(pane core.PaneID) {
 	s.mu.Lock()
 	delete(s.workers, pane)
 	delete(s.program, pane)
+	delete(s.programSeq, pane)
+	delete(s.paneMeta, pane)
+	for id, wait := range s.policyWait {
+		if wait.pane == pane {
+			delete(s.policyWait, id)
+		}
+	}
 	s.mu.Unlock()
 }
 
@@ -300,7 +310,18 @@ func (s *Server) broadcastToPane(pane core.PaneID, msg protocol.Message) {
 type policyWait struct {
 	pane      core.PaneID
 	workerReq protocol.RequestID
+	client    protocol.ClientID
 }
+
+// waitTimeout bounds request-id map entries when a client or worker never
+// answers. The worker does not block on a clipboard decision, so a timeout only
+// releases the core's bookkeeping.
+const (
+	waitTimeout = 5 * time.Second
+	// maxPendingWaits bounds per-request bookkeeping under an OSC 52 or
+	// history-request flood.
+	maxPendingWaits = 256
+)
 
 func (s *Server) workerEvent(pane core.PaneID, ev protocol.PaneEvent) {
 	if ev.Kind == protocol.EventClipboard {
@@ -310,14 +331,23 @@ func (s *Server) workerEvent(pane core.PaneID, ev protocol.PaneEvent) {
 		}
 		id := protocol.RequestID(s.nextReq.Add(1))
 		s.mu.Lock()
-		s.policyWait[id] = policyWait{pane: pane, workerReq: ev.RequestID}
+		if len(s.policyWait) >= maxPendingWaits {
+			s.mu.Unlock()
+			return
+		}
+		s.policyWait[id] = policyWait{pane: pane, workerReq: ev.RequestID, client: target.id}
 		s.mu.Unlock()
-		_ = target.send(&protocol.PolicyRequest{RequestID: id, Event: ev})
-		return
-	}
-	if ev.Kind == protocol.EventProgramStatus {
-		s.applyProgramEvent(pane, ev.Program)
-		s.programEvent(pane, ev.Program)
+		if err := target.send(&protocol.PolicyRequest{RequestID: id, Event: ev}); err != nil {
+			s.mu.Lock()
+			delete(s.policyWait, id)
+			s.mu.Unlock()
+			return
+		}
+		time.AfterFunc(waitTimeout, func() {
+			s.mu.Lock()
+			delete(s.policyWait, id)
+			s.mu.Unlock()
+		})
 		return
 	}
 	s.cachePaneEvent(pane, ev)
@@ -360,30 +390,65 @@ func (s *Server) historyReply(pane core.PaneID, m *protocol.WorkerRows) {
 		}
 		return
 	}
+	if m.RequestID != 0 {
+		// The requester disappeared or the request timed out. Never fall back
+		// to broadcasting someone else's history page.
+		return
+	}
 	s.broadcastToPane(pane, msg)
 }
 
 func (c *clientConn) scrollRequest(m *protocol.PaneScrollRequest) error {
 	pane := core.PaneID(m.PaneID)
-	if _, ok := c.s.ws.Pane(pane); !ok {
+	if _, err := c.ensurePaneOwned(m.PaneID); err != nil {
+		return err
+	}
+	if !c.s.hasWorker(pane) {
 		return core.ErrPaneNotFound
 	}
 	req := protocol.RequestID(c.s.nextReq.Add(1))
 	c.s.mu.Lock()
+	if len(c.s.historyTarget) >= maxPendingWaits {
+		c.s.mu.Unlock()
+		return &protocol.Error{Code: protocol.CodeTimeout, Message: "too many pending history requests"}
+	}
 	c.s.historyTarget[req] = c.id
 	c.s.mu.Unlock()
-	return c.s.sendWorker(pane, &protocol.WorkerHistoryRequest{
-		PaneID: m.PaneID, RequestID: req, First: m.FirstDocRow, Count: m.MaxRows,
+	time.AfterFunc(waitTimeout, func() {
+		c.s.mu.Lock()
+		delete(c.s.historyTarget, req)
+		c.s.mu.Unlock()
 	})
+	if err := c.s.sendWorker(pane, &protocol.WorkerHistoryRequest{
+		PaneID: m.PaneID, RequestID: req, First: m.FirstDocRow, Count: m.MaxRows,
+	}); err != nil {
+		c.s.mu.Lock()
+		delete(c.s.historyTarget, req)
+		c.s.mu.Unlock()
+		return err
+	}
+	return nil
+}
+
+// hasWorker reports whether a pane currently has a live worker slot.
+func (s *Server) hasWorker(pane core.PaneID) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.workers[pane] != nil
 }
 
 func (c *clientConn) policyReply(m *protocol.PolicyReply) error {
 	c.s.mu.Lock()
 	wait, ok := c.s.policyWait[m.RequestID]
-	delete(c.s.policyWait, m.RequestID)
+	if ok && wait.client == c.id {
+		delete(c.s.policyWait, m.RequestID)
+	}
 	c.s.mu.Unlock()
 	if !ok {
 		return nil
+	}
+	if wait.client != c.id {
+		return notController()
 	}
 	return c.s.sendWorker(wait.pane, &protocol.WorkerPolicyReply{
 		RequestID: wait.workerReq, Allowed: m.Allowed, Data: m.Data,

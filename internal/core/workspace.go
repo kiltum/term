@@ -591,6 +591,31 @@ func (w *Workspace) Pane(paneID PaneID) (PaneInfo, bool) {
 	return paneInfoLocked(p), true
 }
 
+// NodeSession returns the session that owns a split node.
+func (w *Workspace) NodeSession(nodeID NodeID) (SessionID, bool) {
+	w.mu.RLock()
+	defer w.mu.RUnlock()
+
+	n, ok := w.nodes[nodeID]
+	if !ok {
+		return 0, false
+	}
+	for _, s := range w.sessions {
+		for _, t := range s.tabs {
+			found := false
+			t.walk(func(candidate *node) {
+				if candidate == n {
+					found = true
+				}
+			})
+			if found {
+				return s.id, true
+			}
+		}
+	}
+	return 0, false
+}
+
 // Client returns a snapshot of one attached client.
 func (w *Workspace) Client(clientID ClientID) (ClientInfo, bool) {
 	w.mu.RLock()

@@ -69,7 +69,16 @@ func NewConn(conn io.ReadWriteCloser, hello protocol.Hello) (*Conn, error) {
 	return NewStream(conn, hello)
 }
 
+// handshakeTimeout bounds the HELLO exchange on transports that cannot take a
+// read deadline (SSH pipes). The timer closes the transport so a remote proxy
+// that connects but never answers cannot block a UI or CLI forever.
+const handshakeTimeout = 5 * time.Second
+
 func (c *Conn) handshake(hello protocol.Hello) error {
+	timer := time.AfterFunc(handshakeTimeout, func() {
+		_ = c.conn.Close()
+	})
+	defer timer.Stop()
 	if hello.Major == 0 {
 		hello.Major = protocol.MajorVersion
 	}

@@ -83,6 +83,13 @@ func dumpScreen(s *Screen, replies []byte) string {
 	}
 
 	fmt.Fprintf(&b, "events %d\n", len(s.events))
+	if programs := s.ProgramStatuses(); len(programs) > 0 {
+		fmt.Fprintf(&b, "programs %d\n", len(programs))
+		for _, p := range programs {
+			fmt.Fprintf(&b, "program id=%q state=%s kind=%q progress=%d app=%q title=%q msg=%q\n",
+				p.ID, p.State, p.Kind, p.Progress, p.App, p.Title, p.Msg)
+		}
+	}
 	for _, e := range s.events {
 		switch e.Kind {
 		case EventTitle:

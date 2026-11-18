@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/kiltum/term/internal/client"
 	"github.com/kiltum/term/internal/core"
@@ -178,4 +179,37 @@ func creatorSession(t *testing.T, path string, want protocol.SessionID) (string,
 		}
 	}
 	return "", false
+}
+
+func TestDisplayCWDSanitizesAfterUnescape(t *testing.T) {
+	cases := map[string]string{
+		"escape":   "file://localhost/%1b%5b31mPWNED%1b%5b0m",
+		"newline":  "file://localhost/%0aforged",
+		"bad utf8": "file://localhost/%ff",
+	}
+	for name, raw := range cases {
+		got := displayCWD(raw)
+		for _, r := range got {
+			if r < 0x20 || r == 0x7f {
+				t.Fatalf("%s: control rune %U in %q", name, r, got)
+			}
+		}
+		if !utf8.ValidString(got) {
+			t.Fatalf("%s: invalid UTF-8 %q", name, got)
+		}
+		if containsBidi(got) {
+			t.Fatalf("%s: bidi formatting in %q", name, got)
+		}
+	}
+}
+
+func containsBidi(s string) bool {
+	for _, r := range s {
+		switch r {
+		case 0x061c, 0x200e, 0x200f, 0x202a, 0x202b, 0x202c, 0x202d, 0x202e,
+			0x2066, 0x2067, 0x2068, 0x2069:
+			return true
+		}
+	}
+	return false
 }

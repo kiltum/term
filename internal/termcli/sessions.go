@@ -14,6 +14,7 @@ import (
 	"text/tabwriter"
 
 	"github.com/kiltum/term/internal/client"
+	"github.com/kiltum/term/internal/policy"
 	"github.com/kiltum/term/internal/protocol"
 	"github.com/kiltum/term/internal/remote"
 	"github.com/kiltum/term/internal/transport"
@@ -95,6 +96,12 @@ type sessionRow struct {
 	ProgramMsg   string `json:"program_msg,omitempty"`
 }
 
+// displayField sanitizes a JSON field for terminal display without shortening
+// it to the table width.
+func displayField(s string, maxRunes int) string {
+	return strings.TrimSpace(policy.SanitizeText(s, maxRunes))
+}
+
 func sessionRows(sessions []protocol.SessionSummary, metas []protocol.SessionMeta, programs []protocol.SessionProgram) []sessionRow {
 	metaByID := make(map[protocol.SessionID]protocol.SessionMeta, len(metas))
 	for _, meta := range metas {
@@ -113,13 +120,14 @@ func sessionRows(sessions []protocol.SessionSummary, metas []protocol.SessionMet
 		meta := metaByID[s.ID]
 		prog := programByID[s.ID]
 		row := sessionRow{
-			ID: s.ID, Name: s.Name, Title: meta.Title, CWD: meta.CWD,
-			Tabs: s.Tabs, Panes: s.Panes, Controllers: s.Controllers, Status: status,
+			ID: s.ID, Name: displayField(s.Name, 64), Title: displayField(meta.Title, 128),
+			CWD: displayField(meta.CWD, 256), Tabs: s.Tabs, Panes: s.Panes,
+			Controllers: s.Controllers, Status: status,
 		}
 		if prog.HasState {
 			row.ProgramState = prog.State.String()
-			row.ProgramKind = prog.Kind
-			row.ProgramMsg = prog.Msg
+			row.ProgramKind = displayField(prog.Kind, 32)
+			row.ProgramMsg = displayField(prog.Msg, 512)
 		}
 		rows[i] = row
 	}
@@ -168,15 +176,7 @@ func writeSessionTable(w io.Writer, sessions []protocol.SessionSummary, metas []
 
 // tableText shortens a display field and keeps an empty value visible as "-".
 func tableText(s string, maxRunes int) string {
-	s = strings.TrimSpace(s)
-	if s == "" {
-		return "-"
-	}
-	runes := []rune(s)
-	if len(runes) > maxRunes {
-		return string(runes[:maxRunes-1]) + "…"
-	}
-	return s
+	return safeText(s, maxRunes)
 }
 
 // listRemoteSessions performs a HELLO-only listing over the SSH tunnel.

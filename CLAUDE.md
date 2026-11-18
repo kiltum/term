@@ -167,8 +167,9 @@ Run flags: `-e <command>`, `-config <path>`, `-font-size <sp>`;
 - OSC 7501 program-status records live in `vt` per pane (bounded, LRU): parsing,
   `clear` subtrees, `app` inheritance, the detection reply and lifetime rules
   (RIS clears, DECSTR keeps, OSC 133 `A`/process exit drop working/blocked).
-  Workers forward changes; the core caches them for listings and only sends
-  `program-status` events to clients that negotiated the feature. BEL stays a
+  Workers send the full record set when it changes; the core caches it,
+  assigns a per-pane sequence and sends full-state `PANE_PROGRAM` messages only
+  to clients that negotiated the feature. Per-report events are not used. BEL stays a
   one-shot attention request; status changes never trigger bells or
   notifications (ADR 0018).
 - `SessionSummary` and the 1.0 message layouts are frozen. Session titles,

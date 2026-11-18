@@ -236,8 +236,9 @@ type Screen struct {
 
 	// program holds OSC 7501 records keyed by record id. The zero value is an
 	// empty set; programSeq stamps least-recently-updated eviction.
-	program    map[string]programRecord
-	programSeq uint64
+	program      map[string]programRecord
+	programSeq   uint64
+	programDirty bool
 
 	lastPrinted rune
 	lastCluster string

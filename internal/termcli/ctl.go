@@ -167,7 +167,7 @@ func ctlPanes(args []string) error {
 		if !p.Alive {
 			state = "exited"
 		}
-		fmt.Printf("pane %d  %dx%d  %s  %s\n", p.ID, p.Cols, p.Rows, state, p.Title)
+		fmt.Printf("pane %d  %dx%d  %s  %s\n", p.ID, p.Cols, p.Rows, state, safeText(p.Title, 200))
 	}
 	return nil
 }
@@ -227,6 +227,7 @@ func ctlCapture(args []string) error {
 	scrollback := fs.Int("scrollback", 0, "include this many rows above the visible screen")
 	join := fs.Bool("join-wrapped", false, "join soft-wrapped rows")
 	asJSON := fs.Bool("json", false, "print metadata and text as JSON")
+	raw := fs.Bool("raw", false, "print captured text without sanitizing terminal controls")
 	pos, err := parseCtlArgs(fs, args)
 	if err != nil {
 		return err
@@ -257,8 +258,12 @@ func ctlCapture(args []string) error {
 	if *asJSON {
 		return json.NewEncoder(os.Stdout).Encode(snap)
 	}
-	fmt.Print(snap.Text)
-	if !strings.HasSuffix(snap.Text, "\n") {
+	text := snap.Text
+	if !*raw {
+		text = captureText(text)
+	}
+	fmt.Print(text)
+	if !strings.HasSuffix(text, "\n") {
 		fmt.Println()
 	}
 	return nil
@@ -271,6 +276,7 @@ func ctlWait(args []string) error {
 	quiet := fs.Duration("quiet", 0, "wait until output is quiet for this long (default 500ms when no match)")
 	timeout := fs.Duration("timeout", 30*time.Second, "overall timeout")
 	asJSON := fs.Bool("json", false, "print JSON")
+	raw := fs.Bool("raw", false, "print captured text without sanitizing terminal controls")
 	pos, err := parseCtlArgs(fs, args)
 	if err != nil {
 		return err
@@ -304,8 +310,12 @@ func ctlWait(args []string) error {
 	if *asJSON {
 		return json.NewEncoder(os.Stdout).Encode(res)
 	}
-	fmt.Print(res.Capture.Text)
-	if !strings.HasSuffix(res.Capture.Text, "\n") {
+	text := res.Capture.Text
+	if !*raw {
+		text = captureText(text)
+	}
+	fmt.Print(text)
+	if !strings.HasSuffix(text, "\n") {
 		fmt.Println()
 	}
 	if !res.Matched && !res.Quiet {

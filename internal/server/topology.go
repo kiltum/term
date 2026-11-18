@@ -14,7 +14,7 @@ func summary(info core.SessionInfo) protocol.SessionSummary {
 	}
 	return protocol.SessionSummary{
 		ID:          protocol.SessionID(info.ID),
-		Name:        info.Name,
+		Name:        displayText(info.Name, metaNameRunes),
 		Tabs:        uint16(len(info.Tabs)),
 		Panes:       uint16(info.Panes),
 		Controllers: controllers,

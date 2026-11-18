@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/kiltum/term/internal/client"
+	"github.com/kiltum/term/internal/policy"
 	"github.com/kiltum/term/internal/protocol"
 	"github.com/kiltum/term/internal/remote"
 )
@@ -20,7 +21,9 @@ func RenameUsage(w io.Writer) {
 
 Give a session a display name. The name appears in "term ls", "term ctl ls",
 the session picker and MCP listings. Renaming is metadata only: panes, shells
-and terminal state are untouched, and any local client may rename any session.
+and terminal state are untouched. The core accepts it from the session's
+controller or while the session is free, so an attached UI session must be
+renamed by its own window.
 
 Examples:
   term rename 3 auth-refactor
@@ -88,10 +91,38 @@ func renameOn(conn *client.Conn, id protocol.SessionID, name string) error {
 	if conn.Supports(protocol.FeatureSessionMetadata) == 0 {
 		return errors.New("this core does not support renaming sessions")
 	}
+	// The core allows rename only from the session's controller or while the
+	// session is free; take the controller slot for the duration of the call.
+	if err := conn.Send(&protocol.Attach{
+		SessionID: id, Mode: protocol.AttachController,
+		Grid:   protocol.GridSize{Cols: 80, Rows: 24},
+		CellPx: protocol.CellSize{W: 8, H: 16},
+	}); err != nil {
+		return err
+	}
+	attached := false
+	for i := 0; i < 4096; i++ {
+		msg, err := conn.Read()
+		if err != nil {
+			return err
+		}
+		switch m := msg.(type) {
+		case *protocol.Attached:
+			attached = true
+		case *protocol.Error:
+			return m
+		}
+		if attached {
+			break
+		}
+	}
+	if !attached {
+		return errors.New("core did not answer attach")
+	}
 	if err := conn.Send(&protocol.RenameSession{SessionID: id, Name: name}); err != nil {
 		return err
 	}
-	for i := 0; i < 16; i++ {
+	for i := 0; i < 4096; i++ {
 		msg, err := conn.Read()
 		if err != nil {
 			return err
@@ -99,7 +130,7 @@ func renameOn(conn *client.Conn, id protocol.SessionID, name string) error {
 		switch m := msg.(type) {
 		case *protocol.SessionRenamed:
 			if m.SessionID == id {
-				fmt.Printf("session %d renamed to %q\n", id, m.Name)
+				fmt.Printf("session %d renamed to %q\n", id, policy.SanitizeText(m.Name, 128))
 				return nil
 			}
 		case *protocol.Error:

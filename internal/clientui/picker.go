@@ -113,8 +113,9 @@ func (st *clientState) beginAttach(sid protocol.SessionID, create bool) {
 	st.picker.loading = true
 	st.picker.err = ""
 	st.invalidate()
+	opts := st.opts
 	go func() {
-		conn, attached, pending, err := dialAttach(st.connect, st.opts, sid, create)
+		conn, attached, pending, err := dialAttach(st.connect, opts, sid, create)
 		result := attachResult{conn: conn, attached: attached, pending: pending, err: err}
 		select {
 		case st.attachCh <- result:
@@ -167,6 +168,10 @@ func (st *clientState) pollPicker() {
 			st.invalidate()
 			return
 		}
+		if res.name == "" {
+			// The prompt was cancelled or returned an empty name.
+			return
+		}
 		for i := range st.picker.sessions {
 			if st.picker.sessions[i].ID != res.sid {
 				continue
@@ -202,6 +207,7 @@ func (st *clientState) requestPickerRename() {
 	p.renameBusy = true
 	p.err = ""
 	st.invalidate()
+	opts := st.opts
 	go func() {
 		label := fmt.Sprintf("Rename session #%d", sum.ID)
 		if current != "" {
@@ -216,7 +222,7 @@ func (st *clientState) requestPickerRename() {
 			st.frameInvalidate()
 			return
 		}
-		err = renameSessionOver(st.connect, st.opts, sum.ID, name)
+		err = renameSessionOver(st.connect, opts, sum.ID, name)
 		select {
 		case p.renameCh <- pickerRenameResult{sid: sum.ID, name: strings.TrimSpace(name), err: err}:
 		case <-st.done:
@@ -235,6 +241,32 @@ func renameSessionOver(connect connectFunc, uio presentation.Options, sid protoc
 	defer func() { _ = conn.Close() }()
 	if conn.Supports(protocol.FeatureSessionMetadata) == 0 {
 		return fmt.Errorf("this core does not support renaming sessions")
+	}
+	if err := conn.Send(&protocol.Attach{
+		SessionID: sid, Mode: protocol.AttachController,
+		Grid:   protocol.GridSize{Cols: 80, Rows: 24},
+		CellPx: protocol.CellSize{W: 8, H: 16},
+	}); err != nil {
+		return err
+	}
+	attached := false
+	for i := 0; i < 4096; i++ {
+		msg, err := conn.Read()
+		if err != nil {
+			return err
+		}
+		switch m := msg.(type) {
+		case *protocol.Attached:
+			attached = true
+		case *protocol.Error:
+			return m
+		}
+		if attached {
+			break
+		}
+	}
+	if !attached {
+		return fmt.Errorf("core did not answer attach")
 	}
 	if err := conn.Send(&protocol.RenameSession{SessionID: sid, Name: name}); err != nil {
 		return err
@@ -580,21 +612,24 @@ func renderPicker(width, height int, picker *pickerState, style tabStyle, face, 
 // wins; otherwise the terminal title identifies the session, with the working
 // directory as detail.
 func pickerLabels(sum protocol.SessionSummary, meta protocol.SessionMeta) (primary, detail string) {
-	named := sum.Name != "" && sum.Name != "term"
+	name := policy.SanitizeText(sum.Name, 128)
+	title := policy.SanitizeText(meta.Title, 200)
+	cwd := policy.SanitizeText(meta.CWD, 300)
+	named := name != "" && name != "term"
 	switch {
 	case named:
-		primary = sum.Name
-		detail = meta.Title
-	case meta.Title != "":
-		primary = meta.Title
+		primary = name
+		detail = title
+	case title != "":
+		primary = title
 	default:
 		primary = fmt.Sprintf("session %d", sum.ID)
 	}
-	if meta.CWD != "" && meta.CWD != primary && meta.CWD != detail {
+	if cwd != "" && cwd != primary && cwd != detail {
 		if detail != "" {
-			detail += "  ·  " + meta.CWD
+			detail += "  ·  " + cwd
 		} else {
-			detail = meta.CWD
+			detail = cwd
 		}
 	}
 	return primary, detail
@@ -746,8 +781,8 @@ func pickerProgramState(prog protocol.SessionProgram) string {
 		return ""
 	}
 	state := prog.State.String()
-	if prog.State == vt.ProgramBlocked && prog.Kind != "" {
-		state += " · " + prog.Kind
+	if kind := policy.SanitizeText(prog.Kind, 16); prog.State == vt.ProgramBlocked && kind != "" {
+		state += " · " + kind
 	}
 	return state
 }

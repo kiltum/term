@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/kiltum/term/internal/client"
+	"github.com/kiltum/term/internal/policy"
 	"github.com/kiltum/term/internal/protocol"
 )
 
@@ -111,11 +112,20 @@ func Open(ctx context.Context, target Target) (io.ReadWriteCloser, error) {
 		return nil, fmt.Errorf("remote: start ssh: %w", err)
 	}
 	reader := bufio.NewReader(stdout)
+	// Kill a silent ssh after the preamble deadline. waitPreamble also checks a
+	// deadline between reads, but a read that never returns would otherwise
+	// block forever.
+	preambleTimer := time.AfterFunc(preambleTimeout, func() {
+		if cmd.Process != nil {
+			_ = cmd.Process.Kill()
+		}
+	})
+	defer preambleTimer.Stop()
 	if err := waitPreamble(reader, preambleTimeout); err != nil {
 		_ = stdin.Close()
 		_ = cmd.Process.Kill()
 		_ = cmd.Wait()
-		detail := strings.TrimSpace(stderr.String())
+		detail := strings.TrimSpace(policy.SanitizeText(stderr.String(), 512))
 		if detail != "" {
 			return nil, fmt.Errorf("remote: %w: %s", err, detail)
 		}
@@ -129,12 +139,14 @@ func waitPreamble(r *bufio.Reader, timeout time.Duration) error {
 	deadline := time.Now().Add(timeout)
 	window := make([]byte, 0, len(Magic))
 	buf := make([]byte, 1)
-	for len(window) < preambleLimit {
+	read := 0
+	for read < preambleLimit {
 		if time.Now().After(deadline) {
 			return errors.New("timed out waiting for the remote proxy")
 		}
 		n, err := r.Read(buf)
 		if n > 0 {
+			read++
 			window = append(window, buf[0])
 			if len(window) > len(Magic) {
 				window = window[1:]
@@ -163,8 +175,23 @@ type stream struct {
 	once sync.Once
 }
 
-func (s *stream) Read(p []byte) (int, error)  { return s.r.Read(p) }
-func (s *stream) Write(p []byte) (int, error) { return s.w.Write(p) }
+const writeTimeout = 5 * time.Second
+
+func (s *stream) Read(p []byte) (int, error) { return s.r.Read(p) }
+
+// Write bounds a stalled SSH write so a dead or very slow link cannot block
+// the UI event loop forever. Losing the write closes the tunnel; sessions stay
+// alive in the remote core and can be reattached.
+func (s *stream) Write(p []byte) (int, error) {
+	timer := time.AfterFunc(writeTimeout, func() {
+		_ = s.w.Close()
+		if s.cmd != nil && s.cmd.Process != nil {
+			_ = s.cmd.Process.Kill()
+		}
+	})
+	defer timer.Stop()
+	return s.w.Write(p)
+}
 
 // Close ends the ssh child and reaps it. The remote core and its sessions are
 // not affected.

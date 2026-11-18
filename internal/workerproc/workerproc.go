@@ -162,6 +162,7 @@ func Run(rw io.ReadWriter) error {
 			// forward those removals before the terminal reports the exit.
 			p.ProgramStatusProcessExit()
 			f := p.TakeFrame(false)
+			_ = sendPrograms(send, f)
 			_ = sendEvents(send, f, &nextReq)
 			status, signal := exitStatus(p.Err())
 			_ = send(&protocol.WorkerExit{PaneID: init.PaneID, Status: status, Signal: signal})
@@ -192,12 +193,26 @@ func Run(rw io.ReadWriter) error {
 				stopWorker()
 				return err
 			}
+			if err := sendPrograms(send, f); err != nil {
+				stopWorker()
+				return err
+			}
 			if err := sendEvents(send, f, &nextReq); err != nil {
 				stopWorker()
 				return err
 			}
 		}
 	}
+}
+
+// sendPrograms forwards a full record set when the pane's OSC 7501 state
+// changed. Full state keeps the per-report event path out of the wire and
+// makes coalescing/dropped events irrelevant.
+func sendPrograms(send func(protocol.Message) error, f *worker.Frame) error {
+	if !f.ProgramChanged {
+		return nil
+	}
+	return send(f.WorkerProgram())
 }
 
 // sendEvents forwards presentation-neutral terminal side effects. Clipboard

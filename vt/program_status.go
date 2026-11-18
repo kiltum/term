@@ -210,12 +210,15 @@ func parseProgramReport(body string) (ProgramStatus, bool) {
 		return ProgramStatus{}, false
 	}
 	if haveID {
-		if !programID(id) {
+		// The root is addressed by an absent id only. An explicit empty id is
+		// not a valid segment and must not fall back to the root, or malformed
+		// reports could overwrite it.
+		if id == "" || !programID(id) {
 			return ProgramStatus{}, false
 		}
 	}
 	if clearRec {
-		return ProgramStatus{ID: id, Cleared: true}, true
+		return ProgramStatus{ID: strings.Clone(id), Cleared: true}, true
 	}
 	if !hasState || state == ProgramStateUnknown {
 		return ProgramStatus{}, false
@@ -227,11 +230,13 @@ func parseProgramReport(body string) (ProgramStatus, bool) {
 		progress = ProgressUnset
 	}
 	return ProgramStatus{
-		ID:       id,
+		// ID and App are substrings of the report body; clone them so a stored
+		// record does not pin the whole 4 KiB sequence.
+		ID:       strings.Clone(id),
 		State:    state,
 		Kind:     kind,
 		Progress: progress,
-		App:      app,
+		App:      strings.Clone(app),
 		Title:    title,
 		Msg:      msg,
 	}, true
@@ -334,11 +339,13 @@ func programText(value string, maxEncoded, maxRunes int) (string, bool) {
 	return string(raw), true
 }
 
-// applyProgramStatus stores or removes a record and emits the change.
+// applyProgramStatus stores or removes a record. The change is exposed through
+// TakeProgramStatus rather than the per-report event queue, so a report flood
+// cannot evict unrelated events or lose the final state.
 func (s *Screen) applyProgramStatus(st ProgramStatus) {
+	s.programDirty = true
 	if st.Cleared {
 		s.clearProgramRecords(st.ID)
-		s.emit(Event{Kind: EventProgramStatus, Program: &st})
 		return
 	}
 	if s.program == nil {
@@ -347,19 +354,16 @@ func (s *Screen) applyProgramStatus(st ProgramStatus) {
 	s.programSeq++
 	if len(s.program) >= programMaxRecords {
 		if _, exists := s.program[st.ID]; !exists {
-			if evicted, ok := s.evictProgramRecord(); ok {
-				// Clients mirror the record set, so an eviction is a change too.
-				s.emit(Event{Kind: EventProgramStatus, Program: &ProgramStatus{ID: evicted, Cleared: true}})
-			}
+			s.evictProgramRecord()
 		}
 	}
 	s.program[st.ID] = programRecord{status: st, used: s.programSeq}
-	s.emit(Event{Kind: EventProgramStatus, Program: &st})
 }
 
 // clearProgramRecords removes id and its descendants; an empty id removes
 // every record.
 func (s *Screen) clearProgramRecords(id string) {
+	s.programDirty = true
 	if len(s.program) == 0 {
 		return
 	}
@@ -470,10 +474,10 @@ func (s *Screen) dropProgramRecords(match func(ProgramStatus) bool) {
 	if len(ids) == 0 {
 		return
 	}
+	s.programDirty = true
 	sort.Strings(ids)
 	for _, id := range ids {
 		delete(s.program, id)
-		s.emit(Event{Kind: EventProgramStatus, Program: &ProgramStatus{ID: id, Cleared: true}})
 	}
 }
 
@@ -485,5 +489,16 @@ func (s *Screen) resetProgramStatus() {
 	}
 	clear(s.program)
 	s.programSeq = 0
-	s.emit(Event{Kind: EventProgramStatus, Program: &ProgramStatus{Cleared: true}})
+	s.programDirty = true
+}
+
+// TakeProgramStatus returns the current record set when it changed since the
+// last call and clears the dirty flag. The caller must hold the screen lock
+// (worker code reaches it through session.WithScreen).
+func (s *Screen) TakeProgramStatus() ([]ProgramStatus, bool) {
+	if !s.programDirty {
+		return nil, false
+	}
+	s.programDirty = false
+	return s.ProgramStatuses(), true
 }

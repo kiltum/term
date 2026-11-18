@@ -230,7 +230,7 @@ func (s *Server) createSession(ctx context.Context, _ *sdk.CallToolRequest, args
 	if args.Cols > 0 || args.Rows > 0 {
 		req.Grid = protocol.GridSize{Cols: uint16(max(1, args.Cols)), Rows: uint16(max(1, args.Rows))}
 	}
-	slog.Info("mcp: create session", "name", req.Name, "command", req.Command != "", "argv", req.Args != nil)
+	slog.Info("mcp: create session", "name_len", len(req.Name), "command", req.Command != "", "argv", req.Args != nil)
 	sess, err := s.manager().Create(ctx, req)
 	if err != nil {
 		return nil, nil, err

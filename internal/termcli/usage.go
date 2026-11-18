@@ -21,8 +21,8 @@ Commands:
   panes [--json] <session>       list panes
   send <session> <pane> <text>... [--enter]  type text
   keys <session> <pane> <key>... send named keys (ctrl+c, escape, up, shift+tab)
-  capture <session> <pane>       print visible text (-scrollback N, -json)
-  wait <session> <pane>          wait for -match text or quiet output
+  capture <session> <pane>       print visible text (-scrollback N, -raw, -json)
+  wait <session> <pane>          wait for -match text or quiet output (-raw)
   resize <session> <pane> <cols> <rows>
   close <session>                destructive: end the session and its panes
 

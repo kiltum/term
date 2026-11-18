@@ -245,3 +245,38 @@ func TestTabLabelShowsProgramMarker(t *testing.T) {
 		t.Fatalf("label after clear = %q", got)
 	}
 }
+
+func TestPickerCancelledRenameKeepsName(t *testing.T) {
+	st := newClientState(nil, presentationOptions())
+	st.picker = &pickerState{
+		sessions: []protocol.SessionSummary{{ID: 1, Name: "build"}},
+		renameCh: make(chan pickerRenameResult, 1),
+	}
+	st.picker.renameBusy = true
+	st.picker.renameCh <- pickerRenameResult{sid: 1}
+	st.pollPicker()
+	if got := st.picker.sessions[0].Name; got != "build" {
+		t.Fatalf("cancelled rename changed the name to %q", got)
+	}
+}
+
+func TestApplyProgramStateUsesSequence(t *testing.T) {
+	p := &paneState{}
+	p.applyProgramState(&protocol.PaneProgram{PaneID: 1, Seq: 2, Records: []protocol.ProgramStatus{
+		{ID: "a", State: vt.ProgramWorking},
+	}})
+	if got := p.programState(); got != vt.ProgramWorking {
+		t.Fatalf("state = %v", got)
+	}
+	// An older replay must not resurrect a cleared record.
+	p.applyProgramState(&protocol.PaneProgram{PaneID: 1, Seq: 1, Records: []protocol.ProgramStatus{
+		{ID: "a", State: vt.ProgramBlocked},
+	}})
+	if got := p.programState(); got != vt.ProgramWorking {
+		t.Fatalf("stale state applied: %v", got)
+	}
+	p.applyProgramState(&protocol.PaneProgram{PaneID: 1, Seq: 3})
+	if got := p.programState(); got != vt.ProgramStateUnknown {
+		t.Fatalf("newer clear ignored: %v", got)
+	}
+}

@@ -138,6 +138,12 @@ func TestSecondControllerRejected(t *testing.T) {
 func TestShutdownClosesServer(t *testing.T) {
 	s, path := startTestServer(t)
 	c := dialTest(t, path)
+	if err := c.Send(&protocol.CreateSession{Name: "admin"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Read(); err != nil {
+		t.Fatal(err)
+	}
 	if err := c.Send(&protocol.Shutdown{}); err != nil {
 		t.Fatal(err)
 	}

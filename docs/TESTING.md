@@ -75,11 +75,18 @@
   `TestProgramStatusRecordsClearAndInheritance`,
   `TestProgramStatusLimitsAndValidation`, `TestProgramStatusLifetimes`,
   `TestProgramStatusProcessExitDropsActive`, `TestProgramStatusRecordCap` and
-  `FuzzProgramStatus` in `vt`; `TestProgramStatusProcessExitEmitsClear` in
+  `FuzzProgramStatus` in `vt`; `TestProgramStatusProcessExitSendsClearedState` in
   `internal/worker`; `TestProgramStatusEventAndAggregate` in
   `internal/server`; `TestPickerProgramStateLabels` and
-  `TestProgramRecordsDriveTabMarker` in `internal/clientui`; protocol
-  round-trips for the event kind and aggregate messages.
+  `TestProgramRecordsDriveTabMarker` in `internal/clientui`; `TestProgramStatusGolden`
+  in `vt`; protocol round-trips for full-state and aggregate messages.
+- Authorization and display safety: `TestCrossSessionCommandsAreRejected`,
+  `TestUnattachedClientCannotReadHistory`, `TestShutdownRequiresController`,
+  `TestPolicyReplyRequiresTargetClient` and `TestCreateSessionNameSanitized`
+  in `internal/server`; `TestDisplayCWDSanitizesAfterUnescape`;
+  `TestWaitPreambleEnforcesByteLimit` in `internal/remote`;
+  `TestPickerCancelledRenameKeepsName` and `TestApplyProgramStateUsesSequence`
+  in `internal/clientui`.
 - Session metadata: `TestPaneCWDAndSessionMeta` in `internal/core`;
   `TestTakePreviewSamplesBottomRows` in `internal/worker`;
   `TestSessionMetadataTitleCWDAndPreview`, `TestSessionMetaRequiresFeature`

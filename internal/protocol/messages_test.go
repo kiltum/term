@@ -105,6 +105,10 @@ func TestMessageRoundTrip(t *testing.T) {
 			{SessionID: 2},
 		}},
 		&SessionProgramList{},
+		&PaneProgram{PaneID: 12, Seq: 9, Records: []ProgramStatus{
+			{ID: "build", State: vt.ProgramBlocked, Kind: "permission", Msg: "Approve?"},
+		}},
+		&PaneProgram{PaneID: 12, Seq: 10},
 		&Attached{SessionID: 1, Tabs: sampleTabs(), ActiveTab: 200, PaneIDs: []PaneID{10, 11, 12, 20}},
 		&Attached{SessionID: 2},
 		&Topology{SessionID: 1, Tabs: sampleTabs(), ActiveTab: 100},
@@ -505,6 +509,9 @@ func TestClientMessageTrailingBytes(t *testing.T) {
 	messages := []Message{
 		&ListSessionMeta{Cols: 40, Rows: 10},
 		&ListSessionProgram{},
+		&PaneProgram{PaneID: 12, Seq: 9, Records: []ProgramStatus{
+			{ID: "build", State: vt.ProgramWorking, Msg: "Building"},
+		}},
 		&RenameSession{SessionID: 1, Name: "work"},
 		&SessionMetaList{Sessions: []SessionMeta{{Summary: SessionSummary{ID: 1, Name: "work"}, Title: "vim", CWD: "/tmp"}}},
 		&SessionRenamed{SessionID: 1, Name: "work"},
@@ -558,6 +565,7 @@ func TestClientMessageTypeNumbers(t *testing.T) {
 		{TypeSessionMetaList, 43, "SESSION_META_LIST"},
 		{TypeSessionRenamed, 44, "SESSION_RENAMED"},
 		{TypeSessionProgramList, 45, "SESSION_PROGRAM_LIST"},
+		{TypePaneProgram, 46, "PANE_PROGRAM"},
 	}
 	for _, test := range cases {
 		if uint8(test.messageType) != test.number {
@@ -646,6 +654,7 @@ func FuzzDecodeMessage(f *testing.F) {
 		TypeSessionMetaList,
 		TypeSessionRenamed,
 		TypeSessionProgramList,
+		TypePaneProgram,
 	}
 	f.Fuzz(func(t *testing.T, data []byte) {
 		for _, messageType := range messageTypes {

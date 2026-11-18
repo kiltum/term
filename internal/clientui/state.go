@@ -110,8 +110,9 @@ type paneState struct {
 	dead bool
 
 	// program holds OSC 7501 records for this pane, keyed by record id.
-	program    map[string]paneProgramRecord
-	programSeq uint64
+	program     map[string]paneProgramRecord
+	programSeq  uint64
+	programSeen bool
 }
 
 const historyNone = -1
@@ -122,8 +123,31 @@ type paneProgramRecord struct {
 	used   uint64
 }
 
-// applyProgramStatus applies one worker change. Clearing a record removes it
-// and every record beneath it; an empty id clears the pane.
+// applyProgramState replaces the pane's record set from one full-state message.
+// Core sequence numbers make a replay that raced a newer live update harmless.
+func (p *paneState) applyProgramState(m *protocol.PaneProgram) {
+	if m == nil {
+		return
+	}
+	if p.programSeen && m.Seq <= p.programSeq {
+		return
+	}
+	p.programSeen = true
+	p.programSeq = m.Seq
+	if len(m.Records) == 0 {
+		p.program = nil
+		return
+	}
+	records := make(map[string]paneProgramRecord, len(m.Records))
+	for i := range m.Records {
+		st := m.Records[i]
+		records[st.ID] = paneProgramRecord{status: st}
+	}
+	p.program = records
+}
+
+// applyProgramStatus applies one per-record change from an older event-style
+// peer. New cores send PANE_PROGRAM full states instead.
 func (p *paneState) applyProgramStatus(st *protocol.ProgramStatus) {
 	if st == nil {
 		return
@@ -752,6 +776,11 @@ func (st *clientState) handleMessage(m protocol.Message) {
 			slog.Debug("clientui: session closed", "reason", m.Reason)
 			st.sessionClosed = true
 		}
+	case *protocol.PaneProgram:
+		if p := st.panes[m.PaneID]; p != nil {
+			p.applyProgramState(m)
+		}
+		st.invalidate()
 	case *protocol.Event:
 		st.handleEvent(m)
 	case *protocol.PolicyRequest:

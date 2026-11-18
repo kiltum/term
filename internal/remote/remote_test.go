@@ -2,6 +2,7 @@ package remote
 
 import (
 	"bufio"
+	"bytes"
 	"strings"
 	"testing"
 	"time"
@@ -33,5 +34,13 @@ func TestWaitPreambleReportsEarlyEOF(t *testing.T) {
 	r := bufio.NewReader(strings.NewReader("no marker here"))
 	if err := waitPreamble(r, time.Second); err == nil {
 		t.Fatal("waitPreamble accepted input without the marker")
+	}
+}
+
+func TestWaitPreambleEnforcesByteLimit(t *testing.T) {
+	data := bytes.Repeat([]byte("x"), preambleLimit+64)
+	err := waitPreamble(bufio.NewReader(bytes.NewReader(data)), 10*time.Second)
+	if err == nil || err.Error() != "remote proxy marker not found" {
+		t.Fatalf("error = %v, want the byte-limit error", err)
 	}
 }

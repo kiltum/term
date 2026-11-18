@@ -79,8 +79,9 @@ state and the nearest message/title. It is a separate message so the 1.1
   status change updates indicators only. Status-triggered desktop notifications
   or the visual bell can be added later behind an explicit config option; the
   one-shot BEL path must not become a firehose of persistent-state noise.
-- **Window title:** unchanged; the terminal does not rewrite titles from
-  status records.
+- **Window title:** the client may prefix a short state marker to the OS
+  window title (so a single-tab session shows status when the tab strip is
+  hidden). It never replaces the application's OSC 0/2 title text.
 
 ### Visual bell (implemented with this ADR)
 
@@ -97,13 +98,15 @@ Add `[bell] visual` next to the existing `[bell] sound`:
 
 ### Protocol shape (proposed)
 
-- `PaneEvent` kind `program-status` with a structured payload:
-  `{id, state, kind, progress, app, title, msg, clear?}`. A root `clear`
-  removes every record; a child clear removes the subtree. Each applied report
-  replaces the addressed record exactly as the specification requires.
-- The worker forwards one event per report after `vt` has validated and applied
-  it. Clients maintain a per-pane record map; no re-sending/heartbeat is
-  required.
+- The worker sends `WORKER_PROGRAM` with its complete record set after `vt`
+  marks the pane dirty, at most once per output frame. Each applied report
+  still replaces the addressed record exactly as the specification requires,
+  but per-report events never reach the wire.
+- The core caches the set, assigns a monotonic per-pane `seq`, and sends
+  `PANE_PROGRAM` full states to feature clients. Clients replace their per-pane
+  map and ignore a state whose `seq` is older than the last applied one, so
+  attach replay and live updates commute and an event storm cannot detach the
+  UI.
 - Feature name `program-status`, first shipped in the next additive minor
   (1.2). The core advertises it; events are sent only to clients that did.
   Unknown state or kind values are validated in `vt` and never reach the wire.
@@ -201,9 +204,9 @@ Costs and limits:
    when the test exists.
 2. Worker: map applied reports and removals to `protocol.PaneEvent`; call the
    screen's process-exit hook before `WORKER_EXIT`.
-3. Protocol: `program-status` feature, event payload, aggregate listing
-   messages; codecs and fuzz seeds. Leave the `agent-status` baseline kind
-   reserved but unused.
+3. Protocol: `program-status` feature, `WORKER_PROGRAM`/`PANE_PROGRAM`
+   full-state messages, aggregate listing messages; codecs and fuzz seeds.
+   Leave the `agent-status` baseline kind reserved but unused.
 4. Core: cache per-pane records, route events by feature, answer the listing
    request, expose aggregates.
 5. Client: per-pane record mirror, tab markers, picker/`term ls`/MCP status,
@@ -233,4 +236,3 @@ Costs and limits:
   Proposed: expose the aggregate in listings now; a per-record tool later.
 - Whether to ever reuse the reserved `agent-status` name or remove it in a
   future major. Proposed: leave it unused; `program-status` is the contract.
-EOF

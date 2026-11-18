@@ -33,3 +33,11 @@ executed by `tests/esctest2run` on a real PTY; see `docs/TESTING.md`.
 `tests/tuitest` is a separate Go module with its own dependency graph. It is
 not built, vetted or linted by the root module's `go test ./...`, `make lint` or
 `make fmt-check`.
+
+## tests/osc7501.sh — Rex program-status examples
+
+- Upstream: Rex Docs, “Program Status Protocol (OSC 7501)”, revision 0.4
+  (2026-10-10), <https://www.superlogical.com/rex/docs/build/program-status>.
+- Local changes: script form only; the sequence examples are the upstream
+  ones. The protocol reference lives in
+  `docs/reference/osc-7501-program-status.md`.

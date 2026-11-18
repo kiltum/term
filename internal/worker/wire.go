@@ -126,6 +126,24 @@ func protocolProgramStatus(p *vt.ProgramStatus) *protocol.ProgramStatus {
 	}
 }
 
+// ProtocolPrograms converts a full OSC 7501 record set to the wire type.
+func ProtocolPrograms(records []vt.ProgramStatus) []protocol.ProgramStatus {
+	out := make([]protocol.ProgramStatus, len(records))
+	for i := range records {
+		p := protocolProgramStatus(&records[i])
+		out[i] = *p
+	}
+	return out
+}
+
+// WorkerProgram converts a changed record set to a WORKER_PROGRAM message.
+func (f *Frame) WorkerProgram() *protocol.WorkerProgram {
+	return &protocol.WorkerProgram{
+		PaneID:  protocol.PaneID(f.PaneID),
+		Records: ProtocolPrograms(f.Programs),
+	}
+}
+
 // ProtocolEvent maps one vt event to the presentation-neutral wire envelope.
 // Clipboard events receive requestID so a client can answer with POLICY_REPLY.
 func ProtocolEvent(ev vt.Event, requestID protocol.RequestID) (protocol.PaneEvent, bool) {

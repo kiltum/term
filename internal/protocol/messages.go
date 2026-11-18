@@ -1305,6 +1305,8 @@ func DecodeMessage(messageType MessageType, payload []byte) (Message, error) {
 		return DecodeSessionRenamed(payload)
 	case TypeSessionProgramList:
 		return DecodeSessionProgramList(payload)
+	case TypePaneProgram:
+		return DecodePaneProgram(payload)
 	case TypeWorkerInit:
 		return DecodeWorkerInit(payload)
 	case TypeWorkerReady:
@@ -1343,6 +1345,8 @@ func DecodeMessage(messageType MessageType, payload []byte) (Message, error) {
 		return DecodeWorkerPreviewRequest(payload)
 	case TypeWorkerPreview:
 		return DecodeWorkerPreview(payload)
+	case TypeWorkerProgram:
+		return DecodeWorkerProgram(payload)
 	case TypeMovePane:
 		return nil, fmt.Errorf("%w: %s", ErrUnsupportedPayload, messageType)
 	case MessageInvalid:

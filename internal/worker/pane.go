@@ -121,6 +121,10 @@ type Frame struct {
 	Title           string
 	CWD             string
 	Events          []vt.Event
+	// Programs is the complete OSC 7501 record set when it changed in this
+	// frame. ProgramChanged is set even when Programs is empty (a clear).
+	Programs       []vt.ProgramStatus
+	ProgramChanged bool
 }
 
 // TakeFrame gathers a full or damaged update and drains pending events. A full
@@ -150,6 +154,10 @@ func (p *Pane) TakeFrame(full bool) *Frame {
 		f.Title = sc.Title()
 		f.CWD = sc.CWD()
 		f.Events = sc.DrainEvents()
+		if programs, changed := sc.TakeProgramStatus(); changed {
+			f.Programs = programs
+			f.ProgramChanged = true
+		}
 
 		indices := damagedRows(d, full, rows)
 		if len(indices) == 0 {

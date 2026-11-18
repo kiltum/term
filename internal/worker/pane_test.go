@@ -147,27 +147,22 @@ func previewText(cells []vt.Cell) string {
 	return string(out)
 }
 
-func TestProgramStatusProcessExitEmitsClear(t *testing.T) {
-	p := startPane(t, "printf '\\033]7501;state=working:app=make\\033\\\\'; sleep 1", 4)
+func TestProgramStatusProcessExitSendsClearedState(t *testing.T) {
+	p := startPane(t, "printf '\033]7501;state=working:app=make\033\\'; sleep 1", 4)
 	deadline := time.Now().Add(3 * time.Second)
 	seen := false
 	for !seen && time.Now().Before(deadline) {
 		f := p.TakeFrame(false)
-		for _, ev := range f.Events {
-			if ev.Kind == vt.EventProgramStatus && ev.Program != nil && !ev.Program.Cleared {
-				seen = true
-			}
+		if f.ProgramChanged && len(f.Programs) == 1 && f.Programs[0].State == vt.ProgramWorking {
+			seen = true
 		}
 	}
 	if !seen {
-		t.Fatal("working report was not forwarded")
+		t.Fatal("working report was not exposed")
 	}
 	p.ProgramStatusProcessExit()
 	f := p.TakeFrame(false)
-	for _, ev := range f.Events {
-		if ev.Kind == vt.EventProgramStatus && ev.Program != nil && ev.Program.Cleared && ev.Program.ID == "" {
-			return
-		}
+	if !f.ProgramChanged || len(f.Programs) != 0 {
+		t.Fatalf("process exit did not clear records: %+v", f.Programs)
 	}
-	t.Fatalf("process exit did not emit an all-clear event: %+v", f.Events)
 }

@@ -9,31 +9,15 @@ import (
 
 func b64(s string) string { return base64.StdEncoding.EncodeToString([]byte(s)) }
 
-func programEvent(t *testing.T, tm *term) *ProgramStatus {
-	t.Helper()
-	events := tm.s.DrainEvents()
-	for i := len(events) - 1; i >= 0; i-- {
-		if events[i].Kind == EventProgramStatus {
-			if events[i].Program == nil {
-				t.Fatal("program status event has no payload")
-			}
-			return events[i].Program
-		}
-	}
-	t.Fatalf("no program status event in %+v", events)
-	return nil
-}
-
 func TestProgramStatusReportAndQuery(t *testing.T) {
 	tm := newTerm(20, 5)
 	tm.write("\x1b]7501;state=working:app=brew:progress=40:msg=" + b64("Installing updates") + "\x1b\\")
-	ev := programEvent(t, tm)
-	if ev.Cleared || ev.State != ProgramWorking || ev.App != "brew" || ev.Progress != 40 || ev.Msg != "Installing updates" {
-		t.Fatalf("event = %+v", ev)
-	}
 	st, ok := tm.s.ProgramStatus("")
 	if !ok || st.State != ProgramWorking || st.App != "brew" || st.Msg != "Installing updates" {
 		t.Fatalf("root record = %+v, %v", st, ok)
+	}
+	if programs, changed := tm.s.TakeProgramStatus(); !changed || len(programs) != 1 {
+		t.Fatalf("dirty state = %+v, %v", programs, changed)
 	}
 
 	tm.write("\x1b]7501;?\x1b\\")
@@ -46,7 +30,6 @@ func TestProgramStatusReportAndQuery(t *testing.T) {
 func TestProgramStatusReplacesRecordAndIgnoresBadPairs(t *testing.T) {
 	tm := newTerm(20, 5)
 	tm.write("\x1b]7501;state=blocked:kind=auth:title=" + b64("Build") + ":msg=" + b64("Password required") + "\x1b\\")
-	tm.s.DrainEvents()
 	// A new report replaces the record: kind, title and msg are gone.
 	tm.write("\x1b]7501;state=done:app=cargo:unknown=x:bogus\x1b\\")
 	st, ok := tm.s.ProgramStatus("")
@@ -64,7 +47,6 @@ func TestProgramStatusRecordsClearAndInheritance(t *testing.T) {
 	tm.write("\x1b]7501;state=working:id=us-east:progress=40:msg=" + b64("Pushing") + "\x1b\\")
 	tm.write("\x1b]7501;state=done:id=us-east/health:msg=" + b64("Healthy") + "\x1b\\")
 	tm.write("\x1b]7501;state=idle:id=other\x1b\\")
-	tm.s.DrainEvents()
 
 	statuses := tm.s.ProgramStatuses()
 	if len(statuses) != 4 {
@@ -78,10 +60,6 @@ func TestProgramStatusRecordsClearAndInheritance(t *testing.T) {
 	}
 
 	tm.write("\x1b]7501;state=clear:id=us-east\x1b\\")
-	cleared := programEvent(t, tm)
-	if !cleared.Cleared || cleared.ID != "us-east" {
-		t.Fatalf("clear event = %+v", cleared)
-	}
 	for _, id := range []string{"us-east", "us-east/health"} {
 		if _, ok := tm.s.ProgramStatus(id); ok {
 			t.Fatalf("record %q survived subtree clear", id)
@@ -99,14 +77,15 @@ func TestProgramStatusRecordsClearAndInheritance(t *testing.T) {
 
 func TestProgramStatusLimitsAndValidation(t *testing.T) {
 	cases := map[string]string{
-		"unknown state":    "\x1b]7501;state=exploded\x1b\\",
-		"missing state":    "\x1b]7501;msg=" + b64("hi") + "\x1b\\",
-		"bad id":           "\x1b]7501;state=idle:id=bad//id\x1b\\",
-		"bad base64":       "\x1b]7501;state=idle:msg=a\x1b\\",
-		"control in msg":   "\x1b]7501;state=idle:msg=" + b64("a\nb") + "\x1b\\",
-		"control in title": "\x1b]7501;state=idle:title=" + b64("a\x1b") + "\x1b\\",
-		"oversized msg":    "\x1b]7501;state=idle:msg=" + b64(strings.Repeat("x", 2049)) + "\x1b\\",
-		"oversized title":  "\x1b]7501;state=idle:title=" + b64(strings.Repeat("x", 193)) + "\x1b\\",
+		"unknown state":     "\x1b]7501;state=exploded\x1b\\",
+		"missing state":     "\x1b]7501;msg=" + b64("hi") + "\x1b\\",
+		"bad id":            "\x1b]7501;state=idle:id=bad//id\x1b\\",
+		"empty explicit id": "\x1b]7501;state=idle:id=\x1b\\",
+		"bad base64":        "\x1b]7501;state=idle:msg=a\x1b\\",
+		"control in msg":    "\x1b]7501;state=idle:msg=" + b64("a\nb") + "\x1b\\",
+		"control in title":  "\x1b]7501;state=idle:title=" + b64("a\x1b") + "\x1b\\",
+		"oversized msg":     "\x1b]7501;state=idle:msg=" + b64(strings.Repeat("x", 2049)) + "\x1b\\",
+		"oversized title":   "\x1b]7501;state=idle:title=" + b64(strings.Repeat("x", 193)) + "\x1b\\",
 
 		"oversized id":      "\x1b]7501;state=idle:id=" + strings.Repeat("a", 129) + "\x1b\\",
 		"too many segments": "\x1b]7501;state=idle:id=a/b/c/d/e/f/g/h/i\x1b\\",
@@ -116,11 +95,6 @@ func TestProgramStatusLimitsAndValidation(t *testing.T) {
 		tm.write(seq)
 		if got := tm.s.ProgramStatuses(); len(got) != 0 {
 			t.Errorf("%s: record = %+v, want none", name, got)
-		}
-		for _, ev := range tm.s.DrainEvents() {
-			if ev.Kind == EventProgramStatus {
-				t.Errorf("%s: emitted %+v", name, ev.Program)
-			}
 		}
 	}
 
@@ -145,7 +119,6 @@ func TestProgramStatusLifetimes(t *testing.T) {
 	tm.write("\x1b]7501;state=blocked:id=block:kind=question\x1b\\")
 	tm.write("\x1b]7501;state=done:id=finished\x1b\\")
 	tm.write("\x1b]7501;state=error:id=failed\x1b\\")
-	tm.s.DrainEvents()
 
 	// A new shell prompt drops working and blocked but keeps done and error.
 	tm.write("\x1b]133;A\x1b\\")
@@ -167,19 +140,13 @@ func TestProgramStatusLifetimes(t *testing.T) {
 		t.Fatal("DECSTR removed a record")
 	}
 
-	// RIS clears them and emits one all-clear event.
+	// RIS clears them and marks the state dirty for the full-state message.
 	tm.write("\x1bc")
 	if got := tm.s.ProgramStatuses(); len(got) != 0 {
 		t.Fatalf("RIS left records: %+v", got)
 	}
-	found := false
-	for _, ev := range tm.s.DrainEvents() {
-		if ev.Kind == EventProgramStatus && ev.Program.Cleared && ev.Program.ID == "" {
-			found = true
-		}
-	}
-	if !found {
-		t.Fatal("RIS did not emit an all-clear program status event")
+	if programs, changed := tm.s.TakeProgramStatus(); !changed || len(programs) != 0 {
+		t.Fatalf("RIS dirty state = %+v, %v", programs, changed)
 	}
 }
 
@@ -187,7 +154,6 @@ func TestProgramStatusProcessExitDropsActive(t *testing.T) {
 	tm := newTerm(20, 5)
 	tm.write("\x1b]7501;state=working\x1b\\")
 	tm.write("\x1b]7501;state=done:id=done\x1b\\")
-	tm.s.DrainEvents()
 	tm.s.ProgramStatusProcessExit()
 	if _, ok := tm.s.ProgramStatus(""); ok {
 		t.Fatal("working root survived process exit")
@@ -195,9 +161,8 @@ func TestProgramStatusProcessExitDropsActive(t *testing.T) {
 	if _, ok := tm.s.ProgramStatus("done"); !ok {
 		t.Fatal("done record did not survive process exit")
 	}
-	ev := programEvent(t, tm)
-	if !ev.Cleared || ev.ID != "" {
-		t.Fatalf("process exit event = %+v", ev)
+	if programs, changed := tm.s.TakeProgramStatus(); !changed || len(programs) != 1 || programs[0].ID != "done" {
+		t.Fatalf("process exit state = %+v, %v", programs, changed)
 	}
 }
 
@@ -215,6 +180,14 @@ func TestProgramStatusRecordCap(t *testing.T) {
 	if _, ok := tm.s.ProgramStatus("r" + strconv.Itoa(programMaxRecords+4)); !ok {
 		t.Fatal("newest record is missing")
 	}
+}
+
+func TestProgramStatusGolden(t *testing.T) {
+	tm := newTerm(40, 6)
+	tm.write("\x1b]7501;state=working:app=deploy:msg=" + b64("Deploying") + "\x1b\\")
+	tm.write("\x1b]7501;state=blocked:kind=permission:id=eu-west:title=" + b64("EU West") +
+		":msg=" + b64("Approve deploy?") + "\x1b\\")
+	checkGolden(t, "conformance/program-status", tm.dump())
 }
 
 func FuzzProgramStatus(f *testing.F) {

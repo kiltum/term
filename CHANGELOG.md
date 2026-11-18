@@ -6,18 +6,54 @@ candidates tagged `-rc.N`.
 
 ## [Unreleased]
 
+### Security
+
+- Session-scoped authorization for every client command: a controller of one
+  session can no longer type into, resize, split, close or read the history of
+  another session. `SHUTDOWN` requires a controller; `POLICY_REPLY` must come
+  from the client that received the request; pending policy/history request
+  maps have timeouts and are purged on disconnect/worker exit.
+- Untrusted display text is sanitized end to end: session names at creation and
+  rename, OSC 7 CWDs after percent-decoding (so `%1b`, `%0a` and `%ff` cannot
+  inject controls, invalid UTF-8 or bidi text into `term ls`/picker/MCP), and
+  CLI table/JSON output. `term ctl capture`/`wait` sanitize terminal controls
+  by default (`--raw` opts out).
+- Remote SSH hardening: bounded and timed preamble scanning (a silent ssh is
+  killed at the deadline), a handshake timeout, a stalled-write timeout and
+  sanitized ssh stderr before it is printed locally.
+- OSC 7501 uses full-state `WORKER_PROGRAM`/`PANE_PROGRAM` messages with a
+  per-pane sequence instead of one event per report, so a report flood cannot
+  detach the UI or lose a clear; attach replay is a single bounded message and
+  cannot resurrect a cleared record.
+
+### Fixed
+
+- Picker rename cancellation no longer blanks the selected session name.
+- The picker snapshots presentation options before starting attach/rename
+  goroutines, removing a reload race.
+- Program status caches skip re-sanitizing unchanged title/CWD frames, store
+  cloned record ids/apps instead of substrings of the report, and ignore an
+  explicit empty record id as the OSC 7501 grammar requires.
+- The session picker's preview collection now polls all sessions against one
+  deadline, so one slow worker cannot discard previews already received for
+  the others.
+- Added the OSC 7501 golden fixture (`conformance/program-status`) and
+  `tests/osc7501.sh` provenance; the ADR's stray `EOF` line is removed and the
+  window-title marker is documented as allowed.
+
 ### Added
 
 - Program status (OSC 7501): programs can report `idle`, `working`, `done`,
   `blocked` and `error` records with kind, progress, app, title, message and
   record paths. `vt` validates and bounds the reports, applies the
   specification's lifetimes (RIS clears, DECSTR keeps, prompt/process exit drop
-  working/blocked) and answers feature detection. Workers forward changes; the
-  tab bar (multi-tab), window title, session picker, `term ls`/`--json` and MCP
-  listings show the most urgent state and message. New `program-status` feature
-  (`LIST_SESSION_PROGRAM`/`SESSION_PROGRAM_LIST`, event kind program-status) in
-  protocol minor 1.2. No automatic notifications or bells from status changes;
-  BEL's sound/visual policy is independent. See ADR 0018 and
+  working/blocked) and answers feature detection. Workers send full record
+  state; the tab bar (multi-tab), window title, session picker, `term ls`/
+  `--json` and MCP listings show the most urgent state and message. New
+  `program-status` feature (`LIST_SESSION_PROGRAM`/`SESSION_PROGRAM_LIST` and
+  full-state `WORKER_PROGRAM`/`PANE_PROGRAM` messages) in protocol minor 1.2.
+  No automatic notifications or bells from status changes; BEL's sound/visual
+  policy is independent. See ADR 0018 and
   `docs/reference/osc-7501-program-status.md`.
 - Visual bell: `[bell] visual = true` flashes the window briefly for BEL and
   shares the audible bell's rate limiter. With `[bell] sound = false` and

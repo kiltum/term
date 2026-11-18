@@ -274,9 +274,112 @@ func validateProgramAggregate(s *SessionProgram) error {
 	if !s.HasState && s.State != vt.ProgramStateUnknown {
 		return fmt.Errorf("%w: aggregate without HasState carries state %d", ErrInvalidPayload, s.State)
 	}
+	if s.HasState && s.State == vt.ProgramStateUnknown {
+		return fmt.Errorf("%w: aggregate with HasState has no state", ErrInvalidPayload)
+	}
+	if s.Kind != "" && s.Kind != "permission" && s.Kind != "question" && s.Kind != "auth" {
+		return fmt.Errorf("%w: program kind %q", ErrInvalidPayload, s.Kind)
+	}
 	if len(s.Kind) > MaxProgramKindLen || len(s.App) > MaxProgramAppLen ||
 		len(s.Title) > MaxProgramTitleLen || len(s.Msg) > MaxProgramMsgLen {
 		return fmt.Errorf("%w: program aggregate text is too long", ErrInvalidPayload)
 	}
 	return nil
+}
+
+// PaneProgram replaces a pane's whole program-status record set. Full-state
+// messages avoid per-report event floods and make attach replay atomic: a
+// client applies a message only when its Seq is newer than the last one it saw.
+type PaneProgram struct {
+	// PaneID is the pane whose records changed.
+	PaneID PaneID
+	// Seq is the core's monotonic per-pane sequence for this state.
+	Seq uint64
+	// Records is the complete current record set; empty clears the pane.
+	Records []ProgramStatus
+}
+
+// Type implements [Message].
+func (*PaneProgram) Type() MessageType { return TypePaneProgram }
+
+// Encode implements [Message].
+func (m *PaneProgram) Encode() ([]byte, error) {
+	return encodeProgramState(m.PaneID, m.Seq, m.Records)
+}
+
+// DecodePaneProgram decodes a PANE_PROGRAM payload.
+func DecodePaneProgram(payload []byte) (*PaneProgram, error) {
+	pane, seq, records, err := decodeProgramState(payload)
+	if err != nil {
+		return nil, err
+	}
+	return &PaneProgram{PaneID: pane, Seq: seq, Records: records}, nil
+}
+
+// WorkerProgram replaces a pane's full record set in the core cache.
+type WorkerProgram struct {
+	PaneID  PaneID
+	Seq     uint64
+	Records []ProgramStatus
+}
+
+// Type implements [Message].
+func (*WorkerProgram) Type() MessageType { return TypeWorkerProgram }
+
+// Encode implements [Message].
+func (m *WorkerProgram) Encode() ([]byte, error) {
+	return encodeProgramState(m.PaneID, m.Seq, m.Records)
+}
+
+// DecodeWorkerProgram decodes a WORKER_PROGRAM payload.
+func DecodeWorkerProgram(payload []byte) (*WorkerProgram, error) {
+	pane, seq, records, err := decodeProgramState(payload)
+	if err != nil {
+		return nil, err
+	}
+	return &WorkerProgram{PaneID: pane, Seq: seq, Records: records}, nil
+}
+
+func encodeProgramState(pane PaneID, seq uint64, records []ProgramStatus) ([]byte, error) {
+	if len(records) > MaxProgramRecords {
+		return nil, fmt.Errorf("%w: program record count %d exceeds %d", ErrInvalidPayload, len(records), MaxProgramRecords)
+	}
+	enc := &encBuf{}
+	enc.u64(uint64(pane))
+	enc.u64(seq)
+	enc.u16(uint16(len(records)))
+	for i := range records {
+		if err := enc.programStatus(&records[i]); err != nil {
+			return nil, err
+		}
+	}
+	return enc.bounded()
+}
+
+func decodeProgramState(payload []byte) (PaneID, uint64, []ProgramStatus, error) {
+	dec := newDecBuf(payload)
+	pane := PaneID(dec.u64())
+	seq := dec.u64()
+	count := int(dec.u16())
+	if dec.err != nil {
+		return 0, 0, nil, dec.err
+	}
+	if count > MaxProgramRecords {
+		return 0, 0, nil, fmt.Errorf("%w: program record count %d exceeds %d", ErrInvalidPayload, count, MaxProgramRecords)
+	}
+	var records []ProgramStatus
+	if count > 0 {
+		records = make([]ProgramStatus, 0, count)
+	}
+	for i := 0; i < count; i++ {
+		rec := dec.programStatus()
+		if dec.err != nil {
+			return 0, 0, nil, dec.err
+		}
+		records = append(records, *rec)
+	}
+	if err := dec.finish(); err != nil {
+		return 0, 0, nil, err
+	}
+	return pane, seq, records, nil
 }

@@ -13,59 +13,41 @@ import (
 // workers report so unattached sessions can be listed; it never parses
 // terminal output.
 
-// applyProgramEvent updates the cached record set for one pane.
-func (s *Server) applyProgramEvent(pane core.PaneID, p *protocol.ProgramStatus) {
-	if p == nil {
-		return
+// applyProgramRecords replaces one pane's cached record set and notifies
+// feature clients with one full-state message. Core-assigned Seq lets a client
+// discard a stale replay that raced a newer live update.
+func (s *Server) applyProgramRecords(pane core.PaneID, records []protocol.ProgramStatus) {
+	if len(records) > protocol.MaxProgramRecords {
+		records = records[:protocol.MaxProgramRecords]
 	}
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	records := s.program[pane]
-	if p.Cleared {
-		if records == nil {
-			return
+	s.programSeq[pane]++
+	seq := s.programSeq[pane]
+	if len(records) == 0 {
+		delete(s.program, pane)
+	} else {
+		set := make(map[string]protocol.ProgramStatus, len(records))
+		for _, rec := range records {
+			set[rec.ID] = rec
 		}
-		if p.ID == "" {
-			delete(s.program, pane)
-			return
-		}
-		prefix := p.ID + "/"
-		for id := range records {
-			if id == p.ID || strings.HasPrefix(id, prefix) {
-				delete(records, id)
-			}
-		}
-		if len(records) == 0 {
-			delete(s.program, pane)
-		}
-		return
+		s.program[pane] = set
 	}
-	if records == nil {
-		records = make(map[string]protocol.ProgramStatus, 4)
-		s.program[pane] = records
-	}
-	if _, exists := records[p.ID]; !exists && len(records) >= protocol.MaxProgramRecords {
-		// Workers enforce the same cap; this only keeps a buggy peer bounded.
-		for id := range records {
-			delete(records, id)
-			break
-		}
-	}
-	records[p.ID] = *p
+	s.mu.Unlock()
+	s.broadcastProgramState(pane, seq, records)
 }
 
-// programEvent forwards one change to clients that negotiated the feature.
-func (s *Server) programEvent(pane core.PaneID, p *protocol.ProgramStatus) {
+// broadcastProgramState sends one PANE_PROGRAM to feature clients.
+func (s *Server) broadcastProgramState(pane core.PaneID, seq uint64, records []protocol.ProgramStatus) {
 	info, ok := s.ws.Pane(pane)
 	if !ok {
 		return
 	}
-	sid := protocol.SessionID(info.SessionID)
-	msg := &protocol.Event{PaneID: protocol.PaneID(pane), Event: protocol.PaneEvent{
-		Kind:    protocol.EventProgramStatus,
-		Program: p,
-	}}
-	s.broadcastToSessionFeature(sid, protocol.FeatureProgramStatus, msg)
+	msg := &protocol.PaneProgram{
+		PaneID:  protocol.PaneID(pane),
+		Seq:     seq,
+		Records: records,
+	}
+	s.broadcastToSessionFeature(protocol.SessionID(info.SessionID), protocol.FeatureProgramStatus, msg)
 }
 
 // broadcastToSessionFeature sends to session clients that advertised feature.
@@ -142,9 +124,9 @@ func (s *Server) sessionProgramAggregate(info core.SessionInfo) protocol.Session
 	agg.HasState = true
 	agg.State = best.State
 	agg.Kind = best.Kind
-	agg.App = s.inheritedProgramApp(bestPane, best.ID)
-	agg.Title = best.Title
-	agg.Msg = best.Msg
+	agg.App = displayText(s.inheritedProgramApp(bestPane, best.ID), protocol.MaxProgramAppLen)
+	agg.Title = displayText(best.Title, metaTitleRunes)
+	agg.Msg = displayText(best.Msg, protocol.MaxProgramMsgLen)
 	return agg
 }
 
@@ -201,19 +183,21 @@ func (c *clientConn) sendProgramSnapshot(sid protocol.SessionID) {
 	for _, tab := range info.Tabs {
 		for _, pane := range tab.Root.Panes() {
 			c.s.mu.Lock()
+			seq := c.s.programSeq[pane]
 			records := make([]protocol.ProgramStatus, 0, len(c.s.program[pane]))
 			for _, rec := range c.s.program[pane] {
 				records = append(records, rec)
 			}
 			c.s.mu.Unlock()
+			if len(records) == 0 {
+				// A new connection starts with an empty program map.
+				continue
+			}
 			sort.Slice(records, func(i, j int) bool { return records[i].ID < records[j].ID })
-			for i := range records {
-				if err := c.send(&protocol.Event{PaneID: protocol.PaneID(pane), Event: protocol.PaneEvent{
-					Kind:    protocol.EventProgramStatus,
-					Program: &records[i],
-				}}); err != nil {
-					return
-				}
+			if err := c.send(&protocol.PaneProgram{
+				PaneID: protocol.PaneID(pane), Seq: seq, Records: records,
+			}); err != nil {
+				return
 			}
 		}
 	}

@@ -161,7 +161,7 @@ change gets a new name or a new major.
 | `session-config` | client → core | 1.0 (implemented) | `CREATE_SESSION_EX`, per-session worker config |
 | `inline-images` | core → client | 1.0 (implemented) | `EVENT` kind image: inline put/delete/move/frame/animate/virtual payloads |
 | `session-metadata` | both | 1.1 (implemented) | `LIST_SESSION_META`/`SESSION_META_LIST`, `RENAME_SESSION`/`SESSION_RENAMED`; active-pane title, working directory and bounded preview |
-| `program-status` | both | 1.2 (implemented) | OSC 7501 `EVENT` kind program-status and `LIST_SESSION_PROGRAM`/`SESSION_PROGRAM_LIST` aggregates |
+| `program-status` | both | 1.2 (implemented) | OSC 7501 `PANE_PROGRAM`/`SESSION_PROGRAM_LIST` full-state messages and aggregates |
 | `agent-status` | core → client | reserved | unused placeholder from the 1.0 baseline; superseded by `program-status`, kept so the baseline event kind stays stable |
 | `file-transfer` | both | 1.2 (planned) | transfer commands and data frames |
 | `remote-attach` | client → core | future major/minor | authenticated remote handshake |
@@ -236,7 +236,7 @@ Client → core:
 | `CREATE_SESSION_EX` | name, grid/cell size, worker config | feature `session-config`: same as `CREATE_SESSION` with per-session executable/argv, environment, cwd and scrollback; empty fields inherit the core session config. Later tabs/splits reuse the resolved config. |
 | `LIST_SESSION_PROGRAM` | — | feature `program-status`: OSC 7501 aggregate per session (most urgent state, kind, app, title, msg and counts per state). |
 | `LIST_SESSION_META` | preview cols/rows | feature `session-metadata`: the baseline `SESSION_LIST` summary is frozen, so richer identification data uses its own request. Non-zero cols/rows also ask for a bounded preview of each session's active pane. |
-| `RENAME_SESSION` | session_id, name | feature `session-metadata`: change a session's display name. Metadata only; panes, PTYs and terminal state are untouched, and it does not take the controller slot. |
+| `RENAME_SESSION` | session_id, name | feature `session-metadata`: change a session's display name. Metadata only; panes, PTYs and terminal state are untouched. Accepted from the session's controller or while the session is free; a disconnected renamer briefly attaches as controller. |
 | `ATTACH` | session_id, attach_mode, grid/cell size, query_baseline? | reply `ATTACHED` + snapshots |
 | `DETACH` | — | closes this client's attachment; no PTY impact |
 | `CREATE_TAB` | session_id | core creates a tab with one pane |
@@ -251,9 +251,9 @@ Client → core:
 | `PANE_INPUT` | pane_id, bytes | encoded key/mouse/paste bytes from client |
 | `PANE_FOCUS` | pane_id, focused bool | focus reporting handled by worker |
 | `SET_QUERY_BASELINE` | colors, default cursor style/blink | controller only; used only for terminal query replies |
-| `PANE_SCROLL_REQUEST` | pane_id, first_doc_row, max_rows | for search/clipboard history |
+| `PANE_SCROLL_REQUEST` | pane_id, first_doc_row, max_rows | for search/clipboard history; requires attachment to the pane's session |
 | `POLICY_REPLY` | request_id, allowed, data? | clipboard/notification confirmation |
-| `SHUTDOWN` | mode=all | explicit destructive shutdown; local admin only |
+| `SHUTDOWN` | mode=all | explicit destructive shutdown; requires a controller of an attached session |
 
 Core → client:
 
@@ -268,12 +268,13 @@ Core → client:
 | `PANE_ROWS` | pane_id, row blocks | chunked cell data |
 | `PANE_STATE` | pane_id, cursor/modes/palette/cursor-style/title/cwd | deltas |
 | `PANE_HISTORY` | pane_id, rows | response to scroll request |
-| `EVENT` | pane_id, kind, payload | title/bell/notify/clipboard/OSC50/OSC22/image/cwd/program-status |
+| `EVENT` | pane_id, kind, payload | title/bell/notify/clipboard/OSC50/OSC22/image/cwd (program status uses `PANE_PROGRAM`) |
 | `POLICY_REQUEST` | request_id, kind, payload | to controller; timeout enforced |
 | `SESSION_CLOSED` | session_id, reason | client closes window or shows empty state |
 | `SESSION_META_LIST` | entries | feature `session-metadata`: reply to `LIST_SESSION_META`; each entry carries the summary plus active pane id, sanitized title, display directory and optional preview |
 | `SESSION_RENAMED` | session_id, name | feature `session-metadata`: broadcast to every client that negotiated the feature, so open pickers and listings update |
 | `SESSION_PROGRAM_LIST` | entries | feature `program-status`: reply to `LIST_SESSION_PROGRAM`; each entry carries a session id, whether any record exists, the most urgent state/kind/app/title/msg and counts by state |
+| `PANE_PROGRAM` | pane_id, seq, records | feature `program-status`: replaces a pane's complete OSC 7501 record set. `seq` is a monotonic per-pane core counter; a client ignores a state whose seq is older than the last one it applied, so attach replay cannot resurrect a cleared record. |
 | `ERROR` | code, message, request_id? | protocol or command failure |
 
 `CLOSE_PANE`, `CLOSE_TAB`, `SHUTDOWN` must never be reachable from a worker
@@ -387,11 +388,18 @@ without the feature yields `ERROR{code=unsupported_feature}`.
 `vt` owns the bounded record set for each pane: parsing, validation,
 parent/child clearing, `app` inheritance, the detection reply and lifetime rules
 (RIS clears, DECSTR keeps, OSC 133 `A` and process exit drop `working`/
-`blocked`). Workers forward each applied change and removal as the
-`program-status` event kind; the core caches the records per pane for session
-listings and routes events only to clients that negotiated the feature. The
+`blocked`). Workers send the changed record set, the core caches it per pane
+for session listings and sends full-state messages only to clients that
+negotiated the feature. The
 aggregate listing picks the most urgent state (`blocked` > `error` > `working` >
 `done` > `idle`) and reports the nearest message.
+
+Program status deliberately travels as **full record state**, not per-report
+events: `WORKER_PROGRAM` from the worker to the core and `PANE_PROGRAM` from the
+core to clients. This keeps a report flood from becoming an event flood, and
+the core-assigned per-pane `seq` makes attach replay and live updates commute.
+The `EventProgramStatus` kind remains reserved in the 1.2 minor for wire
+cleanliness but is not produced.
 
 The unused `agent-status` event kind remains reserved in the 1.0 baseline for
 wire stability; nothing produces it. `program-status` is the supported
@@ -428,6 +436,7 @@ Worker sends:
 - `WORKER_EVENT` (title, bell, notification, clipboard request, OSC 50/22,
   image, cwd, shell integration, program status);
 - `WORKER_PREVIEW{pane_id, request_id, preview}` — a bounded sampled visible grid;
+- `WORKER_PROGRAM{pane_id, records}` — the complete OSC 7501 record set after a change; full state, sent at most once per output frame, not per report;
 - `WORKER_EXIT{status, signal}`;
 - `WORKER_ERROR{code, message}`.
 

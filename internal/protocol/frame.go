@@ -127,6 +127,9 @@ const (
 	TypeSessionRenamed MessageType = 44
 	// TypeSessionProgramList is the SESSION_PROGRAM_LIST reply.
 	TypeSessionProgramList MessageType = 45
+	// TypePaneProgram replaces one pane's full program-status record set.
+	// The program-status feature gates it.
+	TypePaneProgram MessageType = 46
 
 	// Core ↔ worker messages occupy the 64..80 block. It is deliberately
 	// disjoint from the client/core block above (1..42), so one registry can
@@ -171,6 +174,8 @@ const (
 	TypeWorkerPreviewRequest MessageType = 81
 	// TypeWorkerPreview is the reply to a preview request.
 	TypeWorkerPreview MessageType = 82
+	// TypeWorkerProgram replaces one pane's full program-status record set.
+	TypeWorkerProgram MessageType = 83
 )
 
 // messageTypeNames maps a registered type to its protocol name. It is immutable
@@ -218,6 +223,7 @@ var messageTypeNames = map[MessageType]string{
 	TypeSessionMetaList:       "SESSION_META_LIST",
 	TypeSessionRenamed:        "SESSION_RENAMED",
 	TypeSessionProgramList:    "SESSION_PROGRAM_LIST",
+	TypePaneProgram:           "PANE_PROGRAM",
 	TypeWorkerInit:            "WORKER_INIT",
 	TypeWorkerReady:           "WORKER_READY",
 	TypeWorkerInput:           "WORKER_INPUT",
@@ -237,6 +243,7 @@ var messageTypeNames = map[MessageType]string{
 	TypeWorkerFatal:           "WORKER_FATAL",
 	TypeWorkerPreviewRequest:  "WORKER_PREVIEW_REQUEST",
 	TypeWorkerPreview:         "WORKER_PREVIEW",
+	TypeWorkerProgram:         "WORKER_PROGRAM",
 }
 
 // Valid reports whether the type is registered in the protocol.

@@ -160,6 +160,11 @@ clients. Design: [ARCHITECTURE.md](ARCHITECTURE.md),
 - Control commands (create/close/split/shutdown/controller) are accepted only
   from authenticated clients. Terminal output can update pane state and request
   client effects but cannot invoke control commands.
+- Every command that names a pane, tab or split node is also checked against
+  the caller's attached session. Being a controller of one session never
+  grants input, resize, close, topology or history access to another session.
+  `PANE_SCROLL_REQUEST` requires an attachment; `POLICY_REPLY` must come from
+  the controller that received the request; `SHUTDOWN` requires a controller.
 - Client presentation configuration (fonts, opacity, padding, background,
   keybindings, clipboard policy) never crosses to the core. A remote client's
   config stays local; the core uses its own session config.
@@ -213,6 +218,9 @@ socket and same-UID peer check.
 - `term mcp` is stdio-only. Its stdout carries protocol JSON; logs go to
   stderr. Remote/HTTP MCP transports need pairing, authentication and an
   explicit ADR before they are added.
+- `term ctl capture`/`term ctl wait` sanitize ESC/C1 and bidi formatting in
+  plain output by default while keeping newlines and tabs; `--raw` restores the
+  exact text for scripts. JSON output remains data and escapes controls.
 
 ## Remote attach over SSH
 
@@ -237,6 +245,14 @@ TERM-IPC/1 over the child's stdio to `term-headless __remote-proxy` (the full
   the controller conflict instead of taking the keyboard.
 - The remote command is built as an argv and shell-quoted only for the remote
   shell; local strings are not passed through `sh -c`.
+- The stdio startup scan is bounded in time and bytes, and a silent ssh is
+  killed at the preamble deadline; the TERM-IPC handshake has its own timeout
+  and a stalled SSH write is killed after five seconds. Remote ssh stderr shown
+  in errors is sanitized before it reaches the local terminal.
+- Session names are sanitized at creation and rename; titles, CWD and program
+  status text are sanitized at listing/display time. OSC 7 paths are sanitized
+  again after percent-decoding, so `%1b`/`%0a`/`%ff` cannot inject controls,
+  invalid UTF-8 or bidi text into `term ls`, the picker or MCP output.
 
 ## Runtime state
 

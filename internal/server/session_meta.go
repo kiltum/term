@@ -30,10 +30,25 @@ type previewWait struct {
 	ch chan *protocol.WorkerPreview
 }
 
+// paneMeta is the last raw title/cwd reported for a pane.
+type paneMeta struct {
+	title string
+	cwd   string
+}
+
 // cachePaneMeta stores the title and working directory a worker reported. The
 // core treats them as opaque session metadata: workers own their content, and
-// listing is the only consumer.
+// listing is the only consumer. Unchanged state frames skip sanitization and
+// the workspace lock.
 func (s *Server) cachePaneMeta(pane core.PaneID, state protocol.PaneState) {
+	s.mu.Lock()
+	last, known := s.paneMeta[pane]
+	if known && last.title == state.Title && last.cwd == state.CWD {
+		s.mu.Unlock()
+		return
+	}
+	s.paneMeta[pane] = paneMeta{title: state.Title, cwd: state.CWD}
+	s.mu.Unlock()
 	_ = s.ws.SetPaneTitle(pane, displayText(state.Title, metaTitleRunes))
 	_ = s.ws.SetPaneCWD(pane, displayText(state.CWD, metaCWDRunes))
 }
@@ -41,10 +56,18 @@ func (s *Server) cachePaneMeta(pane core.PaneID, state protocol.PaneState) {
 // cachePaneEvent stores metadata carried by a title or cwd event.
 func (s *Server) cachePaneEvent(pane core.PaneID, ev protocol.PaneEvent) {
 	switch ev.Kind { //nolint:exhaustive // only title and cwd carry identification metadata
-	case protocol.EventTitle, protocol.EventIconTitle:
+	case protocol.EventTitle:
+		s.mu.Lock()
+		delete(s.paneMeta, pane)
+		s.mu.Unlock()
 		_ = s.ws.SetPaneTitle(pane, displayText(ev.Text, metaTitleRunes))
 	case protocol.EventCWD:
+		s.mu.Lock()
+		delete(s.paneMeta, pane)
+		s.mu.Unlock()
 		_ = s.ws.SetPaneCWD(pane, displayText(ev.Text, metaCWDRunes))
+	case protocol.EventIconTitle:
+		// Icon titles do not identify the session; OSC 0/2 is the title.
 	default:
 		// Other events do not carry session metadata.
 	}
@@ -52,8 +75,10 @@ func (s *Server) cachePaneEvent(pane core.PaneID, ev protocol.PaneEvent) {
 
 // sessionMeta builds one listing entry from core state.
 func sessionMeta(info core.SessionInfo) protocol.SessionMeta {
+	sum := summary(info)
+	sum.Name = displayText(sum.Name, metaNameRunes)
 	return protocol.SessionMeta{
-		Summary:    summary(info),
+		Summary:    sum,
 		ActivePane: protocol.PaneID(info.ActivePane),
 		Title:      displayText(info.Title, metaTitleRunes),
 		CWD:        displayCWD(info.CWD),
@@ -86,7 +111,10 @@ func displayCWD(raw string) string {
 	}
 	path = "/" + path
 	if unescaped, err := url.PathUnescape(path); err == nil {
-		return unescaped
+		// Unescaping happens after the first sanitize pass, so a %1b/%0a/%FF
+		// escape could reintroduce controls or invalid UTF-8. Sanitize again
+		// before the value reaches clients or CLI tables.
+		return displayText(unescaped, metaCWDRunes)
 	}
 	return path
 }
@@ -132,26 +160,33 @@ func (c *clientConn) listSessionMeta(m *protocol.ListSessionMeta) error {
 		waits = append(waits, pending{index: i, ch: ch, req: req})
 	}
 	if len(waits) > 0 {
+		// Poll every waiter against one deadline. A sequential wait would let
+		// the first slow worker consume the whole budget and discard replies
+		// already buffered for later sessions.
 		deadline := time.Now().Add(previewTimeout)
-		for _, w := range waits {
-			remaining := time.Until(deadline)
-			if remaining <= 0 {
-				c.s.mu.Lock()
-				delete(c.s.previewWait, w.req)
-				c.s.mu.Unlock()
-				continue
-			}
-			select {
-			case pv := <-w.ch:
-				if pv != nil {
-					p := pv.Preview
-					metas[w.index].Preview = &p
+		remaining := waits
+		for len(remaining) > 0 && time.Now().Before(deadline) {
+			kept := remaining[:0]
+			for _, w := range remaining {
+				select {
+				case pv := <-w.ch:
+					if pv != nil {
+						p := pv.Preview
+						metas[w.index].Preview = &p
+					}
+				default:
+					kept = append(kept, w)
 				}
-			case <-time.After(remaining):
-				c.s.mu.Lock()
-				delete(c.s.previewWait, w.req)
-				c.s.mu.Unlock()
 			}
+			remaining = kept
+			if len(remaining) > 0 {
+				time.Sleep(2 * time.Millisecond)
+			}
+		}
+		for _, w := range remaining {
+			c.s.mu.Lock()
+			delete(c.s.previewWait, w.req)
+			c.s.mu.Unlock()
 		}
 	}
 	return c.send(&protocol.SessionMetaList{Sessions: metas})
@@ -178,6 +213,14 @@ func (s *Server) previewReply(m *protocol.WorkerPreview) {
 func (c *clientConn) renameSession(m *protocol.RenameSession) error {
 	if !c.allows(protocol.FeatureSessionMetadata) {
 		return &protocol.Error{Code: protocol.CodeUnsupportedFeature, Message: "session-metadata was not negotiated"}
+	}
+	info, ok := c.s.ws.Session(core.SessionID(m.SessionID))
+	if !ok {
+		return core.ErrSessionNotFound
+	}
+	_, coreID, _ := c.attachment()
+	if info.Controller != 0 && info.Controller != coreID {
+		return notController()
 	}
 	name := strings.TrimSpace(policy.SanitizeText(m.Name, metaNameRunes))
 	if name == "" {

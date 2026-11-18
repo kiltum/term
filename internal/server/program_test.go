@@ -57,13 +57,13 @@ func TestProgramStatusEventAndAggregate(t *testing.T) {
 	att := readUntil[*protocol.Attached](t, c)
 	pane := core.PaneID(att.PaneIDs[0])
 
-	// The applied report reaches an attached feature client as an event.
-	ev := readUntil[*protocol.Event](t, c)
-	if ev.Event.Kind != protocol.EventProgramStatus || ev.Event.Program == nil {
-		t.Fatalf("event = %+v", ev.Event)
+	// The applied report reaches an attached feature client as one full state.
+	state := readUntil[*protocol.PaneProgram](t, c)
+	if state.PaneID != att.PaneIDs[0] || len(state.Records) != 1 {
+		t.Fatalf("program state = %+v", state)
 	}
-	if p := ev.Event.Program; p.State != vt.ProgramBlocked || p.Kind != "permission" || p.App != "deploy" || p.Msg != msg {
-		t.Fatalf("program event = %+v", p)
+	if p := state.Records[0]; p.State != vt.ProgramBlocked || p.Kind != "permission" || p.App != "deploy" || p.Msg != msg {
+		t.Fatalf("program record = %+v", p)
 	}
 	if info, ok := s.Workspace().Pane(pane); !ok || info.State != core.PaneRunning {
 		t.Fatalf("pane = %+v, %v", info, ok)
@@ -91,10 +91,9 @@ func TestProgramStatusEventAndAggregate(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	replay := readUntil[*protocol.Event](t, late)
-	if replay.Event.Kind != protocol.EventProgramStatus || replay.Event.Program == nil ||
-		replay.Event.Program.State != vt.ProgramBlocked || replay.Event.Program.Msg != msg {
-		t.Fatalf("replayed event = %+v", replay.Event)
+	replay := readUntil[*protocol.PaneProgram](t, late)
+	if len(replay.Records) != 1 || replay.Records[0].State != vt.ProgramBlocked || replay.Records[0].Msg != msg {
+		t.Fatalf("replayed state = %+v", replay)
 	}
 
 	// A client without the feature is refused rather than silently empty.

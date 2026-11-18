@@ -233,7 +233,9 @@ in `vt`, `internal/*` and esctest2; this file is the interactive layer.
       that session's visible screen in the client's font and theme.
 - [ ] `term rename 2 build` changes the name in `term ls`, `term ctl ls`, the
       MCP listing and the picker; the pane, its shell and its scrollback are
-      untouched. Press `r` in the picker to rename from the UI.
+      untouched. Press `r` in the picker to rename from the UI; an attached
+      session must be renamed by its own window (the CLI briefly takes the
+      controller slot only when the session is free).
 - [ ] A session that sets no title or OSC 7 (plain `sh` without integration)
       still lists by id and renamed name, and its preview shows the actual
       screen rather than an empty box.
@@ -255,6 +257,9 @@ in `vt`, `internal/*` and esctest2; this file is the interactive layer.
 - [ ] A malformed report (bad base64, control character in `msg`, unknown
       state, oversized text) is ignored without affecting the shell, and a
       burst of reports cannot make memory grow without bound.
+- [ ] `sh tests/osc7501.sh` (the Rex example script) shows `working` then
+      `done` in the title/tab marker; `term ls` shows the same state. The
+      OSC 7501 golden fixture is `vt/testdata/golden/conformance/program-status.golden`.
 
 ## Search and keybindings
 

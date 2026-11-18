@@ -9,11 +9,13 @@ import (
 	"log/slog"
 	"net"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/kiltum/term/internal/core"
+	"github.com/kiltum/term/internal/policy"
 	"github.com/kiltum/term/internal/protocol"
 	"github.com/kiltum/term/internal/transport"
 )
@@ -54,8 +56,11 @@ type Server struct {
 	historyTarget map[protocol.RequestID]protocol.ClientID
 	policyWait    map[protocol.RequestID]policyWait
 	previewWait   map[protocol.RequestID]previewWait
-	// program caches OSC 7501 records per pane for session listings.
-	program map[core.PaneID]map[string]protocol.ProgramStatus
+	// program caches OSC 7501 records per pane for session listings; seq
+	// orders full-state messages sent to clients.
+	program    map[core.PaneID]map[string]protocol.ProgramStatus
+	programSeq map[core.PaneID]uint64
+	paneMeta   map[core.PaneID]paneMeta
 	// sessionConfigs holds a per-session worker config created through
 	// CREATE_SESSION_EX; sessions without an entry use opts.Session.
 	sessionConfigs map[core.SessionID]protocol.WorkerSessionConfig
@@ -97,6 +102,8 @@ func Start(opts Options) (*Server, error) {
 		policyWait:     make(map[protocol.RequestID]policyWait),
 		previewWait:    make(map[protocol.RequestID]previewWait),
 		program:        make(map[core.PaneID]map[string]protocol.ProgramStatus),
+		programSeq:     make(map[core.PaneID]uint64),
+		paneMeta:       make(map[core.PaneID]paneMeta),
 		sessionConfigs: make(map[core.SessionID]protocol.WorkerSessionConfig),
 	}
 	go s.acceptLoop()
@@ -384,6 +391,16 @@ func (c *clientConn) setAttachment(sid protocol.SessionID, coreID core.ClientID,
 func (s *Server) dropConn(c *clientConn) {
 	s.mu.Lock()
 	delete(s.conns, c.id)
+	for id, wait := range s.policyWait {
+		if wait.client == c.id {
+			delete(s.policyWait, id)
+		}
+	}
+	for id, target := range s.historyTarget {
+		if target == c.id {
+			delete(s.historyTarget, id)
+		}
+	}
 	s.mu.Unlock()
 	sid, coreID, _ := c.attachment()
 	if coreID != 0 && sid != 0 {
@@ -423,7 +440,7 @@ func (c *clientConn) handle(msg protocol.Message) error {
 	case *protocol.CloseTab:
 		return c.closeTab(m)
 	case *protocol.SetRatio:
-		if err := c.ensureController(); err != nil {
+		if err := c.ensureControllerNode(m.NodeID); err != nil {
 			return err
 		}
 		if err := s.ws.SetRatio(core.NodeID(m.NodeID), float64(m.Ratio)/10000); err != nil {
@@ -431,38 +448,43 @@ func (c *clientConn) handle(msg protocol.Message) error {
 		}
 		return c.broadcastTopology(c.sessionID())
 	case *protocol.SetActiveTab:
-		if err := c.ensureController(); err != nil {
+		tab, err := c.ensureControllerTab(m.TabID)
+		if err != nil {
 			return err
 		}
 		if err := s.ws.SetActiveTab(core.TabID(m.TabID)); err != nil {
 			return err
 		}
-		return c.broadcastTopology(c.sessionID())
+		return c.broadcastTopology(protocol.SessionID(tab.SessionID))
 	case *protocol.SetActivePane:
-		if err := c.ensureController(); err != nil {
+		pane, err := c.ensureControllerPane(m.PaneID)
+		if err != nil {
 			return err
 		}
 		if err := s.ws.SetActivePane(core.PaneID(m.PaneID)); err != nil {
 			return err
 		}
-		return c.broadcastTopology(c.sessionID())
+		return c.broadcastTopology(protocol.SessionID(pane.SessionID))
 	case *protocol.SetController:
 		return c.setController(m)
 	case *protocol.SetPaneSize:
-		if err := c.ensureController(); err != nil {
+		if _, err := c.ensureControllerPane(m.PaneID); err != nil {
 			return err
 		}
 		return s.sendWorker(core.PaneID(m.PaneID), &protocol.WorkerResize{
 			PaneID: m.PaneID, Cols: m.Cols, Rows: m.Rows, CellPx: m.CellPx,
 		})
 	case *protocol.PaneInput:
-		if err := c.ensureController(); err != nil {
+		if _, err := c.ensureControllerPane(m.PaneID); err != nil {
 			return err
 		}
 		return s.sendWorker(core.PaneID(m.PaneID), &protocol.WorkerInput{PaneID: m.PaneID, Data: m.Data})
 	case *protocol.PaneFocus:
 		return nil
 	case *protocol.Shutdown:
+		if err := c.ensureController(); err != nil {
+			return err
+		}
 		go func() { _ = s.Close() }()
 		return errCloseConn
 	case *protocol.SetQueryBaseline:
@@ -475,14 +497,6 @@ func (c *clientConn) handle(msg protocol.Message) error {
 	default:
 		return &protocol.Error{Code: protocol.CodeUnsupportedMessage, Message: "unsupported message"}
 	}
-}
-
-func (c *clientConn) ensureController() error {
-	_, coreID, mode := c.attachment()
-	if coreID == 0 || mode != protocol.AttachController {
-		return &protocol.Error{Code: protocol.CodeNotController, Message: "client is not the session controller"}
-	}
-	return nil
 }
 
 func (c *clientConn) createSession(m *protocol.CreateSession) error {
@@ -498,6 +512,10 @@ func (c *clientConn) createSessionEx(m *protocol.CreateSessionEx) error {
 // remembered so later tabs and splits in the same session match.
 func (c *clientConn) createSessionWith(name string, grid protocol.GridSize, cell protocol.CellSize, cfg *protocol.WorkerSessionConfig) error {
 	s := c.s
+	name = strings.TrimSpace(policy.SanitizeText(name, metaNameRunes))
+	if name == "" {
+		name = "term"
+	}
 	c.detach()
 	sid, pid, err := s.ws.CreateSession(name)
 	if err != nil {
@@ -608,7 +626,7 @@ func (c *clientConn) detach() {
 }
 
 func (c *clientConn) createTab(m *protocol.CreateTab) error {
-	if err := c.ensureController(); err != nil {
+	if err := c.ensureControllerSession(m.SessionID); err != nil {
 		return err
 	}
 	_, pid, err := c.s.ws.CreateTab(core.SessionID(m.SessionID))
@@ -622,12 +640,9 @@ func (c *clientConn) createTab(m *protocol.CreateTab) error {
 }
 
 func (c *clientConn) splitPane(m *protocol.SplitPane) error {
-	if err := c.ensureController(); err != nil {
+	info, err := c.ensureControllerPane(m.PaneID)
+	if err != nil {
 		return err
-	}
-	info, ok := c.s.ws.Pane(core.PaneID(m.PaneID))
-	if !ok {
-		return core.ErrPaneNotFound
 	}
 	dir := core.SplitRight
 	if m.Direction == protocol.SplitDown {
@@ -644,12 +659,9 @@ func (c *clientConn) splitPane(m *protocol.SplitPane) error {
 }
 
 func (c *clientConn) closePane(m *protocol.ClosePane) error {
-	if err := c.ensureController(); err != nil {
+	info, err := c.ensureControllerPane(m.PaneID)
+	if err != nil {
 		return err
-	}
-	info, ok := c.s.ws.Pane(core.PaneID(m.PaneID))
-	if !ok {
-		return core.ErrPaneNotFound
 	}
 	sid := protocol.SessionID(info.SessionID)
 	c.s.stopWorker(core.PaneID(m.PaneID))
@@ -667,12 +679,9 @@ func (c *clientConn) closePane(m *protocol.ClosePane) error {
 }
 
 func (c *clientConn) closeTab(m *protocol.CloseTab) error {
-	if err := c.ensureController(); err != nil {
+	info, err := c.ensureControllerTab(m.TabID)
+	if err != nil {
 		return err
-	}
-	info, ok := c.s.ws.Tab(core.TabID(m.TabID))
-	if !ok {
-		return core.ErrTabNotFound
 	}
 	sid := protocol.SessionID(info.SessionID)
 	for _, pid := range info.Root.Panes() {
