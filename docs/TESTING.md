@@ -59,8 +59,8 @@
   `TestScrollPaneClampsAndRequestsHistory`, `TestPasteTextBracketsAndCaps`,
   `TestSearchReceivesHistoryAndFindsMatch`, `TestLinkAtDocument` and
   `TestChooseSession`, `TestSyncFrameBatching`,
-  `TestTabScrollAndHitTest` and `TestApplyPresentationReload` in
-  `internal/clientui/clientui_test.go`; image handling in
+  `TestTabScrollAndHitTest`, `TestApplyPresentationReload` and
+  `TestUserInputReturnsToLiveView` in `internal/clientui/clientui_test.go`; image handling in
   `TestImagePlacementAndDocumentMapping`, `TestVirtualImage` and
   `TestImageClearOnDeleteAll` in `internal/clientui/image_test.go`;
   `TestParseSessionID` and `TestWriteSessionTable` in

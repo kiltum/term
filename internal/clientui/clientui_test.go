@@ -843,3 +843,40 @@ func TestApplyPresentationReload(t *testing.T) {
 		t.Fatal("reload action did not request a config reload")
 	}
 }
+
+func TestUserInputReturnsToLiveView(t *testing.T) {
+	fake := &fakeConn{}
+	st := newClientState(fake, presentationOptions())
+	p := newPaneState(1, st.colors)
+	p.scrollOffset = 3
+	st.panes[1] = p
+	st.tabs = []*tabState{{root: &paneNode{pane: p}, active: p}}
+
+	held := key.EditEvent{Text: "x"}
+	h := &held
+	st.flushHeld(&h)
+	if p.scrollOffset != 0 || !p.viewportDirty {
+		t.Fatalf("typing left offset=%d dirty=%t", p.scrollOffset, p.viewportDirty)
+	}
+	last := fake.sent[len(fake.sent)-1]
+	inputMsg, ok := last.(*protocol.PaneInput)
+	if !ok || string(inputMsg.Data) != "x" {
+		t.Fatalf("typing sent %#v", last)
+	}
+
+	// Paste behaves like typing.
+	p.scrollOffset = 2
+	p.viewportDirty = false
+	st.deliverPaste(p, []byte("hi"))
+	if p.scrollOffset != 0 || !p.viewportDirty {
+		t.Fatalf("paste left offset=%d dirty=%t", p.scrollOffset, p.viewportDirty)
+	}
+
+	// Program output does not touch the user's scroll position.
+	p.scrollOffset = 4
+	p.mirror.SetScrollback(10)
+	p.applyState(protocol.PaneState{Scrollback: 10})
+	if p.scrollOffset != 4 {
+		t.Fatalf("state update moved the viewport to %d", p.scrollOffset)
+	}
+}

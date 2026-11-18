@@ -189,6 +189,7 @@ func (st *clientState) deliverPaste(p *paneState, data []byte) {
 		buf = append(buf, "\x1b[201~"...)
 		data = buf
 	}
+	st.noteUserInput(p)
 	st.sendToPane(p, data)
 }
 

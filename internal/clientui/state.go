@@ -701,6 +701,18 @@ func (st *clientState) send(m protocol.Message) {
 	}
 }
 
+// noteUserInput returns the viewport to the live screen. It is called for
+// keyboard and paste input, but never for program output or wheel scrolling:
+// a user typing while looking at history expects to be back at the prompt.
+func (st *clientState) noteUserInput(p *paneState) {
+	if p == nil || p.scrollOffset == 0 {
+		return
+	}
+	p.scrollOffset = 0
+	p.viewportDirty = true
+	st.invalidate()
+}
+
 func (st *clientState) sendToPane(p *paneState, data []byte) {
 	if p == nil || len(data) == 0 {
 		return

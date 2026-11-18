@@ -74,8 +74,9 @@ in `vt`, `internal/*` and esctest2; this file is the interactive layer.
       underline styles.
 - [ ] `printf '\e[?5h'` flips to a light background with dark text;
       `printf '\e[?5l'` restores the theme.
-- [ ] Scroll with the wheel, Shift+PageUp/PageDown, Shift+Home/End; typing
-      returns to the live screen.
+- [ ] Scroll with the wheel, Shift+PageUp/PageDown, Shift+Home/End; typing,
+      pasting or sending a key returns to the live screen. Program output and
+      held-out wheel scrolling do not move it.
 - [ ] Resize the window narrower and wider over a wrapped paragraph: the text
       rewraps instead of being truncated, and the cursor stays on its text.
 - [ ] While scrolled back, run a command that prints; the viewport stays

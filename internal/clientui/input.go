@@ -378,7 +378,9 @@ func (st *clientState) flushHeld(held **key.EditEvent) {
 	if ev.Text == "" {
 		return
 	}
-	st.sendToPane(st.activePane(), input.EncodeText(ev.Text))
+	p := st.activePane()
+	st.noteUserInput(p)
+	st.sendToPane(p, input.EncodeText(ev.Text))
 }
 
 func (st *clientState) handleKey(gtx layout.Context, e key.Event, held **key.EditEvent, claimEdit *bool) {
@@ -433,6 +435,7 @@ func (st *clientState) handleKey(gtx layout.Context, e key.Event, held **key.Edi
 		return
 	}
 	if data := input.EncodeEvent(ev, modes); len(data) > 0 {
+		st.noteUserInput(p)
 		st.sendToPane(p, data)
 	}
 }

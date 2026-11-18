@@ -72,6 +72,10 @@ candidates tagged `-rc.N`.
 - Protocol: `inline-images` is advertised; `EVENT` image payloads replace the
   deferred error, and MaxFrame is 36 MiB so a 32 MiB image fits in one frame.
 
+- Typing, pasting or sending a key while scrolled back now returns the pane
+  to the live screen. Program output and wheel scrolling keep the user's
+  viewport where it is.
+
 ### Changed
 
 - `term` now launches the new core/client architecture by default: a detached
