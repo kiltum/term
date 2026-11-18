@@ -34,14 +34,16 @@ A GPU-accelerated terminal emulator written in Go, targeting macOS first.
   mouse reporting, bracketed paste, focus events, scrollback, inline images and
   allowlisted, underlined, confirmation-gated hyperlinks.
 - A headless, reusable `vt` core that passes `vttest` and `esctest2`.
-- A native-feeling macOS app; Linux next.
+- A native-feeling macOS app and a working Linux client.
 - Smooth 120 Hz rendering with damage tracking.
 
 ## Requirements
 
 - Go 1.27.3+ (the version declared in `go.mod`)
 - macOS 13+ (Apple silicon or Intel) with the Xcode command-line tools (cgo)
-- Linux is next; the VT core, session and renderer are portable
+- Linux with a C toolchain and X11/Wayland/EGL development packages; see
+  [docs/LINUX.md](docs/LINUX.md). The core, workers, control plane, MCP server
+  and Gio client build and run; Linux packaging is not done yet.
 
 ## Build and run
 

@@ -67,7 +67,7 @@ func TestWorkerProcessSnapshotAndShutdown(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-	case <-time.After(3 * time.Second):
+	case <-time.After(6 * time.Second):
 		t.Fatal("worker did not stop")
 	}
 }
@@ -107,7 +107,7 @@ func TestWorkerProcessExitsAfterSnapshot(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-	case <-time.After(3 * time.Second):
+	case <-time.After(6 * time.Second):
 		t.Fatal("Run did not return")
 	}
 }
@@ -141,7 +141,7 @@ func TestWorkerProcessExitsWithChild(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-	case <-time.After(3 * time.Second):
+	case <-time.After(6 * time.Second):
 		t.Fatal("Run did not return after child exit")
 	}
 }

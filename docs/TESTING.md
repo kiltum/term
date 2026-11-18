@@ -415,6 +415,12 @@ Before the rewrite cutover, the design in [ARCHITECTURE.md](ARCHITECTURE.md) and
 
 These are gates for M6; they are not part of the current v1 suite yet.
 
+## Linux
+
+The full module is built, vetted and race-tested on Ubuntu in CI. Manual
+headless checks use Xvfb (`docs/LINUX.md`); the Linux desktop effects and
+packaging remain follow-ups.
+
 ## CI
 
 `.github/workflows/ci.yml` runs these jobs:
@@ -423,11 +429,9 @@ These are gates for M6; they are not part of the current v1 suite yet.
   `make fmt-check`, which walks module package directories only and never the
   vendored `tests/tuitest` module or `tests/esctest2` submodule.
 - **tidy** — `go mod tidy -diff`, so `go.mod`/`go.sum` drift fails the build.
-- **test** — macOS runs `go vet ./...`, `go test -race ./...` and
-  `go build ./...`. Linux vets and race-tests every portable package:
-  `vt`, `internal/{config,control,fonts,input,keybind,mcp,platform,policy,pty,remote,render,search,selection,session,state,themes,version}`
-  and `themes`. `internal/clientui` and `cmd/term` stay macOS-only until the Linux GUI
-  dependencies are wired in.
+- **test** — macOS and Linux both run `go vet ./...`, `go test -race ./...`
+  and `go build ./...`. The Linux job installs the X11/Wayland/EGL development
+  packages first so the Gio client and `cmd/term` build and test there too.
 - **conformance** — `make conformance` on every push.
 - **lint** — golangci-lint v2 with the version pinned in the workflow (never
   `@latest`).

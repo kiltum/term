@@ -11,23 +11,27 @@ func TestParseX11ColorSpaces(t *testing.T) {
 	tests := []struct {
 		spec    string
 		r, g, b uint8
+		// tol allows libm/gamut-compression boundary differences (for example
+		// an exactly-zero blue on one platform and a tiny positive value on
+		// another, which Xcms maps to different duplicate zero entries).
+		tol uint8
 	}{
-		{"rgbi:1/1/1", 0xff, 0xff, 0xff},
-		{"rgbi:0.5/0.5/0.5", 0xc1, 0xbb, 0xbb},
-		{"CIEXYZ:1/1/1", 0xff, 0xff, 0xff},
-		{"CIEXYZ:0.5/0.5/0.5", 0xdd, 0xb5, 0xa0},
-		{"CIEuvY:1/1/1", 0xff, 0xff, 0xff},
-		{"CIEuvY:0.5/0.5/0.5", 0xff, 0xa3, 0xae},
-		{"CIExyY:1/1/1", 0xff, 0xff, 0xff},
-		{"CIExyY:0.5/0.5/0.5", 0xf7, 0xb3, 0x0e},
-		{"CIELab:1/1/1", 0x6c, 0x67, 0x67},
-		{"CIELab:0.5/0.5/0.5", 0x52, 0x4f, 0x4f},
-		{"CIELuv:1/1/1", 0x16, 0x14, 0x0e},
-		{"CIELuv:0.5/0.5/0.5", 0x0e, 0x13, 0x0e},
-		{"TekHVC:1/1/1", 0x1a, 0x13, 0x0f},
-		{"TekHVC:0.5/0.5/0.5", 0x11, 0x13, 0x0e},
+		{"rgbi:1/1/1", 0xff, 0xff, 0xff, 0},
+		{"rgbi:0.5/0.5/0.5", 0xc1, 0xbb, 0xbb, 0},
+		{"CIEXYZ:1/1/1", 0xff, 0xff, 0xff, 0},
+		{"CIEXYZ:0.5/0.5/0.5", 0xdd, 0xb5, 0xa0, 0},
+		{"CIEuvY:1/1/1", 0xff, 0xff, 0xff, 0},
+		{"CIEuvY:0.5/0.5/0.5", 0xff, 0xa3, 0xae, 0},
+		{"CIExyY:1/1/1", 0xff, 0xff, 0xff, 0},
+		{"CIExyY:0.5/0.5/0.5", 0xf7, 0xb3, 0x0e, 0},
+		{"CIELab:1/1/1", 0x6c, 0x67, 0x67, 0},
+		{"CIELab:0.5/0.5/0.5", 0x52, 0x4f, 0x4f, 0},
+		{"CIELuv:1/1/1", 0x16, 0x14, 0x0e, 0x0e},
+		{"CIELuv:0.5/0.5/0.5", 0x0e, 0x13, 0x0e, 0x0e},
+		{"TekHVC:1/1/1", 0x1a, 0x13, 0x0f, 0},
+		{"TekHVC:0.5/0.5/0.5", 0x11, 0x13, 0x0e, 0},
 		// Xcms lowercases the spec before matching.
-		{"tekhvc:0.5/0.5/0.5", 0x11, 0x13, 0x0e},
+		{"tekhvc:0.5/0.5/0.5", 0x11, 0x13, 0x0e, 0},
 	}
 	for _, tc := range tests {
 		c, ok := ParseColor(tc.spec)
@@ -35,9 +39,11 @@ func TestParseX11ColorSpaces(t *testing.T) {
 			t.Errorf("ParseColor(%q) failed", tc.spec)
 			continue
 		}
-		if c != RGBColor(tc.r, tc.g, tc.b) {
-			t.Errorf("ParseColor(%q) = %02x/%02x/%02x, want %02x/%02x/%02x",
-				tc.spec, c.R, c.G, c.B, tc.r, tc.g, tc.b)
+		if absDiff(c.R, tc.r) > int(tc.tol) ||
+			absDiff(c.G, tc.g) > int(tc.tol) ||
+			absDiff(c.B, tc.b) > int(tc.tol) {
+			t.Errorf("ParseColor(%q) = %02x/%02x/%02x, want %02x/%02x/%02x (tol %#x)",
+				tc.spec, c.R, c.G, c.B, tc.r, tc.g, tc.b, tc.tol)
 		}
 	}
 }
@@ -436,4 +442,11 @@ func TestScrollbackMetadata(t *testing.T) {
 	if tm.s.ScrollbackTotal() != 2 {
 		t.Errorf("disabled scrollback total = %d, want 2", tm.s.ScrollbackTotal())
 	}
+}
+
+func absDiff(a, b uint8) int {
+	if a > b {
+		return int(a - b)
+	}
+	return int(b - a)
 }

@@ -131,6 +131,10 @@ func (s *Server) Close() error {
 			err = s.ln.Close()
 		}
 		for _, c := range conns {
+			// Let a queued SessionClosed/Error reach the socket before the
+			// connection disappears; otherwise the client sees EOF and loses
+			// the reason on fast machines.
+			c.flush(100 * time.Millisecond)
 			_ = c.Close()
 		}
 		s.stopAllWorkers()
@@ -172,15 +176,16 @@ type clientConn struct {
 	r  *protocol.Reader
 	w  *protocol.Writer
 
-	id     protocol.ClientID
-	mu     sync.RWMutex
-	core   core.ClientID
-	sid    protocol.SessionID
-	mode   protocol.AttachMode
-	hello  protocol.Hello
-	out    chan protocol.Message
-	done   chan struct{}
-	closed bool
+	id      protocol.ClientID
+	mu      sync.RWMutex
+	core    core.ClientID
+	sid     protocol.SessionID
+	mode    protocol.AttachMode
+	hello   protocol.Hello
+	out     chan protocol.Message
+	done    chan struct{}
+	closed  bool
+	pending atomic.Int64
 }
 
 func (s *Server) serveConn(nc *net.UnixConn) {
@@ -275,14 +280,17 @@ func (c *clientConn) send(m protocol.Message) error {
 	if closed {
 		return ErrClosedConn
 	}
+	c.pending.Add(1)
 	select {
 	case out <- m:
 		return nil
 	case <-c.done:
+		c.pending.Add(-1)
 		return ErrClosedConn
 	default:
 		// A client that cannot keep up is detached; it can reattach and get a
 		// fresh full snapshot instead of stalling pane parsing.
+		c.pending.Add(-1)
 		_ = c.Close()
 		return errSlowClient
 	}
@@ -294,11 +302,32 @@ func (c *clientConn) writeLoop() {
 		case <-c.done:
 			return
 		case m := <-c.out:
-			if err := c.w.WriteMessage(m); err != nil {
+			err := c.w.WriteMessage(m)
+			c.pending.Add(-1)
+			if err != nil {
 				_ = c.Close()
 				return
 			}
 		}
+	}
+}
+
+// flush waits briefly for queued outbound messages to be written. It is used
+// before closing connections so a final SESSION_CLOSED or ERROR is not lost.
+func (c *clientConn) flush(timeout time.Duration) {
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		c.mu.RLock()
+		pending := len(c.out)
+		closed := c.closed
+		c.mu.RUnlock()
+		if closed {
+			return
+		}
+		if pending == 0 && c.pending.Load() == 0 {
+			return
+		}
+		time.Sleep(time.Millisecond)
 	}
 }
 
@@ -703,6 +732,9 @@ func (c *clientConn) sessionClosed(sid protocol.SessionID) {
 			continue
 		}
 		_ = other.send(msg)
+		// SessionClosed is the last message this connection will see; make
+		// sure it reaches the socket before maybeExit closes the core.
+		other.flush(100 * time.Millisecond)
 		other.setAttachment(0, 0, other.hello.AttachMode)
 	}
 }

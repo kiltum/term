@@ -94,6 +94,13 @@ candidates tagged `-rc.N`.
   bounded async writer, compression/coalescing for slow links, ControlMaster
   reuse, remote ctl/MCP and the TUI attach fallback (ADR 0017).
 
+- Linux: the full module, including the Gio client and `cmd/term`, now builds,
+  vets and passes race tests on Ubuntu 24.04 with the documented X11/Wayland/EGL
+  packages. The client was exercised under Xvfb (window, input, core/worker);
+  `term ctl`, `term mcp` and `term __remote-proxy` were tested on Linux, and a
+  macOS client attached to a Linux core over SSH. See `docs/LINUX.md` and the
+  Linux CI job.
+
 ### Changed
 
 - `term` now launches the new core/client architecture by default: a detached

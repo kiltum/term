@@ -1,6 +1,8 @@
 # term
 
-A GPU-accelerated terminal emulator written in Go, macOS-first (Linux next).
+A GPU-accelerated terminal emulator written in Go for macOS and Linux.
+macOS is the packaged distribution; Linux builds and runs from source (see
+`docs/LINUX.md`).
 
 **v1 target:** a single-pane terminal with complete modern protocol support —
 truecolor and 256/16 colors, wide chars and emoji, styled underlines, all
@@ -253,6 +255,7 @@ Run flags: `-e <command>`, `-config <path>`, `-font-size <sp>`;
 - @docs/PROTOCOL.md — supported-sequence matrix (source of truth)
 - @docs/TESTING.md — golden/fuzz/conformance workflow
 - @docs/SECURITY.md — OSC 52/8, images, paste policy
+- @docs/LINUX.md — Linux build dependencies, headless/Xvfb checks and gaps
 - @docs/ROADMAP.md — milestones
 - @docs/RELEASING.md — versioning, tagging and packaging
 - @docs/SMOKE.md — interactive pre-release checklist

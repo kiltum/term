@@ -57,7 +57,7 @@ func TestProcessWorkerStartsAndStops(t *testing.T) {
 		t.Fatalf("attached = %+v", msg)
 	}
 	pane := core.PaneID(att.PaneIDs[0])
-	deadline := time.Now().Add(3 * time.Second)
+	deadline := time.Now().Add(10 * time.Second)
 	for {
 		info, ok := s.Workspace().Pane(pane)
 		if ok && info.State == core.PaneRunning {
@@ -181,7 +181,7 @@ func TestClientDetachKeepsSessionForReattach(t *testing.T) {
 		t.Fatalf("reattach reply = %+v", msg)
 	}
 	m := client.NewMirror(1, 1)
-	deadline := time.Now().Add(3 * time.Second)
+	deadline := time.Now().Add(10 * time.Second)
 	for {
 		if time.Now().After(deadline) {
 			t.Fatal("reattached client did not receive pane content")

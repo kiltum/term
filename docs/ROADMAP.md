@@ -5,13 +5,14 @@ Checklist items land with their `docs/PROTOCOL.md` row and tests.
 
 ## Current priority
 
-macOS developer polish (M5) is complete. **M6 — the headless core/client
-architecture** is in progress: the protocol, core workspace, pane worker
+macOS developer polish (M5) is complete and Linux builds, runs and passes its
+race suite from source. **M6 — the headless core/client architecture** is in
+progress: the protocol, core workspace, pane worker
 processes, server, client mirror and headless integration tests are in the
-tree. The remaining work is the Gio client cutover and feature parity. Developer
-ID signing/notarization and the Linux port remain paused; unsigned macOS builds
-are the current distribution. The remaining M4 UX items stay in the backlog and
-do not block M6.
+tree. The remaining work is the Gio client cutover and feature parity.
+Developer ID signing/notarization and Linux packaging remain paused; unsigned
+macOS builds are the current distribution and Linux runs from source. The
+remaining M4 UX items stay in the backlog and do not block M6.
 
 ## M0 — Foundations
 
@@ -19,7 +20,8 @@ do not block M6.
 - [x] Architecture, testing, security docs and ADRs
 - [x] Pin tool versions (golangci-lint, gofumpt, goimports) in the Makefile and
   CI; no `@latest`
-- [x] CI green on macOS and Linux
+- [x] CI green on macOS and Linux, including the full Gio client build and race
+  tests on Linux after installing the X11/Wayland/EGL development packages
 - [x] Build version stamping: `term -version` reports tag/commit/build
   time/toolchain; `make build VERSION=...` supports reproducible overrides
 
@@ -269,9 +271,10 @@ These are deliberate decisions, not forgotten work.
 
 - **Developer ID signing and notarization** — paused; unsigned macOS builds are
   used internally and distributed manually.
-- **Linux port and Linux packaging** — paused while macOS developer polish
-  lands. The VT core, session, renderer and input layers remain portable; the
-  platform effects and Gio UI are the missing pieces.
+- **Linux packaging and desktop effects** — paused. Linux builds and runs from
+  source (see `docs/LINUX.md`), but there is no `.deb`/AppImage, desktop entry
+  or tray integration, and notifications/dialogs/open-URL/color-emoji platform
+  effects are still macOS-only.
 
 ## Performance budgets
 
