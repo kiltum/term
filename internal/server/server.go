@@ -692,8 +692,13 @@ func (c *clientConn) detach() {
 		_ = c.s.ws.DetachClient(coreID)
 	}
 	if sid != 0 {
-		for _, pane := range panesOfSession(c.s, sid) {
-			_ = c.s.sendWorker(pane, &protocol.WorkerSetInterest{PaneID: protocol.PaneID(pane), WantDamage: false})
+		// Only stop the damage stream when this was the session's last client;
+		// dropConn has the same guard. Dropping it unconditionally freezes
+		// every remaining window on stale rows.
+		if info, ok := c.s.ws.Session(core.SessionID(sid)); ok && len(info.Clients) == 0 {
+			for _, pane := range panesOfSession(c.s, sid) {
+				_ = c.s.sendWorker(pane, &protocol.WorkerSetInterest{PaneID: protocol.PaneID(pane), WantDamage: false})
+			}
 		}
 	}
 	c.setAttachment(0, 0, c.hello.AttachMode)
@@ -853,7 +858,7 @@ func (c *clientConn) setController(m *protocol.SetController) error {
 	if err := c.ensureController(); err != nil {
 		return err
 	}
-	sid, _, _ := c.attachment()
+	sid, coreID, _ := c.attachment()
 	if sid == 0 {
 		return core.ErrSessionNotFound
 	}
@@ -867,7 +872,16 @@ func (c *clientConn) setController(m *protocol.SetController) error {
 	if targetCore == 0 {
 		return core.ErrClientNotFound
 	}
-	return c.s.ws.SetController(core.SessionID(sid), targetCore)
+	if err := c.s.ws.SetController(core.SessionID(sid), targetCore); err != nil {
+		return err
+	}
+	// ensureController gates writes on the connection's attach mode, so the
+	// handoff must swap the modes on both connections too; the workspace
+	// records alone would leave the demoted client writing and the promoted
+	// one blocked.
+	c.setAttachment(sid, coreID, protocol.AttachObserver)
+	target.setAttachment(sid, targetCore, protocol.AttachController)
+	return nil
 }
 
 func (c *clientConn) sessionID() protocol.SessionID {

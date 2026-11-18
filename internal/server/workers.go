@@ -61,7 +61,11 @@ func (s *Server) startWorker(pane core.PaneID, grid protocol.GridSize, cell prot
 		CellPx: cell,
 	}
 	if err := worker.Send(init); err != nil {
+		// The readWorker goroutine that owns the Done() defer never started,
+		// so the counter taken above must be released here or Close blocks in
+		// stopAllWorkers forever.
 		s.removeWorker(pane)
+		s.workerWG.Done()
 		_ = worker.Close()
 		return err
 	}
@@ -142,6 +146,11 @@ func (s *Server) readWorker(slot *workerSlot) {
 	}
 }
 
+// workerGraceTimeout bounds how long stopWorker waits for a graceful shutdown
+// before SIGKILL. The worker's own teardown (which group-kills the PTY child)
+// runs in milliseconds; the kill stays the fallback for a wedged worker.
+const workerGraceTimeout = time.Second
+
 func (s *Server) stopWorker(pane core.PaneID) {
 	s.mu.Lock()
 	slot := s.workers[pane]
@@ -152,6 +161,13 @@ func (s *Server) stopWorker(pane core.PaneID) {
 	s.removeWorker(pane)
 	slot.once.Do(func() { close(slot.stop) })
 	_ = slot.worker.Send(&protocol.WorkerShutdown{})
+	// Give the worker a moment to run its cleanup — the group kill that
+	// guarantees pane descendants do not survive only happens if the worker
+	// processes the shutdown before the SIGKILL in Close.
+	select {
+	case <-slot.worker.Done():
+	case <-time.After(workerGraceTimeout):
+	}
 	_ = slot.worker.Close()
 }
 
@@ -177,9 +193,20 @@ func (s *Server) stopAllWorkers() {
 	}
 	s.workers = map[core.PaneID]*workerSlot{}
 	s.mu.Unlock()
+	deadline := time.Now().Add(workerGraceTimeout)
 	for _, slot := range slots {
 		slot.once.Do(func() { close(slot.stop) })
 		_ = slot.worker.Send(&protocol.WorkerShutdown{})
+	}
+	for _, slot := range slots {
+		if d := time.Until(deadline); d > 0 {
+			timer := time.NewTimer(d)
+			select {
+			case <-slot.worker.Done():
+				timer.Stop()
+			case <-timer.C:
+			}
+		}
 		_ = slot.worker.Close()
 	}
 	s.workerWG.Wait()
