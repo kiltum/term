@@ -70,6 +70,16 @@
   `TestImageClearOnDeleteAll` in `internal/clientui/image_test.go`;
   `TestParseSessionID` and `TestWriteSessionTable` in
   `cmd/term/sessions_test.go`.
+- Program status (OSC 7501): `TestProgramStatusReportAndQuery`,
+  `TestProgramStatusReplacesRecordAndIgnoresBadPairs`,
+  `TestProgramStatusRecordsClearAndInheritance`,
+  `TestProgramStatusLimitsAndValidation`, `TestProgramStatusLifetimes`,
+  `TestProgramStatusProcessExitDropsActive`, `TestProgramStatusRecordCap` and
+  `FuzzProgramStatus` in `vt`; `TestProgramStatusProcessExitEmitsClear` in
+  `internal/worker`; `TestProgramStatusEventAndAggregate` in
+  `internal/server`; `TestPickerProgramStateLabels` and
+  `TestProgramRecordsDriveTabMarker` in `internal/clientui`; protocol
+  round-trips for the event kind and aggregate messages.
 - Session metadata: `TestPaneCWDAndSessionMeta` in `internal/core`;
   `TestTakePreviewSamplesBottomRows` in `internal/worker`;
   `TestSessionMetadataTitleCWDAndPreview`, `TestSessionMetaRequiresFeature`

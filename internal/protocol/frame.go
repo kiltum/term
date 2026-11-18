@@ -91,6 +91,9 @@ const (
 	// TypeRenameSession changes a session's display name. It is gated by the
 	// "session-metadata" feature.
 	TypeRenameSession MessageType = 25
+	// TypeListSessionProgram requests program-status aggregates. The core
+	// advertises "program-status" before a client uses it.
+	TypeListSessionProgram MessageType = 26
 
 	// TypeSessionList is the SESSION_LIST reply.
 	TypeSessionList MessageType = 30
@@ -122,6 +125,8 @@ const (
 	TypeSessionMetaList MessageType = 43
 	// TypeSessionRenamed reports a session display-name change.
 	TypeSessionRenamed MessageType = 44
+	// TypeSessionProgramList is the SESSION_PROGRAM_LIST reply.
+	TypeSessionProgramList MessageType = 45
 
 	// Core ↔ worker messages occupy the 64..80 block. It is deliberately
 	// disjoint from the client/core block above (1..42), so one registry can
@@ -188,6 +193,7 @@ var messageTypeNames = map[MessageType]string{
 	TypeCreateSessionEx:       "CREATE_SESSION_EX",
 	TypeListSessionMeta:       "LIST_SESSION_META",
 	TypeRenameSession:         "RENAME_SESSION",
+	TypeListSessionProgram:    "LIST_SESSION_PROGRAM",
 	TypeSetController:         "SET_CONTROLLER",
 	TypeSetPaneSize:           "SET_PANE_SIZE",
 	TypePaneInput:             "PANE_INPUT",
@@ -211,6 +217,7 @@ var messageTypeNames = map[MessageType]string{
 	TypeError:                 "ERROR",
 	TypeSessionMetaList:       "SESSION_META_LIST",
 	TypeSessionRenamed:        "SESSION_RENAMED",
+	TypeSessionProgramList:    "SESSION_PROGRAM_LIST",
 	TypeWorkerInit:            "WORKER_INIT",
 	TypeWorkerReady:           "WORKER_READY",
 	TypeWorkerInput:           "WORKER_INPUT",

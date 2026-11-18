@@ -234,6 +234,11 @@ type Screen struct {
 
 	title, iconTitle, cwd string
 
+	// program holds OSC 7501 records keyed by record id. The zero value is an
+	// empty set; programSeq stamps least-recently-updated eviction.
+	program    map[string]programRecord
+	programSeq uint64
+
 	lastPrinted rune
 	lastCluster string
 
@@ -724,6 +729,7 @@ func (s *Screen) reset() {
 		s.defaultFG, s.defaultBG, s.defaultCursor = s.initialFG, s.initialBG, s.initialCursor
 	}
 	s.title, s.iconTitle, s.cwd = "", "", ""
+	s.resetProgramStatus()
 	s.usingAlt = false
 	s.resetState()
 	// Cluster and link ids are indices into tables owned by the screen; a reset

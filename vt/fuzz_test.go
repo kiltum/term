@@ -274,6 +274,16 @@ func fuzzCheckScreen(t *testing.T, s *Screen, reply []byte) []Event {
 			if len(ev.Text) > fuzzEventText {
 				t.Fatalf("unbounded display text: %d bytes", len(ev.Text))
 			}
+		case EventProgramStatus:
+			p := ev.Program
+			if p == nil {
+				t.Fatal("program status event without payload")
+			}
+			if len(p.ID) > programMaxID || len(p.App) > programMaxApp ||
+				len(p.Title) > programMaxTitleRune*4 || len(p.Msg) > programMaxMsgRunes*4 ||
+				len(p.Kind) > 16 {
+				t.Fatalf("unbounded program status text: %+v", p)
+			}
 		case EventImage:
 			// Checked below.
 		}

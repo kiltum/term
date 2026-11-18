@@ -17,6 +17,7 @@ import (
 
 	"github.com/kiltum/term/internal/client"
 	"github.com/kiltum/term/internal/platform"
+	"github.com/kiltum/term/internal/policy"
 	"github.com/kiltum/term/internal/presentation"
 	"github.com/kiltum/term/internal/protocol"
 	"github.com/kiltum/term/vt"
@@ -28,8 +29,11 @@ type pickerState struct {
 	sessions []protocol.SessionSummary
 	// meta holds per-session titles, directories and previews from the
 	// session-metadata feature. An older core leaves it nil.
-	meta  map[protocol.SessionID]protocol.SessionMeta
-	index int
+	meta map[protocol.SessionID]protocol.SessionMeta
+	// programs holds the program-status aggregate from the program-status
+	// feature; nil when the core does not support it.
+	programs map[protocol.SessionID]protocol.SessionProgram
+	index    int
 
 	loading bool
 	err     string
@@ -55,7 +59,7 @@ type attachResult struct {
 }
 
 // openPicker opens a window with no session and the session list.
-func (m *windowManager) openPicker(sessions []protocol.SessionSummary, meta map[protocol.SessionID]protocol.SessionMeta) {
+func (m *windowManager) openPicker(sessions []protocol.SessionSummary, meta map[protocol.SessionID]protocol.SessionMeta, programs map[protocol.SessionID]protocol.SessionProgram) {
 	m.mu.Lock()
 	ui := m.ui
 	m.mu.Unlock()
@@ -64,6 +68,7 @@ func (m *windowManager) openPicker(sessions []protocol.SessionSummary, meta map[
 	st.picker = &pickerState{
 		sessions: sessions,
 		meta:     meta,
+		programs: programs,
 		index:    firstPickIndex(sessions),
 		renameCh: make(chan pickerRenameResult, 1),
 	}
@@ -89,6 +94,15 @@ func (p *pickerState) selectedMeta() (protocol.SessionMeta, bool) {
 	}
 	meta, ok := p.meta[p.sessions[p.index].ID]
 	return meta, ok
+}
+
+// selectedProgram returns the highlighted session's aggregate, if any.
+func (p *pickerState) selectedProgram() (protocol.SessionProgram, bool) {
+	if p.index < 0 || p.index >= len(p.sessions) {
+		return protocol.SessionProgram{}, false
+	}
+	prog, ok := p.programs[p.sessions[p.index].ID]
+	return prog, ok
 }
 
 // beginAttach dials the chosen session (or creates one) off the event loop.
@@ -517,6 +531,13 @@ func renderPicker(width, height int, picker *pickerState, style tabStyle, face, 
 				c = dim
 			}
 			primary, detail := pickerLabels(sum, picker.meta[sum.ID])
+			if state := pickerProgramState(picker.programs[sum.ID]); state != "" {
+				if detail != "" {
+					detail += "  ·  " + state
+				} else {
+					detail = state
+				}
+			}
 			text = fmt.Sprintf("#%d  %s", sum.ID, primary)
 			if detail != "" {
 				text += "  —  " + detail
@@ -540,7 +561,8 @@ func renderPicker(width, height int, picker *pickerState, style tabStyle, face, 
 
 	if !preview.Empty() {
 		if meta, ok := picker.selectedMeta(); ok {
-			drawPickerPreview(img, preview, meta, style, previewFace, pal)
+			prog, _ := picker.selectedProgram()
+			drawPickerPreview(img, preview, meta, prog, style, previewFace, pal)
 		}
 	}
 
@@ -605,7 +627,7 @@ func truncateText(face font.Face, text string, maxW int) string {
 }
 
 // drawPickerPreview paints the selected session's metadata and sampled grid.
-func drawPickerPreview(img *image.RGBA, rect image.Rectangle, meta protocol.SessionMeta, style tabStyle, face font.Face, pal vt.Palette) {
+func drawPickerPreview(img *image.RGBA, rect image.Rectangle, meta protocol.SessionMeta, prog protocol.SessionProgram, style tabStyle, face font.Face, pal vt.Palette) {
 	if rect.Empty() {
 		return
 	}
@@ -636,6 +658,9 @@ func drawPickerPreview(img *image.RGBA, rect image.Rectangle, meta protocol.Sess
 		y += textH
 	}
 	drawLine(title, style.fg)
+	if state := pickerProgramDetail(prog); state != "" {
+		drawLine(state, blend(style.fg, style.bg, 0.15))
+	}
 	if meta.CWD != "" {
 		drawLine(meta.CWD, blend(style.fg, style.bg, 0.4))
 	}
@@ -713,6 +738,31 @@ func drawGridSample(img *image.RGBA, rect image.Rectangle, pv *protocol.SessionP
 			col += int(c.Width)
 		}
 	}
+}
+
+// pickerProgramState returns a compact state label for a picker row.
+func pickerProgramState(prog protocol.SessionProgram) string {
+	if !prog.HasState {
+		return ""
+	}
+	state := prog.State.String()
+	if prog.State == vt.ProgramBlocked && prog.Kind != "" {
+		state += " · " + prog.Kind
+	}
+	return state
+}
+
+// pickerProgramDetail returns the state plus the nearest message for the
+// preview panel.
+func pickerProgramDetail(prog protocol.SessionProgram) string {
+	state := pickerProgramState(prog)
+	if state == "" {
+		return ""
+	}
+	if msg := policy.SanitizeText(prog.Msg, 200); msg != "" {
+		return state + "  —  " + msg
+	}
+	return state
 }
 
 // previewCellText resolves a cell's text, including grapheme clusters.

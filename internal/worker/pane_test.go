@@ -146,3 +146,28 @@ func previewText(cells []vt.Cell) string {
 	}
 	return string(out)
 }
+
+func TestProgramStatusProcessExitEmitsClear(t *testing.T) {
+	p := startPane(t, "printf '\\033]7501;state=working:app=make\\033\\\\'; sleep 1", 4)
+	deadline := time.Now().Add(3 * time.Second)
+	seen := false
+	for !seen && time.Now().Before(deadline) {
+		f := p.TakeFrame(false)
+		for _, ev := range f.Events {
+			if ev.Kind == vt.EventProgramStatus && ev.Program != nil && !ev.Program.Cleared {
+				seen = true
+			}
+		}
+	}
+	if !seen {
+		t.Fatal("working report was not forwarded")
+	}
+	p.ProgramStatusProcessExit()
+	f := p.TakeFrame(false)
+	for _, ev := range f.Events {
+		if ev.Kind == vt.EventProgramStatus && ev.Program != nil && ev.Program.Cleared && ev.Program.ID == "" {
+			return
+		}
+	}
+	t.Fatalf("process exit did not emit an all-clear event: %+v", f.Events)
+}

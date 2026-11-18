@@ -251,7 +251,7 @@ machine-checked test. Rows marked v2 are not implemented yet.
 | OSC1337-IMG | `OSC 1337;File=...` / `MultipartFile` | iTerm2 inline images | Inline PNG/JPEG/GIF; cell/px/% sizing; 32 MiB image cap | v1 |
 | OSC1337 | other `OSC 1337;...` | iTerm2 proprietary | Ignored | out |
 | OSC777 | `OSC 777;notify;...` | Desktop notifications | `notify` subcommand; rate-limited, sanitized | v1 |
-| OSC7501 | `OSC 7501;pairs ST` | Program status | Structured `idle`/`working`/`done`/`blocked`/`error` records, `clear`, bounded ids/text, feature-detection reply. Planned; see [adr/0018-program-status-and-attention.md](adr/0018-program-status-and-attention.md) and [reference/osc-7501-program-status.md](reference/osc-7501-program-status.md). | v2 |
+| OSC7501 | `OSC 7501;pairs ST` | Program status | Structured `idle`/`working`/`done`/`blocked`/`error` records, `clear`, bounded ids/text, feature-detection reply; see [adr/0018-program-status-and-attention.md](adr/0018-program-status-and-attention.md) and [reference/osc-7501-program-status.md](reference/osc-7501-program-status.md) | v1 |
 
 ## DCS, APC and PM
 
@@ -299,7 +299,7 @@ covered by unit and esctest2 tests.
 | RESP-KBD | `CSI ? u` (kitty) | `CSI ? flags u` |
 | RESP-CPR | `CSI 6 n` | Cursor position report |
 | RESP-DECXCPR | `CSI ? 6 n` | Cursor position with page (always 1) |
-| RESP-PROGRAM-STATUS | `OSC 7501;?` | `OSC 7501;?:states=idle,working,done,blocked,error:kinds=permission,question,auth ST` (planned) |
+| RESP-PROGRAM-STATUS | `OSC 7501;?` | `OSC 7501;?:states=idle,working,done,blocked,error:kinds=permission,question,auth ST` |
 
 ## Input protocols
 

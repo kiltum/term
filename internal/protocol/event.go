@@ -36,6 +36,9 @@ const (
 	// EventImage carries an inline-image action: put, delete, move, animation
 	// frame/control or a virtual-placeholder source.
 	EventImage EventKind = 11
+	// EventProgramStatus carries one OSC 7501 record change. It is gated by
+	// the "program-status" feature.
+	EventProgramStatus EventKind = 12
 )
 
 // String returns the symbolic event kind name, or its numeric value for an
@@ -64,6 +67,8 @@ func (k EventKind) String() string {
 		return "agent-status"
 	case EventImage:
 		return "image"
+	case EventProgramStatus:
+		return "program-status"
 	default:
 		return fmt.Sprintf("EventKind(%d)", uint8(k))
 	}
@@ -134,6 +139,8 @@ type PaneEvent struct {
 	AgentState AgentState
 	// Image is set for EventImage.
 	Image *ImagePayload
+	// Program is set for EventProgramStatus.
+	Program *ProgramStatus
 }
 
 // ImagePayload is one inline-image action from a worker. The core validates
@@ -204,6 +211,9 @@ func (e *encBuf) paneEvent(ev *PaneEvent) error {
 		}
 		e.u8(uint8(ev.AgentState))
 		return e.strLimit(ev.Text, MaxEventTextLen)
+
+	case EventProgramStatus:
+		return e.programStatus(ev.Program)
 
 	case EventImage:
 		im := ev.Image
@@ -278,6 +288,9 @@ func (d *decBuf) paneEvent() PaneEvent {
 			d.fail(fmt.Errorf("%w: agent state %d", ErrInvalidPayload, state))
 		}
 		ev.AgentState = AgentState(state)
+
+	case EventProgramStatus:
+		ev.Program = d.programStatus()
 
 	case EventImage:
 		im := &ImagePayload{Action: vt.ImageAction(d.u8())}

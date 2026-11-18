@@ -3,8 +3,9 @@
 Status: **implemented (M6) for the local client/core/worker path**. The v1
 in-process implementation is archived at
 [../archive/ARCHITECTURE-v1-in-process.md](../archive/ARCHITECTURE-v1-in-process.md).
-`CREATE_SESSION_EX`, `observer-client` and `session-config` are implemented;
-the registry below marks planned features explicitly.
+`CREATE_SESSION_EX`, `observer-client`, `session-config`, `session-metadata`
+and `program-status` are implemented; the registry below marks planned
+features explicitly.
 
 This document defines the local protocol between the headless core, UI clients
 and pane workers. It is deliberately presentation-neutral: the wire carries
@@ -160,7 +161,8 @@ change gets a new name or a new major.
 | `session-config` | client → core | 1.0 (implemented) | `CREATE_SESSION_EX`, per-session worker config |
 | `inline-images` | core → client | 1.0 (implemented) | `EVENT` kind image: inline put/delete/move/frame/animate/virtual payloads |
 | `session-metadata` | both | 1.1 (implemented) | `LIST_SESSION_META`/`SESSION_META_LIST`, `RENAME_SESSION`/`SESSION_RENAMED`; active-pane title, working directory and bounded preview |
-| `agent-status` | core → client | 1.1 (planned) | status field/events and attention UI |
+| `program-status` | both | 1.2 (implemented) | OSC 7501 `EVENT` kind program-status and `LIST_SESSION_PROGRAM`/`SESSION_PROGRAM_LIST` aggregates |
+| `agent-status` | core → client | reserved | unused placeholder from the 1.0 baseline; superseded by `program-status`, kept so the baseline event kind stays stable |
 | `file-transfer` | both | 1.2 (planned) | transfer commands and data frames |
 | `remote-attach` | client → core | future major/minor | authenticated remote handshake |
 
@@ -232,6 +234,7 @@ Client → core:
 | `LIST_SESSIONS` | — | returns summaries |
 | `CREATE_SESSION` | name, initial grid/cell size | core starts one pane with server session config and attaches the caller as controller; replies `ATTACHED` |
 | `CREATE_SESSION_EX` | name, grid/cell size, worker config | feature `session-config`: same as `CREATE_SESSION` with per-session executable/argv, environment, cwd and scrollback; empty fields inherit the core session config. Later tabs/splits reuse the resolved config. |
+| `LIST_SESSION_PROGRAM` | — | feature `program-status`: OSC 7501 aggregate per session (most urgent state, kind, app, title, msg and counts per state). |
 | `LIST_SESSION_META` | preview cols/rows | feature `session-metadata`: the baseline `SESSION_LIST` summary is frozen, so richer identification data uses its own request. Non-zero cols/rows also ask for a bounded preview of each session's active pane. |
 | `RENAME_SESSION` | session_id, name | feature `session-metadata`: change a session's display name. Metadata only; panes, PTYs and terminal state are untouched, and it does not take the controller slot. |
 | `ATTACH` | session_id, attach_mode, grid/cell size, query_baseline? | reply `ATTACHED` + snapshots |
@@ -265,11 +268,12 @@ Core → client:
 | `PANE_ROWS` | pane_id, row blocks | chunked cell data |
 | `PANE_STATE` | pane_id, cursor/modes/palette/cursor-style/title/cwd | deltas |
 | `PANE_HISTORY` | pane_id, rows | response to scroll request |
-| `EVENT` | pane_id, kind, payload | title/bell/notify/clipboard/OSC50/OSC22/image/cwd/agent |
+| `EVENT` | pane_id, kind, payload | title/bell/notify/clipboard/OSC50/OSC22/image/cwd/program-status |
 | `POLICY_REQUEST` | request_id, kind, payload | to controller; timeout enforced |
 | `SESSION_CLOSED` | session_id, reason | client closes window or shows empty state |
 | `SESSION_META_LIST` | entries | feature `session-metadata`: reply to `LIST_SESSION_META`; each entry carries the summary plus active pane id, sanitized title, display directory and optional preview |
 | `SESSION_RENAMED` | session_id, name | feature `session-metadata`: broadcast to every client that negotiated the feature, so open pickers and listings update |
+| `SESSION_PROGRAM_LIST` | entries | feature `program-status`: reply to `LIST_SESSION_PROGRAM`; each entry carries a session id, whether any record exists, the most urgent state/kind/app/title/msg and counts by state |
 | `ERROR` | code, message, request_id? | protocol or command failure |
 
 `CLOSE_PANE`, `CLOSE_TAB`, `SHUTDOWN` must never be reachable from a worker
@@ -378,6 +382,22 @@ A client that did not advertise `session-metadata` never receives
 `SESSION_META_LIST` or `SESSION_RENAMED`, and sending the optional request
 without the feature yields `ERROR{code=unsupported_feature}`.
 
+### Program status (OSC 7501)
+
+`vt` owns the bounded record set for each pane: parsing, validation,
+parent/child clearing, `app` inheritance, the detection reply and lifetime rules
+(RIS clears, DECSTR keeps, OSC 133 `A` and process exit drop `working`/
+`blocked`). Workers forward each applied change and removal as the
+`program-status` event kind; the core caches the records per pane for session
+listings and routes events only to clients that negotiated the feature. The
+aggregate listing picks the most urgent state (`blocked` > `error` > `working` >
+`done` > `idle`) and reports the nearest message.
+
+The unused `agent-status` event kind remains reserved in the 1.0 baseline for
+wire stability; nothing produces it. `program-status` is the supported
+contract. See [../reference/osc-7501-program-status.md](../reference/osc-7501-program-status.md)
+and [../adr/0018-program-status-and-attention.md](../adr/0018-program-status-and-attention.md).
+
 ### Images and links
 
 - Link table maps small IDs to sanitized parameters and URI. Cells reference
@@ -406,7 +426,7 @@ Worker sends:
 - `WORKER_READY`;
 - `WORKER_FULL` / `WORKER_DAMAGE` / `WORKER_ROWS` / `WORKER_STATE`;
 - `WORKER_EVENT` (title, bell, notification, clipboard request, OSC 50/22,
-  image, cwd, shell integration, agent status);
+  image, cwd, shell integration, program status);
 - `WORKER_PREVIEW{pane_id, request_id, preview}` — a bounded sampled visible grid;
 - `WORKER_EXIT{status, signal}`;
 - `WORKER_ERROR{code, message}`.

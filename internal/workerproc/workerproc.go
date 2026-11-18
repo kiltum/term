@@ -158,6 +158,11 @@ func Run(rw io.ReadWriter) error {
 		case <-stop:
 			return nil
 		case <-p.Done():
+			// OSC 7501 ages out in-flight program status when the child exits;
+			// forward those removals before the terminal reports the exit.
+			p.ProgramStatusProcessExit()
+			f := p.TakeFrame(false)
+			_ = sendEvents(send, f, &nextReq)
 			status, signal := exitStatus(p.Err())
 			_ = send(&protocol.WorkerExit{PaneID: init.PaneID, Status: status, Signal: signal})
 			return nil

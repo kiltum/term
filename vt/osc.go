@@ -109,6 +109,9 @@ func (s *Screen) oscDispatch(payload []byte) {
 			body := oscSanitize(string(rest))
 			s.emit(Event{Kind: EventNotification, Body: body})
 			return
+		case 7501:
+			s.programStatus(rest)
+			return
 		}
 	}
 
@@ -316,14 +319,19 @@ func (s *Screen) oscShellIntegration(parts []string) {
 	validRow := y >= 0 && y < len(g.lines)
 
 	switch kind {
-	case 'A', 'B', 'C':
+	case 'A':
+		// A new shell prompt ages out in-flight program status.
+		s.programStatusPrompt()
 		if validRow {
-			switch kind {
-			case 'A':
-				g.lines[y].Prompt |= PromptStart
-			case 'B':
+			g.lines[y].Prompt |= PromptStart
+		}
+		s.emit(Event{Kind: EventPrompt, PromptKind: kind, ExitCode: -1})
+		return
+	case 'B', 'C':
+		if validRow {
+			if kind == 'B' {
 				g.lines[y].Prompt |= CommandStart
-			case 'C':
+			} else {
 				g.lines[y].Prompt |= OutputStart
 			}
 		}

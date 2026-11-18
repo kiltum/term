@@ -190,6 +190,8 @@ counts) without recording the text itself.
 | Application-set palette/default/cursor/cursor-style overrides | worker → clients |
 | Window geometry, viewport scroll, selection, search results | client |
 | Keybindings, paste/clipboard/notification/bell/URL policy | client |
+| OSC 7501 program-status records | worker (`vt`) |
+| Tab/window/picker status markers and attention effects | client |
 | Last working directory state | core |
 | Agent/attention status | core, updated by worker events/control API |
 

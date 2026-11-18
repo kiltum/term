@@ -12,7 +12,7 @@ const (
 	// the major version to connect.
 	MajorVersion uint16 = 1
 	// MinorVersion is the newest additive version implemented here.
-	MinorVersion uint16 = 1
+	MinorVersion uint16 = 2
 )
 
 // Feature names from the baseline registry in docs/design/CORE-PROTOCOL.md. An
@@ -28,6 +28,8 @@ const (
 	// display-name changes: LIST_SESSION_META, SESSION_META_LIST,
 	// SESSION_RENAMED and RENAME_SESSION.
 	FeatureSessionMetadata = "session-metadata"
+	// FeatureProgramStatus marks OSC 7501 program-status events and listings.
+	FeatureProgramStatus = "program-status"
 	// FeatureAgentStatus marks support for agent status fields and events.
 	FeatureAgentStatus = "agent-status"
 	// FeatureFileTransfer marks support for transfer commands and data frames.

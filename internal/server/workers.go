@@ -148,6 +148,7 @@ func (s *Server) stopWorker(pane core.PaneID) {
 func (s *Server) removeWorker(pane core.PaneID) {
 	s.mu.Lock()
 	delete(s.workers, pane)
+	delete(s.program, pane)
 	s.mu.Unlock()
 }
 
@@ -312,6 +313,11 @@ func (s *Server) workerEvent(pane core.PaneID, ev protocol.PaneEvent) {
 		s.policyWait[id] = policyWait{pane: pane, workerReq: ev.RequestID}
 		s.mu.Unlock()
 		_ = target.send(&protocol.PolicyRequest{RequestID: id, Event: ev})
+		return
+	}
+	if ev.Kind == protocol.EventProgramStatus {
+		s.applyProgramEvent(pane, ev.Program)
+		s.programEvent(pane, ev.Program)
 		return
 	}
 	s.cachePaneEvent(pane, ev)

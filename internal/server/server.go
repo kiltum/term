@@ -54,6 +54,8 @@ type Server struct {
 	historyTarget map[protocol.RequestID]protocol.ClientID
 	policyWait    map[protocol.RequestID]policyWait
 	previewWait   map[protocol.RequestID]previewWait
+	// program caches OSC 7501 records per pane for session listings.
+	program map[core.PaneID]map[string]protocol.ProgramStatus
 	// sessionConfigs holds a per-session worker config created through
 	// CREATE_SESSION_EX; sessions without an entry use opts.Session.
 	sessionConfigs map[core.SessionID]protocol.WorkerSessionConfig
@@ -94,6 +96,7 @@ func Start(opts Options) (*Server, error) {
 		historyTarget:  make(map[protocol.RequestID]protocol.ClientID),
 		policyWait:     make(map[protocol.RequestID]policyWait),
 		previewWait:    make(map[protocol.RequestID]previewWait),
+		program:        make(map[core.PaneID]map[string]protocol.ProgramStatus),
 		sessionConfigs: make(map[core.SessionID]protocol.WorkerSessionConfig),
 	}
 	go s.acceptLoop()
@@ -108,6 +111,7 @@ func coreFeatures() []protocol.Feature {
 		{Name: protocol.FeatureSessionConfig, Version: 1},
 		{Name: protocol.FeatureInlineImages, Version: 1},
 		{Name: protocol.FeatureSessionMetadata, Version: 1},
+		{Name: protocol.FeatureProgramStatus, Version: 1},
 	}
 }
 
@@ -403,6 +407,8 @@ func (c *clientConn) handle(msg protocol.Message) error {
 		return c.listSessionMeta(m)
 	case *protocol.RenameSession:
 		return c.renameSession(m)
+	case *protocol.ListSessionProgram:
+		return c.listSessionProgram()
 	case *protocol.Attach:
 		return c.attach(m)
 	case *protocol.Detach:
@@ -580,6 +586,7 @@ func (c *clientConn) attach(m *protocol.Attach) error {
 	if err := c.send(attached(info)); err != nil {
 		return err
 	}
+	c.sendProgramSnapshot(m.SessionID)
 	for _, pane := range panesOfSession(s, m.SessionID) {
 		_ = s.sendWorker(pane, &protocol.WorkerSetInterest{PaneID: protocol.PaneID(pane), WantDamage: true})
 		s.requestSnapshot(pane)

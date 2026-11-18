@@ -194,6 +194,10 @@ var protocolTestRegistry = map[string][]string{
 	"OSC133":      {"TestOSCShellIntegration"},
 	"OSC1337-IMG": {"TestProtocol_OSC1337IMG", "TestProtocol_OSC1337ImageMultipart", "TestProtocol_OSC1337ImageSizingAndDownload"},
 	"OSC777":      {"TestOSCCWDAndNotification"},
+	"OSC7501": {
+		"TestProgramStatusReportAndQuery", "TestProgramStatusLimitsAndValidation",
+		"TestProgramStatusLifetimes",
+	},
 	"APC-KITTY": {
 		"TestProtocol_APCKitty", "TestProtocol_APCKittyQueries", "TestProtocol_APCKittyChunkedAndStored",
 		"TestKittyAnimationFrames", "TestKittyAnimationPlaceUsesCurrentFrame",

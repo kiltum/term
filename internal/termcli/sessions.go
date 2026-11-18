@@ -55,27 +55,28 @@ func List(args []string) error {
 	var (
 		sessions []protocol.SessionSummary
 		metas    []protocol.SessionMeta
+		programs []protocol.SessionProgram
 		err      error
 	)
 	if *sshHost != "" {
-		sessions, metas, err = listRemoteSessions(remote.Target{
+		sessions, metas, programs, err = listRemoteSessions(remote.Target{
 			Host: *sshHost, Port: *sshPort, Term: *remoteTerm, Config: *remoteConfig,
 			SSHArgs: sshArgs, Env: sshEnv,
 		})
 	} else {
-		sessions, metas, err = listSessions()
+		sessions, metas, programs, err = listSessions()
 	}
 	if err != nil {
 		return err
 	}
 	if *asJSON {
-		return writeSessionJSON(os.Stdout, sessions, metas)
+		return writeSessionJSON(os.Stdout, sessions, metas, programs)
 	}
 	if len(sessions) == 0 {
 		fmt.Println("no sessions")
 		return nil
 	}
-	return writeSessionTable(os.Stdout, sessions, metas)
+	return writeSessionTable(os.Stdout, sessions, metas, programs)
 }
 
 // sessionRow is the JSON view of one session.
@@ -88,12 +89,20 @@ type sessionRow struct {
 	Panes       uint16             `json:"panes"`
 	Controllers uint16             `json:"controllers"`
 	Status      string             `json:"status"`
+	// Program fields come from the program-status aggregate when available.
+	ProgramState string `json:"program_state,omitempty"`
+	ProgramKind  string `json:"program_kind,omitempty"`
+	ProgramMsg   string `json:"program_msg,omitempty"`
 }
 
-func sessionRows(sessions []protocol.SessionSummary, metas []protocol.SessionMeta) []sessionRow {
+func sessionRows(sessions []protocol.SessionSummary, metas []protocol.SessionMeta, programs []protocol.SessionProgram) []sessionRow {
 	metaByID := make(map[protocol.SessionID]protocol.SessionMeta, len(metas))
 	for _, meta := range metas {
 		metaByID[meta.Summary.ID] = meta
+	}
+	programByID := make(map[protocol.SessionID]protocol.SessionProgram, len(programs))
+	for _, prog := range programs {
+		programByID[prog.SessionID] = prog
 	}
 	rows := make([]sessionRow, len(sessions))
 	for i, s := range sessions {
@@ -102,16 +111,23 @@ func sessionRows(sessions []protocol.SessionSummary, metas []protocol.SessionMet
 			status = "attached"
 		}
 		meta := metaByID[s.ID]
-		rows[i] = sessionRow{
+		prog := programByID[s.ID]
+		row := sessionRow{
 			ID: s.ID, Name: s.Name, Title: meta.Title, CWD: meta.CWD,
 			Tabs: s.Tabs, Panes: s.Panes, Controllers: s.Controllers, Status: status,
 		}
+		if prog.HasState {
+			row.ProgramState = prog.State.String()
+			row.ProgramKind = prog.Kind
+			row.ProgramMsg = prog.Msg
+		}
+		rows[i] = row
 	}
 	return rows
 }
 
-func writeSessionJSON(w io.Writer, sessions []protocol.SessionSummary, metas []protocol.SessionMeta) error {
-	rows := sessionRows(sessions, metas)
+func writeSessionJSON(w io.Writer, sessions []protocol.SessionSummary, metas []protocol.SessionMeta, programs []protocol.SessionProgram) error {
+	rows := sessionRows(sessions, metas, programs)
 	if rows == nil {
 		rows = []sessionRow{}
 	}
@@ -120,21 +136,32 @@ func writeSessionJSON(w io.Writer, sessions []protocol.SessionSummary, metas []p
 	return enc.Encode(rows)
 }
 
-func writeSessionTable(w io.Writer, sessions []protocol.SessionSummary, metas []protocol.SessionMeta) error {
+func writeSessionTable(w io.Writer, sessions []protocol.SessionSummary, metas []protocol.SessionMeta, programs []protocol.SessionProgram) error {
 	metaByID := make(map[protocol.SessionID]protocol.SessionMeta, len(metas))
 	for _, meta := range metas {
 		metaByID[meta.Summary.ID] = meta
 	}
+	programByID := make(map[protocol.SessionID]protocol.SessionProgram, len(programs))
+	for _, prog := range programs {
+		programByID[prog.SessionID] = prog
+	}
 	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
-	_, _ = fmt.Fprintln(tw, "ID\tNAME\tTITLE\tCWD\tSTATUS")
+	_, _ = fmt.Fprintln(tw, "ID\tNAME\tTITLE\tCWD\tPROGRAM\tSTATUS")
 	for _, s := range sessions {
 		status := "free"
 		if s.Controllers > 0 {
 			status = "attached"
 		}
 		meta := metaByID[s.ID]
-		_, _ = fmt.Fprintf(tw, "%d\t%s\t%s\t%s\t%s\n",
-			s.ID, tableText(s.Name, 24), tableText(meta.Title, 36), tableText(meta.CWD, 40), status)
+		program := "-"
+		if prog := programByID[s.ID]; prog.HasState {
+			program = prog.State.String()
+			if prog.Kind != "" {
+				program += " · " + prog.Kind
+			}
+		}
+		_, _ = fmt.Fprintf(tw, "%d\t%s\t%s\t%s\t%s\t%s\n",
+			s.ID, tableText(s.Name, 24), tableText(meta.Title, 36), tableText(meta.CWD, 40), program, status)
 	}
 	return tw.Flush()
 }
@@ -153,7 +180,7 @@ func tableText(s string, maxRunes int) string {
 }
 
 // listRemoteSessions performs a HELLO-only listing over the SSH tunnel.
-func listRemoteSessions(target remote.Target) ([]protocol.SessionSummary, []protocol.SessionMeta, error) {
+func listRemoteSessions(target remote.Target) ([]protocol.SessionSummary, []protocol.SessionMeta, []protocol.SessionProgram, error) {
 	conn, err := remote.Connect(context.Background(), target, protocol.Hello{
 		AttachMode: protocol.AttachObserver,
 		Grid:       protocol.GridSize{Cols: 80, Rows: 24},
@@ -162,7 +189,7 @@ func listRemoteSessions(target remote.Target) ([]protocol.SessionSummary, []prot
 		Features:   listFeatures(),
 	})
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	defer func() { _ = conn.Close() }()
 	return listingFrom(conn)
@@ -170,7 +197,7 @@ func listRemoteSessions(target remote.Target) ([]protocol.SessionSummary, []prot
 
 // listingFrom reads the handshake summaries and, when the core supports it,
 // the richer session metadata.
-func listingFrom(conn *client.Conn) ([]protocol.SessionSummary, []protocol.SessionMeta, error) {
+func listingFrom(conn *client.Conn) ([]protocol.SessionSummary, []protocol.SessionMeta, []protocol.SessionProgram, error) {
 	sessions := conn.HelloOK().Sessions
 	if sessions == nil {
 		sessions = []protocol.SessionSummary{}
@@ -180,7 +207,34 @@ func listingFrom(conn *client.Conn) ([]protocol.SessionSummary, []protocol.Sessi
 		// Metadata is an enhancement; listings still work without it.
 		metas = nil
 	}
-	return sessions, metas, nil
+	programs, err := fetchSessionProgram(conn)
+	if err != nil {
+		programs = nil
+	}
+	return sessions, metas, programs, nil
+}
+
+// fetchSessionProgram requests the OSC 7501 aggregate listing.
+func fetchSessionProgram(conn *client.Conn) ([]protocol.SessionProgram, error) {
+	if conn.Supports(protocol.FeatureProgramStatus) == 0 {
+		return nil, nil
+	}
+	if err := conn.Send(&protocol.ListSessionProgram{}); err != nil {
+		return nil, err
+	}
+	for i := 0; i < 8; i++ {
+		msg, err := conn.Read()
+		if err != nil {
+			return nil, err
+		}
+		switch m := msg.(type) {
+		case *protocol.SessionProgramList:
+			return m.Sessions, nil
+		case *protocol.Error:
+			return nil, m
+		}
+	}
+	return nil, errors.New("core did not answer program status")
 }
 
 // fetchSessionMeta requests metadata without previews.
@@ -210,19 +264,20 @@ func fetchSessionMeta(conn *client.Conn) ([]protocol.SessionMeta, error) {
 func listFeatures() []protocol.Feature {
 	return []protocol.Feature{
 		{Name: protocol.FeatureSessionMetadata, Version: 1},
+		{Name: protocol.FeatureProgramStatus, Version: 1},
 		{Name: protocol.FeatureObserverClient, Version: 1},
 	}
 }
 
 // listSessions performs the HELLO handshake only. It does not attach, so it
 // never takes a controller slot or affects a session's size.
-func listSessions() ([]protocol.SessionSummary, []protocol.SessionMeta, error) {
+func listSessions() ([]protocol.SessionSummary, []protocol.SessionMeta, []protocol.SessionProgram, error) {
 	conn, err := dialLocal("term-cli")
 	if err != nil {
 		if errors.Is(err, errNoCore) {
-			return nil, nil, nil
+			return nil, nil, nil, nil
 		}
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	defer func() { _ = conn.Close() }()
 	return listingFrom(conn)

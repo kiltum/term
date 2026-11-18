@@ -44,6 +44,15 @@ untrusted input.
   the UI scan font directories continuously.
 - **OSC 52 queries** are denied in v1; a terminal has no safe way to distinguish
   a legitimate probe from exfiltration.
+- **OSC 7501 program status** is untrusted input. Reports are capped per the
+  specification (4096-byte sequence, 2048-byte decoded `msg`, 192-byte title,
+  128-byte ids, 256 records with eviction) and a report that breaks a limit,
+  has invalid base64 or contains a control character is discarded whole. Only
+  the feature-detection reply is written back, and it never contains report
+  data. `msg`/`title` are sanitized before display outside the grid and are
+  never interpreted as markup or executed. Status updates never trigger audio,
+  desktop notifications or external effects in phase 1; tab/picker markers are
+  client-local.
 
 ## Hyperlinks
 

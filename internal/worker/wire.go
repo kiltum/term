@@ -112,6 +112,20 @@ func (p *Preview) WorkerPreview(paneID uint64, requestID uint64) *protocol.Worke
 	}
 }
 
+// protocolProgramStatus converts one OSC 7501 change to the wire type.
+func protocolProgramStatus(p *vt.ProgramStatus) *protocol.ProgramStatus {
+	return &protocol.ProgramStatus{
+		ID:       p.ID,
+		State:    p.State,
+		Kind:     p.Kind,
+		Progress: p.Progress,
+		App:      p.App,
+		Title:    p.Title,
+		Msg:      p.Msg,
+		Cleared:  p.Cleared,
+	}
+}
+
 // ProtocolEvent maps one vt event to the presentation-neutral wire envelope.
 // Clipboard events receive requestID so a client can answer with POLICY_REPLY.
 func ProtocolEvent(ev vt.Event, requestID protocol.RequestID) (protocol.PaneEvent, bool) {
@@ -144,6 +158,14 @@ func ProtocolEvent(ev vt.Event, requestID protocol.RequestID) (protocol.PaneEven
 		return protocol.PaneEvent{Kind: protocol.EventPointerShape, Text: ev.Text}, true
 	case vt.EventFont:
 		return protocol.PaneEvent{Kind: protocol.EventFont, Text: ev.Text}, true
+	case vt.EventProgramStatus:
+		if ev.Program == nil {
+			return protocol.PaneEvent{}, false
+		}
+		return protocol.PaneEvent{
+			Kind:    protocol.EventProgramStatus,
+			Program: protocolProgramStatus(ev.Program),
+		}, true
 	case vt.EventImage:
 		if ev.Image == nil {
 			return protocol.PaneEvent{}, false

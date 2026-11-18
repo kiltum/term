@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/kiltum/term/internal/protocol"
+	"github.com/kiltum/term/vt"
 )
 
 func TestParseSessionID(t *testing.T) {
@@ -30,20 +31,23 @@ func TestWriteSessionTable(t *testing.T) {
 	}, []protocol.SessionMeta{
 		{Summary: protocol.SessionSummary{ID: 1}, Title: "vim ~/src", CWD: "/home/me/src"},
 		{Summary: protocol.SessionSummary{ID: 2, Name: "build"}, Title: "make", CWD: "/src/api"},
+	}, []protocol.SessionProgram{
+		{SessionID: 1, HasState: true, State: vt.ProgramBlocked, Kind: "permission"},
+		{SessionID: 2, HasState: true, State: vt.ProgramWorking, Msg: "Building"},
 	})
 	if err != nil {
 		t.Fatalf("writeSessionTable: %v", err)
 	}
 	got := buf.String()
-	for _, want := range []string{"ID", "NAME", "TITLE", "CWD", "STATUS"} {
+	for _, want := range []string{"ID", "NAME", "TITLE", "CWD", "PROGRAM", "STATUS"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("header missing %q:\n%s", want, got)
 		}
 	}
 	flat := strings.Join(strings.Fields(got), " ")
 	for _, want := range []string{
-		"1 - vim ~/src /home/me/src free",
-		"2 build make /src/api attached",
+		"1 - vim ~/src /home/me/src blocked · permission free",
+		"2 build make /src/api working attached",
 	} {
 		if !strings.Contains(flat, want) {
 			t.Errorf("row %q missing:\n%s", want, got)
@@ -57,12 +61,17 @@ func TestSessionJSONIncludesMetadata(t *testing.T) {
 		{ID: 2, Name: "build", Tabs: 2, Panes: 3, Controllers: 1},
 	}, []protocol.SessionMeta{
 		{Summary: protocol.SessionSummary{ID: 2, Name: "build"}, Title: "make", CWD: "/src/api"},
+	}, []protocol.SessionProgram{
+		{SessionID: 2, HasState: true, State: vt.ProgramBlocked, Kind: "permission", Msg: "Approve?"},
 	})
 	if err != nil {
 		t.Fatalf("writeSessionJSON: %v", err)
 	}
 	got := buf.String()
-	for _, want := range []string{`"id": 2`, `"name": "build"`, `"title": "make"`, `"cwd": "/src/api"`, `"status": "attached"`} {
+	for _, want := range []string{
+		`"id": 2`, `"name": "build"`, `"title": "make"`, `"cwd": "/src/api"`,
+		`"status": "attached"`, `"program_state": "blocked"`, `"program_kind": "permission"`, `"program_msg": "Approve?"`,
+	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("JSON missing %q:\n%s", want, got)
 		}

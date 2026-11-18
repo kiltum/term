@@ -16,13 +16,17 @@ import (
 // sessionSummary is a JSON-friendly view of SessionSummary plus the optional
 // session-metadata title and directory.
 type sessionSummary struct {
-	ID          uint64 `json:"id"`
-	Name        string `json:"name,omitempty"`
-	Title       string `json:"title,omitempty"`
-	CWD         string `json:"cwd,omitempty"`
-	Tabs        uint16 `json:"tabs"`
-	Panes       uint16 `json:"panes"`
-	Controllers uint16 `json:"controllers"`
+	ID    uint64 `json:"id"`
+	Name  string `json:"name,omitempty"`
+	Title string `json:"title,omitempty"`
+	CWD   string `json:"cwd,omitempty"`
+	// Program status from OSC 7501, when the core supports it.
+	ProgramState string `json:"program_state,omitempty"`
+	ProgramKind  string `json:"program_kind,omitempty"`
+	ProgramMsg   string `json:"program_msg,omitempty"`
+	Tabs         uint16 `json:"tabs"`
+	Panes        uint16 `json:"panes"`
+	Controllers  uint16 `json:"controllers"`
 }
 
 // paneSummary is a JSON-friendly view of control.PaneInfo.
@@ -158,17 +162,29 @@ func (s *Server) listSessions(ctx context.Context, _ *sdk.CallToolRequest, _ emp
 	if err != nil {
 		return nil, nil, err
 	}
+	programs, _ := s.manager().ListProgram(ctx)
 	metaByID := make(map[protocol.SessionID]protocol.SessionMeta, len(metas))
 	for _, meta := range metas {
 		metaByID[meta.Summary.ID] = meta
 	}
+	programByID := make(map[protocol.SessionID]protocol.SessionProgram, len(programs))
+	for _, prog := range programs {
+		programByID[prog.SessionID] = prog
+	}
 	out := make([]sessionSummary, 0, len(sessions))
 	for _, sum := range sessions {
 		meta := metaByID[sum.ID]
-		out = append(out, sessionSummary{
+		prog := programByID[sum.ID]
+		row := sessionSummary{
 			ID: uint64(sum.ID), Name: sum.Name, Title: meta.Title, CWD: meta.CWD,
 			Tabs: sum.Tabs, Panes: sum.Panes, Controllers: sum.Controllers,
-		})
+		}
+		if prog.HasState {
+			row.ProgramState = prog.State.String()
+			row.ProgramKind = prog.Kind
+			row.ProgramMsg = prog.Msg
+		}
+		out = append(out, row)
 	}
 	return jsonResult(out)
 }

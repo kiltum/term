@@ -8,6 +8,17 @@ candidates tagged `-rc.N`.
 
 ### Added
 
+- Program status (OSC 7501): programs can report `idle`, `working`, `done`,
+  `blocked` and `error` records with kind, progress, app, title, message and
+  record paths. `vt` validates and bounds the reports, applies the
+  specification's lifetimes (RIS clears, DECSTR keeps, prompt/process exit drop
+  working/blocked) and answers feature detection. Workers forward changes; the
+  tab bar (multi-tab), window title, session picker, `term ls`/`--json` and MCP
+  listings show the most urgent state and message. New `program-status` feature
+  (`LIST_SESSION_PROGRAM`/`SESSION_PROGRAM_LIST`, event kind program-status) in
+  protocol minor 1.2. No automatic notifications or bells from status changes;
+  BEL's sound/visual policy is independent. See ADR 0018 and
+  `docs/reference/osc-7501-program-status.md`.
 - Visual bell: `[bell] visual = true` flashes the window briefly for BEL and
   shares the audible bell's rate limiter. With `[bell] sound = false` and
   `visual = true` the terminal is muted but still signals a bell; both false

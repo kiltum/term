@@ -11,6 +11,7 @@ import (
 	"golang.org/x/image/font/gofont/gomono"
 	"golang.org/x/image/font/opentype"
 
+	"github.com/kiltum/term/internal/client"
 	"github.com/kiltum/term/internal/protocol"
 	"github.com/kiltum/term/vt"
 )
@@ -181,5 +182,66 @@ func TestPickerPreviewRendersSampledGrid(t *testing.T) {
 	}
 	if !found {
 		t.Fatal("preview cell background was not rendered")
+	}
+}
+
+func TestPickerProgramStateLabels(t *testing.T) {
+	blocked := protocol.SessionProgram{HasState: true, State: vt.ProgramBlocked, Kind: "permission", Msg: "Approve deploy?"}
+	if got := pickerProgramState(blocked); got != "blocked · permission" {
+		t.Fatalf("row state = %q", got)
+	}
+	if got := pickerProgramDetail(blocked); !strings.Contains(got, "blocked · permission") || !strings.Contains(got, "Approve deploy?") {
+		t.Fatalf("detail = %q", got)
+	}
+	if got := pickerProgramState(protocol.SessionProgram{}); got != "" {
+		t.Fatalf("empty state = %q", got)
+	}
+}
+
+func TestProgramRecordsDriveTabMarker(t *testing.T) {
+	pane := &paneState{}
+	pane.applyProgramStatus(&protocol.ProgramStatus{
+		State: vt.ProgramWorking, App: "make",
+	})
+	if got := pane.programState(); got != vt.ProgramWorking {
+		t.Fatalf("pane state = %v", got)
+	}
+	pane.applyProgramStatus(&protocol.ProgramStatus{
+		ID: "child", State: vt.ProgramBlocked, Kind: "question",
+	})
+	if got := pane.programState(); got != vt.ProgramBlocked {
+		t.Fatalf("pane state = %v, want blocked", got)
+	}
+	tab := &tabState{root: &paneNode{pane: pane}}
+	if got := tab.programState(); got != vt.ProgramBlocked {
+		t.Fatalf("tab state = %v", got)
+	}
+	if got := programGlyph(tab.programState()); got != "!" {
+		t.Fatalf("glyph = %q", got)
+	}
+
+	// A child clear leaves the parent record and the working marker.
+	pane.applyProgramStatus(&protocol.ProgramStatus{ID: "child", Cleared: true})
+	if got := pane.programState(); got != vt.ProgramWorking {
+		t.Fatalf("state after child clear = %v", got)
+	}
+	// A root clear removes everything.
+	pane.applyProgramStatus(&protocol.ProgramStatus{Cleared: true})
+	if got := pane.programState(); got != vt.ProgramStateUnknown {
+		t.Fatalf("state after root clear = %v", got)
+	}
+}
+
+func TestTabLabelShowsProgramMarker(t *testing.T) {
+	pane := &paneState{mirror: client.NewMirror(10, 3)}
+	pane.mirror.SetTitle("deploy")
+	pane.applyProgramStatus(&protocol.ProgramStatus{State: vt.ProgramBlocked, Kind: "permission"})
+	tabs := []*tabState{{root: &paneNode{pane: pane}, active: pane}}
+	if got := tabLabels(tabs)[0]; got != "! deploy" {
+		t.Fatalf("tab label = %q", got)
+	}
+	pane.applyProgramStatus(&protocol.ProgramStatus{Cleared: true})
+	if got := tabLabels(tabs)[0]; got != "deploy" {
+		t.Fatalf("label after clear = %q", got)
 	}
 }

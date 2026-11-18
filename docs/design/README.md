@@ -18,7 +18,7 @@ after they were created.
 | [CORE-PROTOCOL.md](CORE-PROTOCOL.md) | local core/client and core/worker wire contract | draft for review |
 | [CONFIG.md](CONFIG.md) | session config vs client config vs session state | draft for review |
 | [../adr/0015-process-architecture.md](../adr/0015-process-architecture.md) | decision record for the split | proposed |
-| [../adr/0018-program-status-and-attention.md](../adr/0018-program-status-and-attention.md) | OSC 7501 program status and the visual bell | proposed |
+| [../adr/0018-program-status-and-attention.md](../adr/0018-program-status-and-attention.md) | OSC 7501 program status and the visual bell | accepted |
 | [../ROADMAP.md](../ROADMAP.md) | M6 milestones and parity gates | updated |
 
 The v1 architecture is preserved in

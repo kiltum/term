@@ -84,6 +84,7 @@ func TestMessageRoundTrip(t *testing.T) {
 		}},
 		&SessionList{},
 		&ListSessionMeta{Cols: 40, Rows: 10},
+		&ListSessionProgram{},
 		&ListSessionMeta{},
 		&SessionMetaList{Sessions: []SessionMeta{
 			{
@@ -95,6 +96,15 @@ func TestMessageRoundTrip(t *testing.T) {
 		&SessionMetaList{},
 		&RenameSession{SessionID: 3, Name: "auth-refactor"},
 		&SessionRenamed{SessionID: 3, Name: "auth-refactor"},
+		&SessionProgramList{Sessions: []SessionProgram{
+			{
+				SessionID: 1, HasState: true, State: vt.ProgramBlocked, Kind: "permission",
+				App: "deploy", Title: "EU West", Msg: "Approve deploy?",
+				Idle: 1, Working: 2, Done: 1, Blocked: 1,
+			},
+			{SessionID: 2},
+		}},
+		&SessionProgramList{},
 		&Attached{SessionID: 1, Tabs: sampleTabs(), ActiveTab: 200, PaneIDs: []PaneID{10, 11, 12, 20}},
 		&Attached{SessionID: 2},
 		&Topology{SessionID: 1, Tabs: sampleTabs(), ActiveTab: 100},
@@ -494,6 +504,7 @@ func TestSetActiveTabValidation(t *testing.T) {
 func TestClientMessageTrailingBytes(t *testing.T) {
 	messages := []Message{
 		&ListSessionMeta{Cols: 40, Rows: 10},
+		&ListSessionProgram{},
 		&RenameSession{SessionID: 1, Name: "work"},
 		&SessionMetaList{Sessions: []SessionMeta{{Summary: SessionSummary{ID: 1, Name: "work"}, Title: "vim", CWD: "/tmp"}}},
 		&SessionRenamed{SessionID: 1, Name: "work"},
@@ -503,6 +514,11 @@ func TestClientMessageTrailingBytes(t *testing.T) {
 		&PaneStateUpdate{PaneID: 12, Generation: 4, State: samplePaneState(80, 24)},
 		&PaneHistoryReply{PaneID: 12, RequestID: 7, History: sampleHistory()},
 		&Event{PaneID: 12, Event: PaneEvent{Kind: EventBell}},
+		&Event{PaneID: 12, Event: PaneEvent{Kind: EventProgramStatus, Program: &ProgramStatus{
+			ID: "us-east", State: vt.ProgramWorking, Progress: 40, App: "deploy",
+			Title: "US East", Msg: "Pushing image",
+		}}},
+		&Event{PaneID: 12, Event: PaneEvent{Kind: EventProgramStatus, Program: &ProgramStatus{Cleared: true}}},
 		&Event{PaneID: 12, Event: PaneEvent{Kind: EventImage, Image: &ImagePayload{
 			Action: vt.ImagePut, Key: 3, ID: 4, PlacementID: 5,
 			Data: []byte("png"), Format: "png", Width: 10, Height: 20,
@@ -531,6 +547,7 @@ func TestClientMessageTypeNumbers(t *testing.T) {
 		{TypeCreateSessionEx, 23, "CREATE_SESSION_EX"},
 		{TypeListSessionMeta, 24, "LIST_SESSION_META"},
 		{TypeRenameSession, 25, "RENAME_SESSION"},
+		{TypeListSessionProgram, 26, "LIST_SESSION_PROGRAM"},
 		{TypePaneFull, 34, "PANE_FULL"},
 		{TypePaneDamage, 35, "PANE_DAMAGE"},
 		{TypePaneRows, 36, "PANE_ROWS"},
@@ -540,6 +557,7 @@ func TestClientMessageTypeNumbers(t *testing.T) {
 		{TypePolicyRequest, 40, "POLICY_REQUEST"},
 		{TypeSessionMetaList, 43, "SESSION_META_LIST"},
 		{TypeSessionRenamed, 44, "SESSION_RENAMED"},
+		{TypeSessionProgramList, 45, "SESSION_PROGRAM_LIST"},
 	}
 	for _, test := range cases {
 		if uint8(test.messageType) != test.number {
@@ -603,6 +621,7 @@ func FuzzDecodeMessage(f *testing.F) {
 		TypeCreateSessionEx,
 		TypeListSessionMeta,
 		TypeRenameSession,
+		TypeListSessionProgram,
 		TypeSetController,
 		TypeSetPaneSize,
 		TypePaneInput,
@@ -626,6 +645,7 @@ func FuzzDecodeMessage(f *testing.F) {
 		TypeError,
 		TypeSessionMetaList,
 		TypeSessionRenamed,
+		TypeSessionProgramList,
 	}
 	f.Fuzz(func(t *testing.T, data []byte) {
 		for _, messageType := range messageTypes {

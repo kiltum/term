@@ -65,6 +65,7 @@ func controlHello(mode protocol.AttachMode) protocol.Hello {
 			{Name: protocol.FeatureObserverClient, Version: 1},
 			{Name: protocol.FeatureSessionConfig, Version: 1},
 			{Name: protocol.FeatureSessionMetadata, Version: 1},
+			{Name: protocol.FeatureProgramStatus, Version: 1},
 		},
 	}
 }
@@ -134,6 +135,42 @@ func controlListMeta(conn *client.Conn) ([]protocol.SessionMeta, error) {
 		}
 	}
 	return nil, errors.New("control: core did not answer session metadata")
+}
+
+// ListProgram returns OSC 7501 aggregates without attaching. A core without
+// the program-status feature yields nil.
+func (m *Manager) ListProgram(ctx context.Context) ([]protocol.SessionProgram, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	conn, err := m.dial(protocol.AttachObserver)
+	if err != nil {
+		var op *net.OpError
+		if errors.As(err, &op) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	defer func() { _ = conn.Close() }()
+	if conn.Supports(protocol.FeatureProgramStatus) == 0 {
+		return nil, nil
+	}
+	if err := conn.Send(&protocol.ListSessionProgram{}); err != nil {
+		return nil, err
+	}
+	for i := 0; i < 8; i++ {
+		msg, err := conn.Read()
+		if err != nil {
+			return nil, err
+		}
+		switch got := msg.(type) {
+		case *protocol.SessionProgramList:
+			return got.Sessions, nil
+		case *protocol.Error:
+			return nil, got
+		}
+	}
+	return nil, errors.New("control: core did not answer program status")
 }
 
 // Rename sets a session's display name. It is metadata only and does not take

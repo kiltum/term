@@ -103,6 +103,13 @@ func dumpScreen(s *Screen, replies []byte) string {
 			fmt.Fprintf(&b, "event font %q\n", e.Text)
 		case EventPrompt:
 			fmt.Fprintf(&b, "event prompt kind=%c exit=%d\n", e.PromptKind, e.ExitCode)
+		case EventProgramStatus:
+			if e.Program == nil {
+				fmt.Fprintf(&b, "event program nil\n")
+				continue
+			}
+			fmt.Fprintf(&b, "event program id=%q state=%s kind=%q progress=%d cleared=%t msg=%q\n",
+				e.Program.ID, e.Program.State, e.Program.Kind, e.Program.Progress, e.Program.Cleared, e.Program.Msg)
 		case EventImage:
 			if e.Image == nil {
 				fmt.Fprintf(&b, "event image nil\n")

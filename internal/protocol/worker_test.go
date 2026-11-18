@@ -47,6 +47,11 @@ func sampleWorkerEvents() []PaneEvent {
 		{Kind: EventPointerShape, Text: "pointer"},
 		{Kind: EventFont, Text: "Menlo"},
 		{Kind: EventAgentStatus, AgentState: AgentWorking, Text: "building"},
+		{Kind: EventProgramStatus, Program: &ProgramStatus{
+			ID: "build/test", State: vt.ProgramBlocked, Kind: "question",
+			App: "build", Title: "Test", Msg: "Retry?",
+		}},
+		{Kind: EventProgramStatus, Program: &ProgramStatus{ID: "build", Cleared: true}},
 	}
 }
 
@@ -401,6 +406,9 @@ func TestAgentStateString(t *testing.T) {
 }
 
 func TestEventKindString(t *testing.T) {
+	if got := EventProgramStatus.String(); got != "program-status" {
+		t.Fatalf("String = %q", got)
+	}
 	if got := EventClipboard.String(); got != "clipboard" {
 		t.Fatalf("String = %q", got)
 	}

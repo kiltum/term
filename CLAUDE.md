@@ -164,6 +164,13 @@ Run flags: `-e <command>`, `-config <path>`, `-font-size <sp>`;
   non-Latin input source does not change Ctrl+D or `cmd+alt+r`/`cmd+alt+w`.
   Command chords are claimed only when `[keybindings]` owns them; unbound ones
   return to AppKit for Hide/Minimize/Spotlight. Add bindings normally.
+- OSC 7501 program-status records live in `vt` per pane (bounded, LRU): parsing,
+  `clear` subtrees, `app` inheritance, the detection reply and lifetime rules
+  (RIS clears, DECSTR keeps, OSC 133 `A`/process exit drop working/blocked).
+  Workers forward changes; the core caches them for listings and only sends
+  `program-status` events to clients that negotiated the feature. BEL stays a
+  one-shot attention request; status changes never trigger bells or
+  notifications (ADR 0018).
 - `SessionSummary` and the 1.0 message layouts are frozen. Session titles,
   working directories, previews and renames travel in the optional
   `session-metadata` feature (`LIST_SESSION_META`, `SESSION_META_LIST`,

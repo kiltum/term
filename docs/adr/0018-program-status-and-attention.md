@@ -1,6 +1,6 @@
 # 0018. Program status (OSC 7501) and attention effects
 
-- Status: proposed
+- Status: accepted (phase 1 implemented)
 - Date: 2026-11-18
 - Supersedes: the unused `agent-status` placeholder in ADR 0015's protocol plan
 
@@ -53,10 +53,10 @@ Implement the protocol in layers, keeping the existing ownership rules:
   current records per pane for listings and forwards changes to clients that
   negotiated a new `program-status` feature. Clients own tab/picker markers and
   any optional effects.
-- **Replace the placeholder.** The unused `agent-status` feature name and
-  `EventAgentStatus`/`AgentState` payload are removed when `program-status`
-  lands. There are no interoperating peers to keep the placeholder for, and a
-  single contract is easier to test.
+- **Retire the placeholder as a contract, keep the baseline kind.** Nothing
+  ever produced `agent-status`. The `EventAgentStatus` kind stays reserved in the
+  1.0 baseline so existing wire numbers do not move, but it is not advertised or
+  produced; `program-status` is the supported contract.
 
 ### Listing and picker integration
 
@@ -193,7 +193,7 @@ Costs and limits:
 - Client flash overlay, bell rate limiter shared with the audible path, unit
   tests for the fade curve and muted/enabled behavior.
 
-### Phase 1 — core protocol and indicators
+### Phase 1 — core protocol and indicators (implemented)
 
 1. `vt/program_status.go`: parser, validation, records, LRU eviction, inheritance,
    clear subtree, query reply, lifetime hooks; golden and unit tests; a fuzz
@@ -202,7 +202,8 @@ Costs and limits:
 2. Worker: map applied reports and removals to `protocol.PaneEvent`; call the
    screen's process-exit hook before `WORKER_EXIT`.
 3. Protocol: `program-status` feature, event payload, aggregate listing
-   messages; codecs and fuzz seeds. Remove the `agent-status` placeholder.
+   messages; codecs and fuzz seeds. Leave the `agent-status` baseline kind
+   reserved but unused.
 4. Core: cache per-pane records, route events by feature, answer the listing
    request, expose aggregates.
 5. Client: per-pane record mirror, tab markers, picker/`term ls`/MCP status,
@@ -211,24 +212,25 @@ Costs and limits:
    client mirror and rendering, server integration with a real PTY that emits
    OSC 7501, and a two-client feature-negotiation case.
 
-### Phase 2 — optional attention
+### Phase 2 — optional attention (planned)
 
 - Opt-in map from `blocked`/`done`/`error` transitions to desktop notification
   and/or visual bell, rate-limited and off by default; decide the config shape
-  (`[attention]` or extending `[notifications]`/`[bell]`).
+  (`[attention]` or extending `[notifications]`/`[bell]`). Phase 1 deliberately
+  leaves this off; status is shown by tab/window markers, the picker, `term ls`
+  and MCP listings.
 - OSC 9;4 mapping and a possible “inbox” view of finished records.
 
 ## Open questions
 
-- Does the picker aggregate by session or list every non-root record? The first
-  cut proposes an aggregate with counts; a full record list may need its own
+- Does the picker aggregate by session or list every non-root record? Phase 1
+  uses the aggregate with counts; a full record list would need its own
   message.
 - Should the tab marker show `done` for a background tab until the user focuses
   it, mirroring the specification's “user has not seen it” wording? Proposed:
   yes, cleared when the tab is focused (client-local, not another wire state).
 - Should `term ctl capture --json` / MCP expose the record set for agents?
   Proposed: expose the aggregate in listings now; a per-record tool later.
-- Whether to remove `agent-status` immediately when `program-status` lands, or
-  keep the name as a deprecated alias for one minor. Proposed: remove; nothing
-  ever produced it.
+- Whether to ever reuse the reserved `agent-status` name or remove it in a
+  future major. Proposed: leave it unused; `program-status` is the contract.
 EOF

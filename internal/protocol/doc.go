@@ -109,6 +109,9 @@
 //     no tab is selected, which is valid for a topology update.
 //   - A SessionSummary carries the session id, name, tab count, pane count and
 //     attached controller count.
+//   - Session titles, directories, previews and renames travel in the
+//     "session-metadata" feature; OSC 7501 records and aggregates travel in
+//     "program-status". Baseline message layouts are unchanged.
 //   - Baseline messages are not extensible: decoders reject trailing bytes.
 //     Optional behavior is added with a new feature and a new message type.
 //   - A color is a mode byte plus only the bytes that mode uses: none for

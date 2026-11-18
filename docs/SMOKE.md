@@ -238,6 +238,24 @@ in `vt`, `internal/*` and esctest2; this file is the interactive layer.
       still lists by id and renamed name, and its preview shows the actual
       screen rather than an empty box.
 
+## Program status (OSC 7501)
+
+- [ ] In a shell, send
+      `printf '\e]7501;state=working:app=make:msg=QnVpbGRpbmc=\e\\'` and run
+      `term ls`: the session shows `working` (the message decodes to
+      "Building"). With two tabs, the unfocused tab shows a `*` marker and the
+      window title is prefixed.
+- [ ] `printf '\e]7501;state=blocked:kind=permission:msg=QXBwcm92ZT8=\e\\'`
+      shows `blocked · permission` in the picker and `term ls`; the picker
+      preview shows "Approve?".
+- [ ] A child record (`id=build/test`) appears in the aggregate; `state=clear`
+      without an id removes every record.
+- [ ] The record disappears at the next shell prompt if it was `working` or
+      `blocked`; a `done` record survives the prompt and process exit.
+- [ ] A malformed report (bad base64, control character in `msg`, unknown
+      state, oversized text) is ignored without affecting the shell, and a
+      burst of reports cannot make memory grow without bound.
+
 ## Search and keybindings
 
 - [ ] `Cmd+F` prompts for text; a match in scrollback scrolls into view and is

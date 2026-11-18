@@ -258,9 +258,10 @@ Post-M6 capabilities, using the core/client boundary.
   arbitration.
 - [x] Visual bell: `[bell] visual` flashes the window briefly for BEL, so
   `sound = false` gives a muted terminal. Shares the bell rate limiter.
-- [ ] Program status (OSC 7501): structured idle/working/done/blocked/error
-  records in `vt`, worker events, tab/picker indicators and `term ls`/MCP
-  aggregates. See [adr/0018-program-status-and-attention.md](adr/0018-program-status-and-attention.md)
+- [x] Program status (OSC 7501) phase 1: structured idle/working/done/blocked/
+  error records in `vt`, worker events, tab/window/picker markers and
+  `term ls`/MCP aggregates. Optional attention effects remain phase 2. See
+  [adr/0018-program-status-and-attention.md](adr/0018-program-status-and-attention.md)
   and [reference/osc-7501-program-status.md](reference/osc-7501-program-status.md).
 - [ ] Agent status adapters on top of program status (attention inbox,
   optional notifications).

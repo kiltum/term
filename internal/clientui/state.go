@@ -108,9 +108,131 @@ type paneState struct {
 	selMoved     bool
 
 	dead bool
+
+	// program holds OSC 7501 records for this pane, keyed by record id.
+	program    map[string]paneProgramRecord
+	programSeq uint64
 }
 
 const historyNone = -1
+
+// paneProgramRecord is one OSC 7501 record plus its local LRU stamp.
+type paneProgramRecord struct {
+	status protocol.ProgramStatus
+	used   uint64
+}
+
+// applyProgramStatus applies one worker change. Clearing a record removes it
+// and every record beneath it; an empty id clears the pane.
+func (p *paneState) applyProgramStatus(st *protocol.ProgramStatus) {
+	if st == nil {
+		return
+	}
+	records := p.program
+	if st.Cleared {
+		if len(records) == 0 {
+			return
+		}
+		if st.ID == "" {
+			clear(records)
+			p.program = nil
+			return
+		}
+		prefix := st.ID + "/"
+		for id := range records {
+			if id == st.ID || strings.HasPrefix(id, prefix) {
+				delete(records, id)
+			}
+		}
+		if len(records) == 0 {
+			p.program = nil
+		}
+		return
+	}
+	if records == nil {
+		records = make(map[string]paneProgramRecord, 4)
+		p.program = records
+	}
+	p.programSeq++
+	if _, exists := records[st.ID]; !exists && len(records) >= protocol.MaxProgramRecords {
+		var (
+			oldest string
+			used   uint64
+			first  = true
+		)
+		for id, rec := range records {
+			if first || rec.used < used {
+				oldest, used, first = id, rec.used, false
+			}
+		}
+		if !first {
+			delete(records, oldest)
+		}
+	}
+	records[st.ID] = paneProgramRecord{status: *st, used: p.programSeq}
+}
+
+// programState returns the most urgent state among this pane's records.
+func (p *paneState) programState() vt.ProgramState {
+	best := vt.ProgramStateUnknown
+	for _, rec := range p.program {
+		if programStateRank(rec.status.State) > programStateRank(best) {
+			best = rec.status.State
+		}
+	}
+	return best
+}
+
+// tabProgramState aggregates every pane of a tab.
+func (t *tabState) programState() vt.ProgramState {
+	best := vt.ProgramStateUnknown
+	for _, p := range t.panes() {
+		if s := p.programState(); programStateRank(s) > programStateRank(best) {
+			best = s
+		}
+	}
+	return best
+}
+
+// programStateRank orders states by how much attention they deserve. It
+// matches the core's aggregate order.
+func programStateRank(state vt.ProgramState) int {
+	switch state {
+	case vt.ProgramStateUnknown:
+		return 0
+	case vt.ProgramBlocked:
+		return 5
+	case vt.ProgramError:
+		return 4
+	case vt.ProgramWorking:
+		return 3
+	case vt.ProgramDone:
+		return 2
+	case vt.ProgramIdle:
+		return 1
+	default:
+		return 0
+	}
+}
+
+// programGlyph returns a short tab marker for a program state. The tab bar
+// uses the embedded/tab font, so the markers stay ASCII.
+func programGlyph(state vt.ProgramState) string {
+	switch state {
+	case vt.ProgramStateUnknown, vt.ProgramIdle:
+		return ""
+	case vt.ProgramBlocked:
+		return "!"
+	case vt.ProgramError:
+		return "x"
+	case vt.ProgramWorking:
+		return "*"
+	case vt.ProgramDone:
+		return "+"
+	default:
+		return ""
+	}
+}
 
 type clipboardDecision struct {
 	request protocol.RequestID
@@ -684,6 +806,9 @@ func (st *clientState) handleEvent(m *protocol.Event) {
 				}
 			}()
 		}
+	case protocol.EventProgramStatus:
+		p.applyProgramStatus(m.Event.Program)
+		st.invalidate()
 	case protocol.EventPointerShape:
 		p.pointerShape = strings.TrimSpace(m.Event.Text)
 		st.invalidate()

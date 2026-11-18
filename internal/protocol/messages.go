@@ -1171,7 +1171,7 @@ func (m *PolicyRequest) Encode() ([]byte, error) {
 	case EventNotification:
 		event.RequestID = 0
 	case EventTitle, EventIconTitle, EventBell, EventCWD, EventShellIntegration,
-		EventPointerShape, EventFont, EventAgentStatus, EventImage:
+		EventPointerShape, EventFont, EventAgentStatus, EventImage, EventProgramStatus:
 		return nil, fmt.Errorf("%w: %s is not a policy event", ErrInvalidPayload, event.Kind)
 	}
 	enc := &encBuf{}
@@ -1203,7 +1203,7 @@ func DecodePolicyRequest(payload []byte) (*PolicyRequest, error) {
 			dec.fail(fmt.Errorf("%w: notification policy event carries a request id", ErrInvalidPayload))
 		}
 	case EventTitle, EventIconTitle, EventBell, EventCWD, EventShellIntegration,
-		EventPointerShape, EventFont, EventAgentStatus, EventImage:
+		EventPointerShape, EventFont, EventAgentStatus, EventImage, EventProgramStatus:
 		dec.fail(fmt.Errorf("%w: %s is not a policy event", ErrInvalidPayload, m.Event.Kind))
 	}
 	if dec.err != nil {
@@ -1237,6 +1237,8 @@ func DecodeMessage(messageType MessageType, payload []byte) (Message, error) {
 		return DecodeListSessionMeta(payload)
 	case TypeRenameSession:
 		return DecodeRenameSession(payload)
+	case TypeListSessionProgram:
+		return DecodeListSessionProgram(payload)
 	case TypeAttach:
 		return DecodeAttach(payload)
 	case TypeDetach:
@@ -1301,6 +1303,8 @@ func DecodeMessage(messageType MessageType, payload []byte) (Message, error) {
 		return DecodeSessionMetaList(payload)
 	case TypeSessionRenamed:
 		return DecodeSessionRenamed(payload)
+	case TypeSessionProgramList:
+		return DecodeSessionProgramList(payload)
 	case TypeWorkerInit:
 		return DecodeWorkerInit(payload)
 	case TypeWorkerReady:

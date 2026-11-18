@@ -271,6 +271,13 @@ type Preview struct {
 	Clusters map[uint32]string
 }
 
+// ProgramStatusProcessExit applies the OSC 7501 process-exit lifetime rule:
+// working and blocked records are dropped, done/error/idle stay. The resulting
+// events are drained by the next TakeFrame.
+func (p *Pane) ProgramStatusProcessExit() {
+	p.sess.WithScreen(func(sc *vt.Screen) { sc.ProgramStatusProcessExit() })
+}
+
 // TakePreview samples the visible grid down to maxCols by maxRows cells. It
 // clears link, image and placement references: a preview is not interactive.
 func (p *Pane) TakePreview(maxCols, maxRows int) *Preview {

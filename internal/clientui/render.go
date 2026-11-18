@@ -531,13 +531,16 @@ func (st *clientState) tabStyle() tabStyle {
 func tabLabels(tabs []*tabState) []string {
 	labels := make([]string, len(tabs))
 	for i, t := range tabs {
+		label := "Terminal"
 		if t.active != nil {
 			if title := t.active.mirror.Title(); title != "" {
-				labels[i] = title
-				continue
+				label = title
 			}
 		}
-		labels[i] = "Terminal"
+		if glyph := programGlyph(t.programState()); glyph != "" {
+			label = glyph + " " + label
+		}
+		labels[i] = label
 	}
 	return labels
 }

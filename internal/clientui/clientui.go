@@ -108,8 +108,8 @@ func Run(opts Options) error {
 		// With several sessions to choose from, let the user pick instead of
 		// silently attaching to the newest free one. One session (or none)
 		// keeps the direct attach/create path.
-		if sessions, meta, err := m.listSessions(); err == nil && len(sessions) >= 2 {
-			m.openPicker(sessions, meta)
+		if sessions, meta, programs, err := m.listSessions(); err == nil && len(sessions) >= 2 {
+			m.openPicker(sessions, meta, programs)
 		} else if err := m.open(0, false); err != nil {
 			return err
 		}
@@ -239,14 +239,14 @@ func (m *windowManager) Reload(ui presentation.Options) {
 // listSessions lists sessions over the manager's transport. When the core
 // supports session metadata it also fetches titles, directories and a small
 // preview for the picker; an older core simply yields a nil map.
-func (m *windowManager) listSessions() ([]protocol.SessionSummary, map[protocol.SessionID]protocol.SessionMeta, error) {
+func (m *windowManager) listSessions() ([]protocol.SessionSummary, map[protocol.SessionID]protocol.SessionMeta, map[protocol.SessionID]protocol.SessionProgram, error) {
 	m.mu.Lock()
 	connect := m.connect
 	ui := m.ui
 	m.mu.Unlock()
 	conn, err := connect(clientHello(ui))
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	defer func() { _ = conn.Close() }()
 	sessions := conn.HelloOK().Sessions
@@ -254,7 +254,36 @@ func (m *windowManager) listSessions() ([]protocol.SessionSummary, map[protocol.
 		sessions = []protocol.SessionSummary{}
 	}
 	meta, _ := fetchSessionMeta(conn, pickerPreviewCols, pickerPreviewRows)
-	return sessions, meta, nil
+	programs, _ := fetchSessionProgram(conn)
+	return sessions, meta, programs, nil
+}
+
+// fetchSessionProgram asks for the program-status aggregate when the core
+// negotiated the feature.
+func fetchSessionProgram(conn *client.Conn) (map[protocol.SessionID]protocol.SessionProgram, error) {
+	if conn.Supports(protocol.FeatureProgramStatus) == 0 {
+		return nil, nil
+	}
+	if err := conn.Send(&protocol.ListSessionProgram{}); err != nil {
+		return nil, err
+	}
+	for i := 0; i < 8; i++ {
+		msg, err := conn.Read()
+		if err != nil {
+			return nil, err
+		}
+		switch m := msg.(type) {
+		case *protocol.SessionProgramList:
+			out := make(map[protocol.SessionID]protocol.SessionProgram, len(m.Sessions))
+			for _, prog := range m.Sessions {
+				out[prog.SessionID] = prog
+			}
+			return out, nil
+		case *protocol.Error:
+			return nil, m
+		}
+	}
+	return nil, errors.New("clientui: no session program reply")
 }
 
 // fetchSessionMeta asks for session metadata when the core negotiated the
@@ -356,6 +385,7 @@ func clientFeatures() []protocol.Feature {
 	return []protocol.Feature{
 		{Name: protocol.FeatureSessionMetadata, Version: 1},
 		{Name: protocol.FeatureInlineImages, Version: 1},
+		{Name: protocol.FeatureProgramStatus, Version: 1},
 	}
 }
 
@@ -693,6 +723,9 @@ func (st *clientState) windowTitle() string {
 	}
 	if p := st.activePane(); p != nil {
 		if title := p.mirror.Title(); title != "" {
+			if glyph := programGlyph(p.programState()); glyph != "" {
+				return glyph + " " + title
+			}
 			return title
 		}
 	}

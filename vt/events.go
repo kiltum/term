@@ -20,6 +20,9 @@ const (
 	// EventFont requests a font change from OSC 50. Text is the sanitized font
 	// name; the application decides whether the policy allows the change.
 	EventFont
+	// EventProgramStatus reports an OSC 7501 record change. Program is never
+	// nil.
+	EventProgramStatus
 )
 
 // ImageAction tells the application what to do with an image event.
@@ -133,6 +136,11 @@ type Event struct {
 
 	// Image is set for EventImage.
 	Image *ImageEvent
+
+	// Program is set for EventProgramStatus. A report sets one record; a
+	// Cleared status removes that id and every record below it, or every
+	// record when the id is empty.
+	Program *ProgramStatus
 }
 
 // PromptMark is stored on a scrollback/screen line for shell integration.
