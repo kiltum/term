@@ -135,3 +135,42 @@ func TestConnCloseIdempotent(t *testing.T) {
 		t.Fatalf("read after close = %v", err)
 	}
 }
+
+func TestNewStreamHandshake(t *testing.T) {
+	clientSide, serverSide := net.Pipe()
+	defer serverSide.Close()
+	serverErr := make(chan error, 1)
+	go func() {
+		r := protocol.NewReader(serverSide, protocol.DefaultLimits())
+		w := protocol.NewWriter(serverSide, protocol.DefaultLimits())
+		first, err := r.ReadMessage()
+		if err != nil {
+			serverErr <- err
+			return
+		}
+		if _, ok := first.(*protocol.Hello); !ok {
+			serverErr <- errors.New("expected HELLO")
+			return
+		}
+		if err := w.WriteMessage(&protocol.HelloOK{
+			Major: protocol.MajorVersion, Minor: protocol.MinorVersion,
+			Limits: protocol.DefaultLimits(), ClientID: 3,
+			Sessions: []protocol.SessionSummary{{ID: 2, Name: "remote", Panes: 1}},
+		}); err != nil {
+			serverErr <- err
+			return
+		}
+		serverErr <- nil
+	}()
+	conn, err := NewStream(clientSide, protocol.Hello{ClientName: "stream-test"})
+	if err != nil {
+		t.Fatalf("NewStream: %v", err)
+	}
+	defer conn.Close()
+	if conn.ClientID() != 3 || len(conn.HelloOK().Sessions) != 1 {
+		t.Fatalf("hello = %+v", conn.HelloOK())
+	}
+	if err := <-serverErr; err != nil {
+		t.Fatal(err)
+	}
+}

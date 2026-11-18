@@ -21,6 +21,8 @@ ownership:**
 - @docs/design/CORE-PROTOCOL.md — TERM-IPC/1 wire contract
 - @docs/design/CONFIG.md — session config vs client config vs session state
 - @docs/adr/0015-process-architecture.md — decision record
+- @docs/adr/0016-agent-control-and-mcp.md — headless control/MCP
+- @docs/adr/0017-remote-attach-over-ssh.md — SSH remote attach
 - @docs/archive/ARCHITECTURE-v1-in-process.md — current v1 reference
 
 Do not implement target-only package layouts or protocol messages as if they
@@ -59,6 +61,8 @@ background/keybindings/policy and render session content themselves.
 | `term help [cmd]` | top-level CLI help; unknown commands print usage and exit 2 |
 | `term ctl <cmd>` | headless control CLI: `ls`, `new`, `panes`, `send`, `keys`, `capture`, `wait`, `resize`, `close` |
 | `term mcp` | stdio MCP server for local agents (sessions, input, capture, wait) |
+| `term attach --ssh host [id]` | attach the local client to a remote core over SSH stdio |
+| `term ls --ssh host` | list a remote core's sessions over SSH |
 | `term ls` | list live sessions (id, tabs, panes, attached/free) |
 | `term attach [id]` | attach a UI window to a live session; no id picks the newest free one |
 | `term icat <image>...` | display images/GIFs inline through the kitty graphics protocol |
@@ -85,6 +89,7 @@ internal/mcp/         stdio MCP adapter over internal/control
 internal/protocol/    TERM-IPC/1 framing, negotiation and message codecs
 internal/transport/   runtime socket, lock and peer credentials
 internal/launch/      find or start the per-user core
+internal/remote/      SSH stdio transport and remote proxy marker
 internal/config/      TOML config, themes, validation
 internal/state/       persisted last working directory
 docs/                 architecture, protocol matrix, testing, security, ADRs
@@ -157,6 +162,11 @@ Run flags: `-e <command>`, `-config <path>`, `-font-size <sp>`;
   `cmd+alt+r` and SIGHUP rebuild fonts, theme, padding, opacity, background,
   tab bar, keybindings and policy without restarting sessions. The core does
   not yet push session/worker settings (scrollback, shell/env for new panes).
+- Remote attach uses the user's ssh in batch mode
+  (`ssh -T -o BatchMode=yes host term __remote-proxy`); the proxy only copies
+  bytes to the remote core socket after the `TERM-REMOTE/1` marker. Never add a
+  network listener or weaken known_hosts; keys/agent and host-key acceptance
+  are prerequisites. Each window opens its own ssh until multiplexing lands.
 - Control clients obey the one-controller rule: a session has one writer.
   `term ctl`/`term mcp` write only to sessions they created or explicitly
   control; attaching to a UI-owned session is observer-only. `CREATE_SESSION_EX`

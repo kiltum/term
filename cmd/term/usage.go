@@ -13,7 +13,9 @@ func mainUsage(w io.Writer) {
 
 Usage:
   term                      start a terminal, or attach to one
-  term attach [session-id]  attach a window to a live session
+  term [--ssh host] [id]    attach to a remote core over SSH
+  term attach [--ssh host] [session-id]
+                            attach a window to a live local or remote session
   term ls [--json]          list live sessions
   term ctl <command>        headless control CLI (see: term ctl help)
   term mcp                  stdio MCP server for local agents
@@ -34,6 +36,8 @@ Examples:
   term                      attach to the newest free session or create one
   term ls                   see session ids and which are attached
   term attach 3             attach a new window to session 3
+  term attach --ssh me@dev 1  attach to session 1 on me@dev over SSH
+  term ls --ssh me@dev      list that remote machine's sessions
   term ctl new --name build
   term ctl send 3 1 'make test' --enter
   term mcp                  run the MCP server over stdio

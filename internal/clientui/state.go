@@ -262,9 +262,9 @@ type clientState struct {
 
 	// win is set by Run before the event loop starts.
 	win *app.Window
-	// corePath is retained so the session picker can attach after the window
+	// connect is retained so the session picker can attach after the window
 	// exists without a connection.
-	corePath string
+	connect connectFunc
 	// picker is non-nil while the window shows the session chooser.
 	picker *pickerState
 	// attachCh carries the result of a picker-initiated attach.

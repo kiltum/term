@@ -253,8 +253,13 @@ Post-M6 capabilities, using the core/client boundary.
 - [ ] Agent status: idle/working/blocked/done/error, pane/tab attention UI and
   adapters for coding agents.
 - [ ] Controller/observer clients, session picker and detach/attach UX.
-- [ ] Remote attach: authenticated transport (SSH/Tailscale-aware), explicit
-  pairing, no default network listener, remote policy boundaries.
+- [x] Remote attach over SSH stdio: `term attach --ssh host [id]`, remote
+  `term ls --ssh`, a same-user `__remote-proxy`, and local UI rendering of the
+  remote session. No listener and no forwarding; SSH does auth/encryption.
+- [ ] Remote follow-ups: non-interactive SSH UX polish/ControlMaster reuse,
+  bounded async transport writer and compression/coalescing for slow links,
+  observer/takeover when a remote UI already controls the session, remote
+  ctl/MCP over the same tunnel, and the TUI attach fallback (ADR 0017).
 - [ ] Optional scripting/automation layer on top of the control protocol;
   TOML remains the config format.
 

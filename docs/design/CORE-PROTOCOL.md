@@ -15,13 +15,20 @@ background images, keybindings or UI policy.
 
 ### Client ↔ core
 
-- Unix `SOCK_STREAM` at a per-user runtime path, for example
+- The local transport is a Unix `SOCK_STREAM` at a per-user runtime path, for
+  example
   `$XDG_RUNTIME_DIR/term/core.sock` or `$TMPDIR/term-$UID/core.sock` on macOS.
 - Runtime directory `0700`; socket `0600`; same-UID peer check is mandatory
   (`LOCAL_PEERCRED` on macOS, `SO_PEERCRED` on Linux).
 - No TCP/UDP listener in stage 1.
 - One core per user. A failed connect to a socket file means stale: remove it
   under a lock and start a new core.
+- A remote client may reach the same framing through an SSH stdio tunnel
+  (`term attach --ssh host`): the local side spawns
+  `ssh -T host term __remote-proxy`, the marker `TERM-REMOTE/1\n` separates
+  remote shell startup output from the first frame, and the proxy copies bytes
+  to the core's Unix socket. SSH is the authenticated, encrypted transport; no
+  network listener or forwarding is added. The protocol bytes are unchanged.
 
 ### Core ↔ worker
 

@@ -48,6 +48,18 @@ in `vt`, `internal/*` and esctest2; this file is the interactive layer.
       exits 0 instead of reporting the child's kill status as a failure.
 - [ ] `-font-size 20`, `-config <file>` and `TERM_DEBUG=1` behave.
 
+## Remote over SSH
+
+- [ ] With sshd enabled for the same user, `term attach --ssh localhost
+      --remote-term "$PWD/bin/term"` opens a window that renders a remote
+      session; `term ls --ssh localhost --remote-term ...` lists it.
+- [ ] Closing the remote window leaves the remote core/worker running and the
+      session free; `term attach --ssh localhost ... <id>` reattaches it.
+- [ ] A host requiring a password or an unknown host key fails with a clear
+      ssh error instead of prompting on the GUI's non-TTY.
+- [ ] `--ssh-env KEY=VALUE`, `--ssh-arg`, `--ssh-port` and `--remote-config`
+      pass through as documented.
+
 ## Packaging
 
 - [ ] `make package` creates `dist/term.app` and

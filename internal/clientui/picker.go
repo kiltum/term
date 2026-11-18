@@ -37,32 +37,13 @@ type attachResult struct {
 	err      error
 }
 
-// listCoreSessions performs a HELLO-only listing. It never attaches.
-func listCoreSessions(corePath string) ([]protocol.SessionSummary, error) {
-	conn, err := client.Dial(corePath, protocol.Hello{
-		AttachMode: protocol.AttachObserver,
-		Grid:       protocol.GridSize{Cols: 80, Rows: 24},
-		CellPx:     protocol.CellSize{W: 8, H: 16},
-		ClientName: "term-picker",
-	})
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = conn.Close() }()
-	sessions := conn.HelloOK().Sessions
-	if sessions == nil {
-		sessions = []protocol.SessionSummary{}
-	}
-	return sessions, nil
-}
-
 // openPicker opens a window with no session and the session list.
 func (m *windowManager) openPicker(sessions []protocol.SessionSummary) {
 	m.mu.Lock()
 	ui := m.ui
 	m.mu.Unlock()
 	st := newClientState(nil, ui)
-	st.corePath = m.corePath
+	st.connect = m.connect
 	st.picker = &pickerState{sessions: sessions, index: firstPickIndex(sessions)}
 	st.quitAll = m.closeAll
 	st.reloadConfig = m.requestReload
@@ -88,7 +69,7 @@ func (st *clientState) beginAttach(sid protocol.SessionID, create bool) {
 	st.picker.err = ""
 	st.invalidate()
 	go func() {
-		conn, attached, pending, err := dialAttach(st.corePath, st.opts, sid, create)
+		conn, attached, pending, err := dialAttach(st.connect, st.opts, sid, create)
 		result := attachResult{conn: conn, attached: attached, pending: pending, err: err}
 		select {
 		case st.attachCh <- result:

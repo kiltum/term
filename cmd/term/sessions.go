@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"flag"
 	"fmt"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/kiltum/term/internal/client"
 	"github.com/kiltum/term/internal/protocol"
+	"github.com/kiltum/term/internal/remote"
 	"github.com/kiltum/term/internal/transport"
 )
 
@@ -34,13 +36,32 @@ func parseSessionID(s string) (protocol.SessionID, error) {
 func runList(args []string) error {
 	fs := flag.NewFlagSet("ls", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
+	sshHost := fs.String("ssh", "", "list sessions on a remote host over SSH")
+	sshPort := fs.Int("ssh-port", 0, "remote SSH port (0 = ssh config)")
+	remoteTerm := fs.String("remote-term", "term", "remote term executable or path")
+	remoteConfig := fs.String("remote-config", "", "remote core config path")
+	var sshArgs stringListFlag
+	var sshEnv envFlags
+	fs.Var(&sshArgs, "ssh-arg", "extra ssh argument (repeatable)")
+	fs.Var(&sshEnv, "ssh-env", "remote environment KEY=VALUE (repeatable)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	if fs.NArg() != 0 {
 		return fmt.Errorf("unexpected argument %q", fs.Arg(0))
 	}
-	sessions, err := listSessions()
+	var (
+		sessions []protocol.SessionSummary
+		err      error
+	)
+	if *sshHost != "" {
+		sessions, err = listRemoteSessions(remote.Target{
+			Host: *sshHost, Port: *sshPort, Term: *remoteTerm, Config: *remoteConfig,
+			SSHArgs: sshArgs, Env: sshEnv,
+		})
+	} else {
+		sessions, err = listSessions()
+	}
 	if err != nil {
 		return err
 	}
@@ -62,6 +83,25 @@ func writeSessionTable(w io.Writer, sessions []protocol.SessionSummary) error {
 		_, _ = fmt.Fprintf(tw, "%d\t%d\t%d\t%s\n", s.ID, s.Tabs, s.Panes, status)
 	}
 	return tw.Flush()
+}
+
+// listRemoteSessions performs a HELLO-only listing over the SSH tunnel.
+func listRemoteSessions(target remote.Target) ([]protocol.SessionSummary, error) {
+	conn, err := remote.Connect(context.Background(), target, protocol.Hello{
+		AttachMode: protocol.AttachObserver,
+		Grid:       protocol.GridSize{Cols: 80, Rows: 24},
+		CellPx:     protocol.CellSize{W: 8, H: 16},
+		ClientName: "term-ls",
+	})
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = conn.Close() }()
+	sessions := conn.HelloOK().Sessions
+	if sessions == nil {
+		sessions = []protocol.SessionSummary{}
+	}
+	return sessions, nil
 }
 
 // listSessions performs the HELLO handshake only. It does not attach, so it

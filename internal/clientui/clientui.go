@@ -53,7 +53,13 @@ type Options struct {
 	// ReloadConfig resolves the current configuration for a manual reload
 	// (cmd+alt+r or SIGHUP). Nil makes the reload action a no-op.
 	ReloadConfig func() (presentation.Options, error)
+
+	// Connect opens one core connection. Nil dials CorePath over the local Unix
+	// socket; a remote attach supplies an SSH-backed stream here.
+	Connect func(protocol.Hello) (*client.Conn, error)
 }
+
+type connectFunc func(protocol.Hello) (*client.Conn, error)
 
 // Run connects to the core, opens the first window and blocks until every
 // window opened by this process has closed. New windows stay in the same
@@ -61,12 +67,19 @@ type Options struct {
 // Closing a window detaches that client; the core and its sessions keep
 // running.
 func Run(opts Options) error {
-	if opts.CorePath == "" {
-		return errors.New("clientui: CorePath is required")
+	if opts.CorePath == "" && opts.Connect == nil {
+		return errors.New("clientui: CorePath or Connect is required")
 	}
 	uio := normalizeOptions(opts.UI)
+	connect := opts.Connect
+	if connect == nil {
+		corePath := opts.CorePath
+		connect = func(hello protocol.Hello) (*client.Conn, error) {
+			return client.Dial(corePath, hello)
+		}
+	}
 
-	m := &windowManager{corePath: opts.CorePath, ui: uio, done: make(chan struct{}), reloadConfig: opts.ReloadConfig}
+	m := &windowManager{connect: connect, ui: uio, done: make(chan struct{}), reloadConfig: opts.ReloadConfig}
 	// Cmd+N is "new window" in the terminal sense: a window with a new shell,
 	// not a reattach to a detached session. Launching term still attaches to
 	// the newest free session, and `term attach <id>` selects one explicitly.
@@ -95,7 +108,7 @@ func Run(opts Options) error {
 		// With several sessions to choose from, let the user pick instead of
 		// silently attaching to the newest free one. One session (or none)
 		// keeps the direct attach/create path.
-		if sessions, err := listCoreSessions(opts.CorePath); err == nil && len(sessions) >= 2 {
+		if sessions, err := m.listSessions(); err == nil && len(sessions) >= 2 {
 			m.openPicker(sessions)
 		} else if err := m.open(0, false); err != nil {
 			return err
@@ -114,8 +127,8 @@ func Run(opts Options) error {
 // core client with its own connection and session, exactly like a separate
 // process, but they share one AppKit application.
 type windowManager struct {
-	corePath string
-	ui       presentation.Options
+	connect connectFunc
+	ui      presentation.Options
 
 	mu       sync.Mutex
 	windows  map[*clientState]*app.Window
@@ -136,7 +149,7 @@ func (m *windowManager) open(sessionID protocol.SessionID, create bool) error {
 	m.mu.Lock()
 	ui := m.ui
 	m.mu.Unlock()
-	conn, attached, pending, err := dialAttach(m.corePath, ui, sessionID, create)
+	conn, attached, pending, err := dialAttach(m.connect, ui, sessionID, create)
 	if err != nil {
 		if sessionID == 0 && !create {
 			// A new window failing to open must not take down the process;
@@ -148,6 +161,7 @@ func (m *windowManager) open(sessionID protocol.SessionID, create bool) error {
 	}
 
 	st := newClientState(conn, ui)
+	st.connect = m.connect
 	st.quitAll = m.closeAll
 	st.reloadConfig = m.requestReload
 	registerChordClient(st)
@@ -222,6 +236,24 @@ func (m *windowManager) Reload(ui presentation.Options) {
 	slog.Info("clientui: presentation reloaded", "windows", len(states))
 }
 
+// listSessions performs a HELLO-only listing over the manager's transport.
+func (m *windowManager) listSessions() ([]protocol.SessionSummary, error) {
+	m.mu.Lock()
+	connect := m.connect
+	ui := m.ui
+	m.mu.Unlock()
+	conn, err := connect(clientHello(ui))
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = conn.Close() }()
+	sessions := conn.HelloOK().Sessions
+	if sessions == nil {
+		sessions = []protocol.SessionSummary{}
+	}
+	return sessions, nil
+}
+
 // requestReload rebuilds the presentation config off the event loop and applies
 // it to every window.
 func (m *windowManager) requestReload() {
@@ -275,20 +307,25 @@ func normalizeOptions(o presentation.Options) presentation.Options {
 	return o
 }
 
-// dialAttach opens one core connection and attaches it to sessionID, or to the
-// newest free session when sessionID is zero. With create it always starts a
-// fresh session instead. Messages that race ahead of ATTACHED are returned so
-// the caller can replay them once the topology exists.
-func dialAttach(corePath string, uio presentation.Options, sessionID protocol.SessionID, create bool) (*client.Conn, *protocol.Attached, []protocol.Message, error) {
+// clientHello is the handshake every UI connection uses.
+func clientHello(uio presentation.Options) protocol.Hello {
 	baseline := queryBaseline(uio)
-	hello := protocol.Hello{
+	return protocol.Hello{
 		AttachMode:    protocol.AttachController,
 		Grid:          protocol.GridSize{Cols: 80, Rows: 24},
 		CellPx:        protocol.CellSize{W: 8, H: 16},
 		QueryBaseline: &baseline,
 		ClientName:    "term-client",
 	}
-	conn, err := client.Dial(corePath, hello)
+}
+
+// dialAttach opens one core connection and attaches it to sessionID, or to the
+// newest free session when sessionID is zero. With create it always starts a
+// fresh session instead. Messages that race ahead of ATTACHED are returned so
+// the caller can replay them once the topology exists.
+func dialAttach(connect connectFunc, uio presentation.Options, sessionID protocol.SessionID, create bool) (*client.Conn, *protocol.Attached, []protocol.Message, error) {
+	hello := clientHello(uio)
+	conn, err := connect(hello)
 	if err != nil {
 		return nil, nil, nil, err
 	}

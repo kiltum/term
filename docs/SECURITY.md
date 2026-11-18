@@ -199,6 +199,29 @@ socket and same-UID peer check.
   stderr. Remote/HTTP MCP transports need pairing, authentication and an
   explicit ADR before they are added.
 
+## Remote attach over SSH
+
+`term attach --ssh host` reaches a remote core through the user's OpenSSH
+client. The local side runs `ssh -T`, sets `BatchMode=yes`, and tunnels
+TERM-IPC/1 over the child's stdio to `term __remote-proxy`.
+
+- SSH owns authentication, encryption, agent use and host-key verification.
+  term never accepts passwords, never disables known_hosts checks and never
+  adds a TCP or Unix listener for remote clients.
+- The hidden proxy runs as the SSH user, starts that user's detached core if
+  needed and connects to the `0600` Unix socket. Same-UID peer checks still
+  apply; another user cannot attach through the proxy.
+- Remote shell startup output is untrusted until the `TERM-REMOTE/1` marker is
+  seen; it is discarded and never interpreted.
+- Remote terminal output remains untrusted input to the local client. OSC 52,
+  OSC 8, notifications and paste policy stay local; the remote core never
+  receives local presentation config.
+- Closing the SSH tunnel detaches the client; the remote core and its panes
+  keep running. A remote session already controlled by another client reports
+  the controller conflict instead of taking the keyboard.
+- The remote command is built as an argv and shell-quoted only for the remote
+  shell; local strings are not passed through `sh -c`.
+
 ## Runtime state
 
 `$XDG_STATE_HOME/term/state.json` (or `~/.local/state/term/state.json`) holds

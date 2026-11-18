@@ -81,6 +81,19 @@ candidates tagged `-rc.N`.
   and examples. Unknown subcommands print the same help and exit 2; `term ctl`
   and `term mcp` have their own help, and extra arguments are rejected.
 
+- Remote attach over SSH: `term attach --ssh user@host [session-id]`,
+  `term --ssh user@host [session-id]` and `term ls --ssh user@host` run the
+  user's ssh in batch mode and tunnel TERM-IPC/1 through a hidden
+  `term __remote-proxy` on the remote side. The local Gio client renders the
+  remote session with local fonts/theme/policy; closing the window detaches and
+  the remote core/panes keep running. Only the SSH port is used; no listener or
+  forwarding is added. Remote flags cover port, extra ssh args, remote
+  environment, binary path and config path.
+- Remote server deployment: the proxy mode is presentation-free and pure Go;
+  a headless `term-server` package is planned. Transport follow-ups are a
+  bounded async writer, compression/coalescing for slow links, ControlMaster
+  reuse, remote ctl/MCP and the TUI attach fallback (ADR 0017).
+
 ### Changed
 
 - `term` now launches the new core/client architecture by default: a detached

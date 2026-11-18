@@ -1,0 +1,227 @@
+// Package remote connects a local UI client to a core on another machine over
+// SSH. It spawns the user's ssh binary in batch mode and tunnels TERM-IPC/1
+// through the remote term __remote-proxy command's stdio. SSH owns
+// authentication, encryption and host-key verification; the core keeps its
+// same-user Unix socket and no network listener is added.
+package remote
+
+import (
+	"bufio"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os/exec"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/kiltum/term/internal/client"
+	"github.com/kiltum/term/internal/protocol"
+)
+
+// Magic is emitted by term __remote-proxy before any TERM-IPC bytes. The local
+// side scans past remote shell startup output until it sees this marker.
+const Magic = "TERM-REMOTE/1\n"
+
+const (
+	preambleTimeout = 20 * time.Second
+	preambleLimit   = 4 << 20
+)
+
+// Target describes one remote machine.
+type Target struct {
+	// Host is passed to ssh as the destination, e.g. user@host or an alias.
+	Host string
+	// Port is the ssh -p value; zero uses the user's ssh config.
+	Port int
+	// Term is the remote launcher path or name. Empty uses "term".
+	Term string
+	// Config is an optional remote config path passed to __remote-proxy.
+	Config string
+	// SSHArgs are extra arguments appended before the destination.
+	SSHArgs []string
+	// Env entries are set for the remote command only ("KEY=VALUE").
+	Env []string
+}
+
+// Connect starts ssh, waits for the proxy marker and returns a client
+// connection speaking TERM-IPC/1 to the remote core.
+func Connect(ctx context.Context, target Target, hello protocol.Hello) (*client.Conn, error) {
+	stream, err := Open(ctx, target)
+	if err != nil {
+		return nil, err
+	}
+	conn, err := client.NewStream(stream, hello)
+	if err != nil {
+		_ = stream.Close()
+		return nil, err
+	}
+	return conn, nil
+}
+
+// Open starts ssh and returns the raw tunnel stream after the marker. Callers
+// usually use Connect instead.
+func Open(ctx context.Context, target Target) (io.ReadWriteCloser, error) {
+	if target.Host == "" {
+		return nil, errors.New("remote: empty ssh host")
+	}
+	if strings.HasPrefix(target.Host, "-") {
+		return nil, fmt.Errorf("remote: invalid ssh host %q", target.Host)
+	}
+	term := target.Term
+	if term == "" {
+		term = "term"
+	}
+	remoteCmd := shellJoin(term, "__remote-proxy")
+	if target.Config != "" {
+		remoteCmd += " -config " + shellQuote(target.Config)
+	}
+	if len(target.Env) > 0 {
+		env := []string{"env"}
+		env = append(env, target.Env...)
+		env = append(env, term, "__remote-proxy")
+		if target.Config != "" {
+			env = append(env, "-config", target.Config)
+		}
+		remoteCmd = shellJoin(env...)
+	}
+	args := []string{"-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10"}
+	if target.Port > 0 {
+		args = append(args, "-p", strconv.Itoa(target.Port))
+	}
+	args = append(args, target.SSHArgs...)
+	args = append(args, target.Host, remoteCmd)
+
+	cmd := exec.CommandContext(ctx, "ssh", args...)
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		return nil, fmt.Errorf("remote: ssh stdin: %w", err)
+	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		_ = stdin.Close()
+		return nil, fmt.Errorf("remote: ssh stdout: %w", err)
+	}
+	var stderr tailBuffer
+	cmd.Stderr = &stderr
+	if err := cmd.Start(); err != nil {
+		_ = stdin.Close()
+		return nil, fmt.Errorf("remote: start ssh: %w", err)
+	}
+	reader := bufio.NewReader(stdout)
+	if err := waitPreamble(reader, preambleTimeout); err != nil {
+		_ = stdin.Close()
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+		detail := strings.TrimSpace(stderr.String())
+		if detail != "" {
+			return nil, fmt.Errorf("remote: %w: %s", err, detail)
+		}
+		return nil, fmt.Errorf("remote: %w", err)
+	}
+	return &stream{r: reader, w: stdin, cmd: cmd, stderr: &stderr}, nil
+}
+
+// waitPreamble discards remote shell startup noise until Magic appears.
+func waitPreamble(r *bufio.Reader, timeout time.Duration) error {
+	deadline := time.Now().Add(timeout)
+	window := make([]byte, 0, len(Magic))
+	buf := make([]byte, 1)
+	for len(window) < preambleLimit {
+		if time.Now().After(deadline) {
+			return errors.New("timed out waiting for the remote proxy")
+		}
+		n, err := r.Read(buf)
+		if n > 0 {
+			window = append(window, buf[0])
+			if len(window) > len(Magic) {
+				window = window[1:]
+			}
+			if string(window) == Magic {
+				return nil
+			}
+		}
+		if err != nil {
+			if errors.Is(err, io.EOF) {
+				return errors.New("ssh closed before the remote proxy started")
+			}
+			return err
+		}
+	}
+	return errors.New("remote proxy marker not found")
+}
+
+// stream is an ssh child's stdio paired with its process lifetime.
+type stream struct {
+	r      *bufio.Reader
+	w      io.WriteCloser
+	cmd    *exec.Cmd
+	stderr *tailBuffer
+
+	once sync.Once
+}
+
+func (s *stream) Read(p []byte) (int, error)  { return s.r.Read(p) }
+func (s *stream) Write(p []byte) (int, error) { return s.w.Write(p) }
+
+// Close ends the ssh child and reaps it. The remote core and its sessions are
+// not affected.
+func (s *stream) Close() error {
+	s.once.Do(func() {
+		if s.w != nil {
+			_ = s.w.Close()
+		}
+		if s.cmd != nil && s.cmd.Process != nil {
+			_ = s.cmd.Process.Kill()
+			done := make(chan struct{})
+			go func() {
+				_ = s.cmd.Wait()
+				close(done)
+			}()
+			select {
+			case <-done:
+			case <-time.After(2 * time.Second):
+			}
+		}
+	})
+	return nil
+}
+
+// tailBuffer keeps the last few KiB of ssh stderr for error reporting.
+type tailBuffer struct {
+	mu  sync.Mutex
+	buf []byte
+}
+
+const tailLimit = 8 << 10
+
+func (b *tailBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.buf = append(b.buf, p...)
+	if len(b.buf) > tailLimit {
+		b.buf = b.buf[len(b.buf)-tailLimit:]
+	}
+	return len(p), nil
+}
+
+func (b *tailBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return string(b.buf)
+}
+
+// shellQuote quotes one token for the remote POSIX shell.
+func shellQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", "'\\''") + "'"
+}
+
+func shellJoin(args ...string) string {
+	quoted := make([]string, len(args))
+	for i, arg := range args {
+		quoted[i] = shellQuote(arg)
+	}
+	return strings.Join(quoted, " ")
+}

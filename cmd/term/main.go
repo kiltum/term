@@ -2,6 +2,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"flag"
 	"fmt"
@@ -17,6 +18,7 @@ import (
 	"gioui.org/unit"
 
 	"github.com/kiltum/term/icon"
+	"github.com/kiltum/term/internal/client"
 	"github.com/kiltum/term/internal/clientui"
 	"github.com/kiltum/term/internal/config"
 	"github.com/kiltum/term/internal/fonts"
@@ -24,6 +26,7 @@ import (
 	"github.com/kiltum/term/internal/launch"
 	"github.com/kiltum/term/internal/presentation"
 	"github.com/kiltum/term/internal/protocol"
+	"github.com/kiltum/term/internal/remote"
 	"github.com/kiltum/term/internal/render"
 	"github.com/kiltum/term/internal/server"
 	"github.com/kiltum/term/internal/themes"
@@ -43,6 +46,13 @@ func main() {
 		}
 		if err := workerproc.Run(f); err != nil {
 			fmt.Fprintf(os.Stderr, "term worker: %v\n", err)
+			os.Exit(1)
+		}
+		return
+	}
+	if len(os.Args) > 1 && os.Args[1] == "__remote-proxy" {
+		if err := runRemoteProxy(os.Args[2:]); err != nil {
+			fmt.Fprintf(os.Stderr, "term remote-proxy: %v\n", err)
 			os.Exit(1)
 		}
 		return
@@ -109,6 +119,14 @@ func main() {
 	fontSize := flag.Int("font-size", 0, "font size in sp (overrides config)")
 	dumpConfig := flag.Bool("dump-config", false, "print the effective configuration and exit")
 	listThemes := flag.Bool("list-themes", false, "list the embedded theme names and exit")
+	sshHost := flag.String("ssh", "", "attach to a core on a remote host over SSH")
+	sshPort := flag.Int("ssh-port", 0, "remote SSH port (0 = ssh config)")
+	remoteTerm := flag.String("remote-term", "term", "remote term executable or path")
+	remoteConfig := flag.String("remote-config", "", "remote core config path")
+	var sshArgs stringListFlag
+	var sshEnv envFlags
+	flag.Var(&sshArgs, "ssh-arg", "extra ssh argument (repeatable)")
+	flag.Var(&sshEnv, "ssh-env", "remote environment KEY=VALUE (repeatable)")
 
 	if len(os.Args) > 1 {
 		switch os.Args[1] {
@@ -145,10 +163,26 @@ func main() {
 		fmt.Fprintln(os.Stderr, "term: -e cannot be combined with attach")
 		os.Exit(1)
 	}
-	if *execCmd == "" && flag.NArg() > 0 {
-		fmt.Fprintf(os.Stderr, "term: unknown command %q\n\n", flag.Arg(0))
-		mainUsage(os.Stderr)
-		os.Exit(2)
+	remoteMode := *sshHost != ""
+	if remoteMode && *execCmd != "" {
+		fmt.Fprintln(os.Stderr, "term: -e cannot be combined with --ssh")
+		os.Exit(1)
+	}
+	if flag.NArg() > 0 {
+		// `term attach --ssh host 3` and `term --ssh host 3` put the session id
+		// after flags; accept that form as well as the positional one.
+		if remoteMode && attachID == 0 && flag.NArg() == 1 {
+			id, err := parseSessionID(flag.Arg(0))
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "term: %v\n", err)
+				os.Exit(2)
+			}
+			attachID = id
+		} else {
+			fmt.Fprintf(os.Stderr, "term: unknown command %q\n\n", flag.Arg(0))
+			mainUsage(os.Stderr)
+			os.Exit(2)
+		}
 	}
 
 	if os.Getenv("TERM_DEBUG") != "" {
@@ -205,14 +239,7 @@ func main() {
 
 	errCh := make(chan error, 1)
 	go func() {
-		corePath, stop, err := ensureCoreForLaunch(*configPath, *execCmd, flag.Args(), attachID)
-		if err != nil {
-			errCh <- err
-			return
-		}
-		defer stop()
-		errCh <- clientui.Run(clientui.Options{
-			CorePath:       corePath,
+		runOpts := clientui.Options{
 			SessionID:      attachID,
 			UI:             opts,
 			Reload:         reloadCh,
@@ -220,7 +247,25 @@ func main() {
 			ReloadConfig: func() (presentation.Options, error) {
 				return buildPresentation(*configPath, *fontSize)
 			},
-		})
+		}
+		if remoteMode {
+			target := remote.Target{
+				Host: *sshHost, Port: *sshPort, Term: *remoteTerm,
+				Config: *remoteConfig, SSHArgs: sshArgs, Env: sshEnv,
+			}
+			runOpts.Connect = func(hello protocol.Hello) (*client.Conn, error) {
+				return remote.Connect(context.Background(), target, hello)
+			}
+		} else {
+			corePath, stop, err := ensureCoreForLaunch(*configPath, *execCmd, flag.Args(), attachID)
+			if err != nil {
+				errCh <- err
+				return
+			}
+			defer stop()
+			runOpts.CorePath = corePath
+		}
+		errCh <- clientui.Run(runOpts)
 	}()
 	go func() {
 		err := <-errCh
@@ -627,4 +672,13 @@ func runCore(args []string) error {
 	case <-signals:
 		return s.Close()
 	}
+}
+
+// stringListFlag collects a repeatable string flag.
+type stringListFlag []string
+
+func (s *stringListFlag) String() string { return strings.Join(*s, " ") }
+func (s *stringListFlag) Set(v string) error {
+	*s = append(*s, v)
+	return nil
 }

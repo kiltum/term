@@ -83,6 +83,21 @@ controller or observer, never own a PTY, and use the same snapshots, input and
 history messages as the UI. See
 [adr/0016-agent-control-and-mcp.md](adr/0016-agent-control-and-mcp.md).
 
+### Transport
+
+The local client/core hop is a Unix socket. A remote core is reached by
+`term attach --ssh host`, which runs `ssh -T host term __remote-proxy` and
+tunnels TERM-IPC/1 over the SSH child's stdio. The remote proxy ensures the
+per-user core, writes a transport marker and copies bytes to the core socket;
+the local client scans past shell startup noise and then hands the stream to
+the normal handshake. SSH supplies authentication, encryption and host-key
+verification. There is no listener, no port forwarding and no protocol change;
+the core still accepts only same-UID local clients. See
+[adr/0017-remote-attach-over-ssh.md](adr/0017-remote-attach-over-ssh.md).
+
+The TUI fallback (`term attach --tui` rendering a session to any SSH terminal)
+is planned but not implemented.
+
 ### Launcher
 
 Resolves the runtime socket, removes a stale socket, starts `term-core`

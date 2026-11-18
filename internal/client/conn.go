@@ -3,6 +3,7 @@ package client
 import (
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"sync"
 	"time"
@@ -17,7 +18,7 @@ var ErrClosed = errors.New("client: connection closed")
 // framing and negotiated feature set. It is safe for one reader and multiple
 // senders; Send serializes through the protocol Writer.
 type Conn struct {
-	conn *net.UnixConn
+	conn io.ReadWriteCloser
 	r    *protocol.Reader
 	w    *protocol.Writer
 
@@ -39,32 +40,33 @@ func Dial(path string, hello protocol.Hello) (*Conn, error) {
 	if err != nil {
 		return nil, fmt.Errorf("client: dial core: %w", err)
 	}
-	conn, ok := raw.(*net.UnixConn)
-	if !ok {
-		_ = raw.Close()
-		return nil, errors.New("client: core is not a Unix connection")
-	}
-	c := &Conn{conn: conn}
+	c := &Conn{conn: raw}
 	if err := c.handshake(hello); err != nil {
-		_ = conn.Close()
+		_ = raw.Close()
 		return nil, err
 	}
 	return c, nil
 }
 
-// NewConn wraps an already-connected Unix socket. It is useful for tests and
-// for a launcher that obtained the socket another way. The handshake runs
-// immediately.
-func NewConn(conn *net.UnixConn, hello protocol.Hello) (*Conn, error) {
-	if conn == nil {
-		return nil, errors.New("client: nil connection")
+// NewStream wraps an already-connected byte stream and performs the HELLO
+// handshake. It is the remote/SSH entry point: the stream may be an SSH child's
+// stdin/stdout pipes instead of a Unix socket.
+func NewStream(rw io.ReadWriteCloser, hello protocol.Hello) (*Conn, error) {
+	if rw == nil {
+		return nil, errors.New("client: nil stream")
 	}
-	c := &Conn{conn: conn}
+	c := &Conn{conn: rw}
 	if err := c.handshake(hello); err != nil {
-		_ = conn.Close()
+		_ = rw.Close()
 		return nil, err
 	}
 	return c, nil
+}
+
+// NewConn wraps an already-connected stream. It is useful for tests and for a
+// caller that obtained a transport another way. The handshake runs immediately.
+func NewConn(conn io.ReadWriteCloser, hello protocol.Hello) (*Conn, error) {
+	return NewStream(conn, hello)
 }
 
 func (c *Conn) handshake(hello protocol.Hello) error {
@@ -77,7 +79,9 @@ func (c *Conn) handshake(hello protocol.Hello) error {
 	if hello.Limits == (protocol.Limits{}) {
 		hello.Limits = protocol.DefaultLimits()
 	}
-	_ = c.conn.SetDeadline(time.Now().Add(5 * time.Second))
+	if d, ok := c.conn.(interface{ SetDeadline(time.Time) error }); ok {
+		_ = d.SetDeadline(time.Now().Add(5 * time.Second))
+	}
 	c.w = protocol.NewWriter(c.conn, hello.Limits)
 	c.r = protocol.NewReader(c.conn, protocol.DefaultLimits())
 	if err := c.w.WriteMessage(&hello); err != nil {
@@ -105,7 +109,9 @@ func (c *Conn) handshake(hello protocol.Hello) error {
 	c.clientID = ok.ClientID
 	c.hello = *ok
 	c.mu.Unlock()
-	_ = c.conn.SetDeadline(time.Time{})
+	if d, ok := c.conn.(interface{ SetDeadline(time.Time) error }); ok {
+		_ = d.SetDeadline(time.Time{})
+	}
 	return nil
 }
 

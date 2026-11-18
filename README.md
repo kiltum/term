@@ -22,7 +22,8 @@ A GPU-accelerated terminal emulator written in Go, targeting macOS first.
 > input, capture and waits. Client presentation config reloads live (watch,
 > `cmd+alt+r`, SIGHUP). Inline images (iTerm2, kitty, sixel and placeholders)
 > and the multiple-session picker are implemented; image replay after
-> reattaching to a session that already has images is still pending. The v1
+> reattaching to a session that already has images is still pending. A local
+> client can attach to a remote core over SSH (`term attach --ssh host`). The v1
 > in-process window has been removed; the core/client path is the only UI. Developer ID signing/notarization and Linux
 > packaging are paused. See [docs/ROADMAP.md](docs/ROADMAP.md).
 
@@ -54,6 +55,8 @@ make run                # login shell
 ./bin/term icat picture.png   # inline image viewer
 ./bin/term ls                 # list live sessions with their ids
 ./bin/term attach 2           # attach a window to session 2
+./bin/term attach --ssh me@dev 1  # attach to session 1 on me@dev over SSH
+./bin/term ls --ssh me@dev    # list that remote machine's sessions
 ./bin/term help               # commands, flags and examples
 ./bin/term ctl ls             # same list, scriptable
 ./bin/term ctl new --name build

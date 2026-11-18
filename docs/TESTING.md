@@ -17,6 +17,7 @@
 | Client | Gio focus/filter delivery of EditEvent and keys; topology application; split layout and directional focus; key routing and bindings; mirror damage; scrollback history requests; paste policy; scrollback search; link lookup | `internal/clientui/clientui_test.go` |
 | Control | create/send/capture/observer against a real core with a fake worker; missing-core listing; key encoding; capture trimming/truncation | `internal/control/control_test.go` |
 | MCP | SDK handshake, tool catalogue/schemas, no-core list/create errors | `internal/mcp/mcp_test.go` |
+| Remote | SSH command quoting, marker scanning past shell noise, generic stream handshake | `internal/remote/remote_test.go`, `internal/client/conn_test.go` |
 | Inline images | placement decoding, delete/delete-all, document-row mapping, virtual sources, renderer compositing | `internal/clientui/image_test.go`, `internal/render/render_test.go` |
 | Protocol images | image event round-trip, payload validation and size caps | `internal/protocol/messages_test.go`, `internal/protocol/worker_test.go` |
 | Runtime state | atomic save/load, private permissions, malformed state, XDG path, cwd inheritance | `internal/state`, `internal/platform/cwd_test.go`, `cmd/term/state_test.go` |
@@ -60,7 +61,10 @@
   `TestSearchReceivesHistoryAndFindsMatch`, `TestLinkAtDocument` and
   `TestChooseSession`, `TestSyncFrameBatching`,
   `TestTabScrollAndHitTest`, `TestApplyPresentationReload` and
-  `TestUserInputReturnsToLiveView` in `internal/clientui/clientui_test.go`; image handling in
+  `TestUserInputReturnsToLiveView` in `internal/clientui/clientui_test.go`;
+  `TestShellJoinQuotesEveryToken`, `TestWaitPreambleSkipsShellNoise` and
+  `TestWaitPreambleReportsEarlyEOF` in `internal/remote/remote_test.go`;
+  `TestNewStreamHandshake` in `internal/client/conn_test.go`; image handling in
   `TestImagePlacementAndDocumentMapping`, `TestVirtualImage` and
   `TestImageClearOnDeleteAll` in `internal/clientui/image_test.go`;
   `TestParseSessionID` and `TestWriteSessionTable` in
@@ -421,7 +425,7 @@ These are gates for M6; they are not part of the current v1 suite yet.
 - **tidy** — `go mod tidy -diff`, so `go.mod`/`go.sum` drift fails the build.
 - **test** — macOS runs `go vet ./...`, `go test -race ./...` and
   `go build ./...`. Linux vets and race-tests every portable package:
-  `vt`, `internal/{config,control,fonts,input,keybind,mcp,platform,policy,pty,render,search,selection,session,state,themes,version}`
+  `vt`, `internal/{config,control,fonts,input,keybind,mcp,platform,policy,pty,remote,render,search,selection,session,state,themes,version}`
   and `themes`. `internal/clientui` and `cmd/term` stay macOS-only until the Linux GUI
   dependencies are wired in.
 - **conformance** — `make conformance` on every push.

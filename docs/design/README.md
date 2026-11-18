@@ -7,8 +7,10 @@ input, resize, scrollback, selection/copy, paste, mouse, search, links, OSC
 sixel, animation and placeholders), synchronized output, live presentation
 reload and a multiple-session picker. Multiple windows live in one UI process.
 The M7 control plane is live through `internal/control`, `term ctl` and the
-stdio `term mcp` adapter (ADR 0016). Remaining client work is replaying image
-placements to a client that attaches after they were created.
+stdio `term mcp` adapter (ADR 0016). Remote attach over an SSH stdio tunnel is
+implemented (ADR 0017); the TUI fallback and transport hardening remain.
+Remaining client work is replaying image placements to a client that attaches
+after they were created.
 
 | Document | Purpose | Status |
 |---|---|---|
