@@ -34,6 +34,18 @@ type imageFrame struct {
 }
 
 func runICat(args []string) error {
+	if len(args) == 1 && (args[0] == "-h" || args[0] == "--help") {
+		_, _ = fmt.Fprint(os.Stdout, "Usage: term icat [flags] <image>...\n\n")
+		_, _ = fmt.Fprint(os.Stdout, "Display PNG/JPEG/GIF images inline through the kitty graphics protocol.\n\nFlags:\n")
+		fs := flag.NewFlagSet("icat", flag.ContinueOnError)
+		fs.SetOutput(os.Stdout)
+		_ = fs.Int("cols", 0, "fit width in terminal cells (0 = natural, capped to the terminal)")
+		_ = fs.Int("rows", 0, "fit height in terminal cells (0 = natural, capped to the terminal)")
+		_ = fs.Bool("unicode-placeholder", false, "draw with U+10EEEE placeholder cells instead of a cursor placement")
+		_ = fs.Bool("no-animation", false, "show only the first GIF frame")
+		fs.PrintDefaults()
+		return nil
+	}
 	fs := flag.NewFlagSet("icat", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
 	cols := fs.Int("cols", 0, "fit width in terminal cells (0 = natural, capped to the terminal)")
@@ -44,7 +56,7 @@ func runICat(args []string) error {
 		return err
 	}
 	if fs.NArg() == 0 {
-		return fmt.Errorf("icat: no image files")
+		return fmt.Errorf("icat: no image files (run \"term help icat\")")
 	}
 	termCols, termRows, cellW, cellH := terminalMetrics()
 	out := bufio.NewWriter(os.Stdout)

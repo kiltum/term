@@ -76,6 +76,11 @@ candidates tagged `-rc.N`.
   to the live screen. Program output and wheel scrolling keep the user's
   viewport where it is.
 
+- CLI help: `term --help`, `term help [command]` and `term help` now document
+  the subcommands (`ls`, `attach`, `ctl`, `mcp`, `icat`) with flags, environment
+  and examples. Unknown subcommands print the same help and exit 2; `term ctl`
+  and `term mcp` have their own help, and extra arguments are rejected.
+
 ### Changed
 
 - `term` now launches the new core/client architecture by default: a detached

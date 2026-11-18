@@ -29,6 +29,9 @@ in `vt`, `internal/*` and esctest2; this file is the interactive layer.
       terminal still opens normally. Re-running keeps any edits; launching
       with `-config`, `-e` or `-font-size` does not create the file.
 - [ ] `make fmt-check lint test` passes.
+- [ ] `term --help` and `term help ls` list the subcommands, flags and
+      examples; `term nope` prints the help and exits 2; `term ctl help` and
+      `term mcp --help` describe their commands.
 - [ ] `./bin/term -version` prints `term <version> (commit …, built …, go… os/arch)`;
       a tagged build shows the tag and an untagged build shows `dev`.
 - [ ] `make run` opens a window with a working shell prompt and the prepared

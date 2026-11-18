@@ -71,6 +71,8 @@
   in `internal/control` and `internal/mcp`.
 - Reload resolution: `TestBuildPresentationAppliesOverrides` and
   `TestBuildPresentationRejectsInvalidFile` in `cmd/term/reload_test.go`.
+- CLI help: `TestMainUsageCoversCommands` and `TestCommandUsage` in
+  `cmd/term/usage_test.go`.
 - Config and state: `TestBuildOptionsRejectsBadKeybinding`,
   `TestApplyCLIFontSizeValidates`, `TestLastWorkingDirectory` in `cmd/term`.
 - macOS modified chords: `TestPlatformCtrlChordUsesPhysicalKey` proves Ctrl+D

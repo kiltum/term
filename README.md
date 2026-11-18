@@ -54,6 +54,7 @@ make run                # login shell
 ./bin/term icat picture.png   # inline image viewer
 ./bin/term ls                 # list live sessions with their ids
 ./bin/term attach 2           # attach a window to session 2
+./bin/term help               # commands, flags and examples
 ./bin/term ctl ls             # same list, scriptable
 ./bin/term ctl new --name build
 ./bin/term ctl send 2 1 'make test' --enter

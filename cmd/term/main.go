@@ -87,6 +87,10 @@ func main() {
 	if len(os.Args) > 1 && os.Args[1] == "attach" {
 		attachRequested = true
 		rest := os.Args[2:]
+		if len(rest) > 0 && (rest[0] == "-h" || rest[0] == "--help") {
+			attachUsage(os.Stdout)
+			return
+		}
 		if len(rest) > 0 && !strings.HasPrefix(rest[0], "-") {
 			id, err := parseSessionID(rest[0])
 			if err != nil {
@@ -105,6 +109,26 @@ func main() {
 	fontSize := flag.Int("font-size", 0, "font size in sp (overrides config)")
 	dumpConfig := flag.Bool("dump-config", false, "print the effective configuration and exit")
 	listThemes := flag.Bool("list-themes", false, "list the embedded theme names and exit")
+
+	if len(os.Args) > 1 {
+		switch os.Args[1] {
+		case "help":
+			if len(os.Args) == 2 {
+				mainUsage(os.Stdout)
+				return
+			}
+			if !commandUsage(os.Args[2], os.Stdout) {
+				fmt.Fprintf(os.Stderr, "term: unknown command %q\n\n", os.Args[2])
+				mainUsage(os.Stderr)
+				os.Exit(2)
+			}
+			return
+		case "-h", "--help":
+			mainUsage(os.Stdout)
+			return
+		}
+	}
+	flag.Usage = func() { mainUsage(os.Stderr) }
 	flag.Parse()
 
 	if *showVersion {
@@ -120,6 +144,11 @@ func main() {
 	if attachRequested && *execCmd != "" {
 		fmt.Fprintln(os.Stderr, "term: -e cannot be combined with attach")
 		os.Exit(1)
+	}
+	if *execCmd == "" && flag.NArg() > 0 {
+		fmt.Fprintf(os.Stderr, "term: unknown command %q\n\n", flag.Arg(0))
+		mainUsage(os.Stderr)
+		os.Exit(2)
 	}
 
 	if os.Getenv("TERM_DEBUG") != "" {

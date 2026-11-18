@@ -56,6 +56,7 @@ background/keybindings/policy and render session content themselves.
 | `make vtdiff-random` | seeded randomized differential sweep |
 | `term -dump-config` | print the effective config with comments |
 | `term -list-themes` | print the embedded theme catalogue |
+| `term help [cmd]` | top-level CLI help; unknown commands print usage and exit 2 |
 | `term ctl <cmd>` | headless control CLI: `ls`, `new`, `panes`, `send`, `keys`, `capture`, `wait`, `resize`, `close` |
 | `term mcp` | stdio MCP server for local agents (sessions, input, capture, wait) |
 | `term ls` | list live sessions (id, tabs, panes, attached/free) |

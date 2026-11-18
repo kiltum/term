@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"flag"
+	"fmt"
 	"log/slog"
 	"os"
 	"os/signal"
@@ -16,10 +17,18 @@ import (
 // runMCP serves the terminal core to an MCP client over stdio. Standard output
 // carries JSON-RPC only; diagnostics go to stderr.
 func runMCP(args []string) error {
+	if len(args) == 1 && (args[0] == "-h" || args[0] == "--help") {
+		mcpUsage(os.Stdout)
+		return nil
+	}
 	fs := flag.NewFlagSet("mcp", flag.ContinueOnError)
+	fs.SetOutput(os.Stdout)
 	configPath := fs.String("config", "", "core config when a new core is started")
 	if err := fs.Parse(args); err != nil {
 		return err
+	}
+	if fs.NArg() > 0 {
+		return fmt.Errorf("unexpected argument %q (run \"term help mcp\")", fs.Arg(0))
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()

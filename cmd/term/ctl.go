@@ -19,10 +19,14 @@ import (
 // runCtl implements `term ctl`: a headless control CLI over the local core.
 func runCtl(args []string) error {
 	if len(args) == 0 {
-		return errors.New("usage: term ctl <ls|new|panes|send|keys|capture|wait|resize|close>")
+		ctlUsage(os.Stdout)
+		return nil
 	}
 	cmd, rest := args[0], args[1:]
 	switch cmd {
+	case "help", "-h", "--help":
+		ctlUsage(os.Stdout)
+		return nil
 	case "ls", "list":
 		return ctlList(rest)
 	case "new":
@@ -42,7 +46,7 @@ func runCtl(args []string) error {
 	case "close":
 		return ctlClose(rest)
 	default:
-		return fmt.Errorf("unknown ctl command %q", cmd)
+		return fmt.Errorf("unknown ctl command %q (run \"term ctl help\")", cmd)
 	}
 }
 
