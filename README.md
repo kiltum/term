@@ -231,7 +231,6 @@ animated GIFs use kitty full-frame animation.
 - [Core protocol design](docs/design/CORE-PROTOCOL.md)
 - [Config/state ownership](docs/design/CONFIG.md)
 - [ADR 0015 — headless core and clients](docs/adr/0015-process-architecture.md)
-- [Archived v1 in-process architecture](docs/archive/ARCHITECTURE-v1-in-process.md)
 - [Protocol support](docs/PROTOCOL.md)
 - [Testing](docs/TESTING.md)
 - [Security model](docs/SECURITY.md)

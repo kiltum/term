@@ -174,9 +174,18 @@ func (e *encBuf) grid(g GridSize) {
 	e.u16(g.Rows)
 }
 
-// grid reads a grid size.
+// grid reads a grid size and rejects values beyond the terminal caps, so an
+// over-large client size cannot reach a worker. Zero still means "use the
+// server default".
 func (d *decBuf) grid() GridSize {
-	return GridSize{Cols: d.u16(), Rows: d.u16()}
+	g := GridSize{Cols: d.u16(), Rows: d.u16()}
+	if g.Cols > MaxGridCols {
+		d.fail(fmt.Errorf("%w: grid cols %d exceeds %d", ErrInvalidPayload, g.Cols, MaxGridCols))
+	}
+	if g.Rows > MaxGridRows {
+		d.fail(fmt.Errorf("%w: grid rows %d exceeds %d", ErrInvalidPayload, g.Rows, MaxGridRows))
+	}
+	return g
 }
 
 // cell appends a cell size.
@@ -254,6 +263,10 @@ func (d *decBuf) queryBaseline() *QueryBaseline {
 	q.CursorStyle = d.u8()
 	q.CursorBlink = d.boolean()
 	if d.err != nil {
+		return nil
+	}
+	if q.CursorStyle > 6 {
+		d.fail(fmt.Errorf("%w: cursor style %d", ErrInvalidPayload, q.CursorStyle))
 		return nil
 	}
 	return q

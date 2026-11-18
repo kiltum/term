@@ -814,3 +814,42 @@ func DecodeWorkerFatal(payload []byte) (*WorkerFatal, error) {
 	}
 	return m, nil
 }
+
+// WorkerQueryBaseline carries the controller's query baseline to one pane
+// worker. It is sent after WORKER_INIT and again when the controller changes
+// its theme; it never affects rendering, only query replies.
+type WorkerQueryBaseline struct {
+	// PaneID is the pane whose worker should apply the baseline.
+	PaneID PaneID
+	// Baseline is the controller's base colours, palette and cursor defaults.
+	Baseline QueryBaseline
+}
+
+// Type implements [Message].
+func (*WorkerQueryBaseline) Type() MessageType { return TypeWorkerQueryBaseline }
+
+// Encode implements [Message].
+func (m *WorkerQueryBaseline) Encode() ([]byte, error) {
+	if m.Baseline.CursorStyle > 6 {
+		return nil, fmt.Errorf("%w: cursor style %d", ErrInvalidPayload, m.Baseline.CursorStyle)
+	}
+	enc := &encBuf{}
+	enc.u64(uint64(m.PaneID))
+	enc.queryBaseline(&m.Baseline)
+	return enc.bounded()
+}
+
+// DecodeWorkerQueryBaseline decodes a WORKER_QUERY_BASELINE payload.
+func DecodeWorkerQueryBaseline(payload []byte) (*WorkerQueryBaseline, error) {
+	dec := newDecBuf(payload)
+	m := &WorkerQueryBaseline{PaneID: PaneID(dec.u64())}
+	baseline := dec.queryBaseline()
+	if dec.err != nil {
+		return nil, dec.err
+	}
+	m.Baseline = *baseline
+	if err := dec.finish(); err != nil {
+		return nil, err
+	}
+	return m, nil
+}

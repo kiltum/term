@@ -12,11 +12,10 @@
 > images (iTerm2, kitty, sixel and placeholders) and the session picker are
 > implemented; replaying images to a client that attaches after they were
 > placed is still pending. The client reloads its presentation config live;
-> core-side session settings still need a push path. The v1 in-process implementation is
-> preserved in
-> [archive/ARCHITECTURE-v1-in-process.md](archive/ARCHITECTURE-v1-in-process.md)
-> for parser, renderer, snapshot, image and configuration details that M6
-> reuses. This document is the review target for the rewrite; see
+> core-side session settings still need a push path. The v1 in-process
+> implementation has been removed; its parser, renderer and image behavior
+> now lives in the packages below. This document is the review target for the
+> rewrite; see
 > [adr/0015-process-architecture.md](adr/0015-process-architecture.md),
 > [design/CORE-PROTOCOL.md](design/CORE-PROTOCOL.md) and
 > [design/CONFIG.md](design/CONFIG.md).

@@ -16,6 +16,7 @@ import (
 	"syscall"
 
 	"github.com/kiltum/term/internal/config"
+	"github.com/kiltum/term/internal/core"
 	"github.com/kiltum/term/internal/protocol"
 	"github.com/kiltum/term/internal/server"
 	"github.com/kiltum/term/internal/state"
@@ -38,31 +39,73 @@ func Run(args []string) error {
 	}
 	sess := cfg.SessionSettings()
 	prog, progArgs := shellCommand(*execCmd, fs.Args(), sess.Shell)
-	dir := startupWorkingDir(sess.Shell.WorkingDirectory, lastWorkingDirectory())
-	s, err := server.Start(server.Options{
+	opts := server.Options{
 		CoreVersion: version.Terminal(),
 		Session: protocol.WorkerSessionConfig{
 			Name:       prog,
 			Args:       progArgs,
 			Env:        mergedEnv(sess.Env),
-			Dir:        dir,
+			Dir:        sess.Shell.WorkingDirectory,
 			Scrollback: uint32(sess.Scrollback),
 		},
+		// Resolve the directory per session so a running core still seeds new
+		// sessions from the last directory saved by a previous one.
+		DefaultDir: func() string {
+			return startupWorkingDir(sess.Shell.WorkingDirectory, lastWorkingDirectory())
+		},
 		NewWorker: server.NewProcessWorker,
-	})
+	}
+	// `-e` is a private run-to-completion core; it must not overwrite the
+	// user's remembered session directory.
+	if *execCmd == "" {
+		opts.OnSessionDir = saveDirectory
+	}
+	s, err := server.Start(opts)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = s.Close() }()
 	signals := make(chan os.Signal, 1)
-	signal.Notify(signals, os.Interrupt, syscall.SIGTERM)
+	signal.Notify(signals, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	defer signal.Stop(signals)
 	select {
 	case <-s.Done():
+		if *execCmd == "" {
+			saveDirectory(latestSessionDir(s.Workspace()))
+		}
 		return nil
 	case <-signals:
+		if *execCmd == "" {
+			saveDirectory(latestSessionDir(s.Workspace()))
+		}
 		return s.Close()
 	}
+}
+
+// saveDirectory persists the last working directory, ignoring an empty value.
+func saveDirectory(dir string) {
+	if dir == "" {
+		return
+	}
+	path := state.DefaultPath()
+	if path == "" {
+		return
+	}
+	if err := state.Save(path, state.State{LastDirectory: dir}); err != nil {
+		slog.Debug("state save", "err", err)
+	}
+}
+
+// latestSessionDir returns the active directory of the newest session that
+// reported one.
+func latestSessionDir(ws *core.Workspace) string {
+	infos := ws.Sessions()
+	for i := len(infos) - 1; i >= 0; i-- {
+		if infos[i].CWD != "" {
+			return infos[i].CWD
+		}
+	}
+	return ""
 }
 
 // shellCommand resolves the process to start. -e has two compatible forms:

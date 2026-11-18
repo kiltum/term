@@ -22,7 +22,8 @@ func MCP(args []string) error {
 		return nil
 	}
 	fs := flag.NewFlagSet("mcp", flag.ContinueOnError)
-	fs.SetOutput(os.Stdout)
+	// stdout carries JSON-RPC; flag errors and usage must go to stderr.
+	fs.SetOutput(os.Stderr)
 	configPath := fs.String("config", "", "core config when a new core is started")
 	if err := fs.Parse(args); err != nil {
 		return err

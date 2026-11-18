@@ -186,6 +186,13 @@ func (m *Mirror) SetHistory(first int, rows [][]vt.Cell, wrapped []bool) {
 	}
 }
 
+// ClearHistory forgets every cached scrollback page. Evictions shift document
+// row indices, so callers drop the cache rather than keep rows at stale keys.
+func (m *Mirror) ClearHistory() {
+	clear(m.history)
+	clear(m.historyWrap)
+}
+
 // AddClusters merges decoded grapheme-cluster strings into the mirror.
 func (m *Mirror) AddClusters(clusters map[uint32]string) {
 	for id, text := range clusters {

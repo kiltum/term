@@ -1,8 +1,7 @@
 # TERM-IPC/1 — core/client and core/worker protocol
 
 Status: **implemented (M6) for the local client/core/worker path**. The v1
-in-process implementation is archived at
-[../archive/ARCHITECTURE-v1-in-process.md](../archive/ARCHITECTURE-v1-in-process.md).
+in-process implementation has been removed.
 `CREATE_SESSION_EX`, `observer-client`, `session-config`, `session-metadata`
 and `program-status` are implemented; the registry below marks planned
 features explicitly.
@@ -249,7 +248,7 @@ Client → core:
 | `SET_CONTROLLER` | client_id | core policy; explicit promotion |
 | `SET_PANE_SIZE` | pane_id, cols, rows, cell_px | controller only; core orders VT then PTY resize |
 | `PANE_INPUT` | pane_id, bytes | encoded key/mouse/paste bytes from client |
-| `PANE_FOCUS` | pane_id, focused bool | focus reporting handled by worker |
+| `PANE_FOCUS` | pane_id, focused bool | reserved for wire compatibility; clients encode focus as input bytes (`CSI I`/`CSI O`) |
 | `SET_QUERY_BASELINE` | colors, default cursor style/blink | controller only; used only for terminal query replies |
 | `PANE_SCROLL_REQUEST` | pane_id, first_doc_row, max_rows | for search/clipboard history; requires attachment to the pane's session |
 | `POLICY_REPLY` | request_id, allowed, data? | clipboard/notification confirmation |
@@ -426,6 +425,9 @@ Core ↔ worker uses the same framing with worker-specific types. Core sends:
 - `WORKER_HISTORY_REQUEST{pane_id, first, count}`;
 - `WORKER_POLICY_REPLY{request_id, allowed, data}`;
 - `WORKER_SET_INTEREST{pane_id, want_damage bool}`;
+- `WORKER_QUERY_BASELINE{pane_id, baseline}` — the controller's base colours,
+  palette and cursor defaults for query replies; sent after `WORKER_INIT` and
+  on `SET_QUERY_BASELINE`;
 - `WORKER_PREVIEW_REQUEST{pane_id, request_id, cols, rows}`;
 - `WORKER_SHUTDOWN`.
 

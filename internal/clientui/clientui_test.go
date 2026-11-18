@@ -767,7 +767,7 @@ func TestPasteTextBracketsAndCaps(t *testing.T) {
 	st.applyTopology(sampleTabs()[:1], 10)
 	p := st.activePane()
 	p.mirror.SetModes(vt.Modes{BracketedPaste: true})
-	st.pasteText(layout.Context{}, "hello world")
+	st.pasteText(layout.Context{}, "hello world", false)
 	if len(fake.sent) != 1 {
 		t.Fatalf("paste sent %d messages", len(fake.sent))
 	}
@@ -917,5 +917,79 @@ func TestVisualBellMutedAndEnabled(t *testing.T) {
 	st.handleEvent(&protocol.Event{PaneID: 1, Event: protocol.PaneEvent{Kind: protocol.EventBell}})
 	if !st.bellFlashStart.IsZero() {
 		t.Fatal("muted bell started a flash")
+	}
+}
+
+func TestScrollAnchorsWhenOutputArrives(t *testing.T) {
+	p := newPaneState(1, client.Colors{})
+	p.mirror.SetScrollback(100)
+	p.mirror.SetScrollbackTotal(100)
+	p.scrollOffset = 10
+
+	p.applyState(protocol.PaneState{Scrollback: 105, ScrollbackTotal: 105})
+	if p.scrollOffset != 15 {
+		t.Fatalf("scrollOffset = %d, want 15 (anchored to the same text)", p.scrollOffset)
+	}
+
+	// A live view stays at the bottom.
+	p.scrollOffset = 0
+	p.applyState(protocol.PaneState{Scrollback: 110, ScrollbackTotal: 110})
+	if p.scrollOffset != 0 {
+		t.Fatalf("live scrollOffset = %d, want 0", p.scrollOffset)
+	}
+}
+
+func TestEvictionClearsHistoryAndHighlights(t *testing.T) {
+	p := newPaneState(1, client.Colors{})
+	p.mirror.SetScrollback(100)
+	p.mirror.SetScrollbackTotal(100)
+	p.mirror.SetHistory(50, [][]vt.Cell{{{Rune: 'x', Width: 1}}}, []bool{false})
+	if p.mirror.ScrollbackRow(50) == nil {
+		t.Fatal("history page was not stored")
+	}
+	p.sel.Start(p.mirror.SelectionSource(""), selection.Char, selection.Point{Row: 50, Col: 0})
+	p.searchMatches = []selection.Range{{Anchor: selection.Point{Row: 50}, Focus: selection.Point{Row: 50, Col: 1}}}
+
+	p.applyState(protocol.PaneState{Scrollback: 100, ScrollbackTotal: 110}) // 10 evicted
+	if p.mirror.ScrollbackRow(50) != nil {
+		t.Fatal("stale history survived an eviction")
+	}
+	if !p.sel.Empty() || p.searchMatches != nil {
+		t.Fatalf("highlights survived an eviction: sel=%+v matches=%v", p.sel.Range, p.searchMatches)
+	}
+	if !p.viewportDirty {
+		t.Fatal("viewport not marked dirty after eviction")
+	}
+}
+
+func TestAltScreenClearsSelectionAndSearch(t *testing.T) {
+	p := newPaneState(1, client.Colors{})
+	p.sel.Start(p.mirror.SelectionSource(""), selection.Char, selection.Point{Row: 0, Col: 0})
+	p.searchMatches = []selection.Range{{}}
+	p.scrollOffset = 3
+
+	p.applyState(protocol.PaneState{Modes: vt.Modes{AlternateScreen: true}})
+	if !p.sel.Empty() || p.searchMatches != nil {
+		t.Fatalf("highlights survived the alternate screen: sel=%+v matches=%v", p.sel.Range, p.searchMatches)
+	}
+	if p.scrollOffset != 0 {
+		t.Fatalf("scrollOffset = %d, want 0 on the alternate screen", p.scrollOffset)
+	}
+}
+
+func TestPasteConfirmRules(t *testing.T) {
+	st := newClientState(&fakeConn{}, presentation.Options{PasteWarn: true})
+	if st.pasteNeedsConfirm([]byte("plain text"), false) {
+		t.Fatal("plain paste asked for confirmation")
+	}
+	if !st.pasteNeedsConfirm([]byte("plain text"), true) {
+		t.Fatal("truncated paste did not ask for confirmation")
+	}
+	if !st.pasteNeedsConfirm([]byte("a\nb"), false) {
+		t.Fatal("multiline paste did not ask for confirmation")
+	}
+	st.opts.PasteWarn = false
+	if st.pasteNeedsConfirm([]byte("a\nb"), true) {
+		t.Fatal("paste asked despite PasteWarn=false")
 	}
 }

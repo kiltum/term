@@ -68,7 +68,8 @@ const (
 	TypeSetPaneSize MessageType = 15
 	// TypePaneInput writes encoded input bytes to a pane.
 	TypePaneInput MessageType = 16
-	// TypePaneFocus reports pane focus.
+	// TypePaneFocus is reserved for wire compatibility. Focus reporting is
+	// encoded as input bytes by clients, so the core rejects this message.
 	TypePaneFocus MessageType = 17
 	// TypeSetQueryBaseline updates the controller's query baseline.
 	TypeSetQueryBaseline MessageType = 18
@@ -176,6 +177,10 @@ const (
 	TypeWorkerPreview MessageType = 82
 	// TypeWorkerProgram replaces one pane's full program-status record set.
 	TypeWorkerProgram MessageType = 83
+	// TypeWorkerQueryBaseline carries the controller's query baseline to a
+	// pane worker so terminal colour/cursor queries answer from the client's
+	// theme rather than the core's built-in defaults.
+	TypeWorkerQueryBaseline MessageType = 84
 )
 
 // messageTypeNames maps a registered type to its protocol name. It is immutable
@@ -244,6 +249,7 @@ var messageTypeNames = map[MessageType]string{
 	TypeWorkerPreviewRequest:  "WORKER_PREVIEW_REQUEST",
 	TypeWorkerPreview:         "WORKER_PREVIEW",
 	TypeWorkerProgram:         "WORKER_PROGRAM",
+	TypeWorkerQueryBaseline:   "WORKER_QUERY_BASELINE",
 }
 
 // Valid reports whether the type is registered in the protocol.

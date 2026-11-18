@@ -70,6 +70,14 @@ func (p *Pane) Size() (cols, rows int) { return p.sess.Size() }
 // Modes returns the current terminal modes.
 func (p *Pane) Modes() vt.Modes { return p.sess.Modes() }
 
+// SetQueryBaseline installs the controller's base colours, palette and cursor
+// defaults for terminal query replies. It is not an application override.
+func (p *Pane) SetQueryBaseline(fg, bg, cursor vt.Color, palette vt.Palette, style vt.CursorStyle, blink bool) {
+	p.sess.WithScreen(func(sc *vt.Screen) {
+		sc.SetQueryBaseline(fg, bg, cursor, palette, style, blink)
+	})
+}
+
 // ScrollbackLen returns retained scrollback rows.
 func (p *Pane) ScrollbackLen() int { return p.sess.ScrollbackLen() }
 

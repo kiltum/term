@@ -1,12 +1,14 @@
 package server
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/kiltum/term/internal/client"
+	"github.com/kiltum/term/internal/core"
 	"github.com/kiltum/term/internal/protocol"
 )
 
@@ -255,5 +257,130 @@ func TestCreateTabAndSetActiveTab(t *testing.T) {
 	topo, ok = msg.(*protocol.Topology)
 	if !ok || topo.ActiveTab != first {
 		t.Fatalf("active tab = %+v", msg)
+	}
+}
+
+func TestCreateSessionRollsBackOnWorkerFailure(t *testing.T) {
+	path := shortSocket(t)
+	s, err := Start(Options{
+		Path:        path,
+		CoreVersion: "test",
+		NewWorker: func(protocol.PaneID, protocol.GridSize, protocol.CellSize, protocol.WorkerSessionConfig) (Worker, error) {
+			return nil, errors.New("spawn failed")
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+	c := dialTest(t, path)
+	if err := c.Send(&protocol.CreateSession{Name: "ghost", Grid: protocol.GridSize{Cols: 80, Rows: 24}}); err != nil {
+		t.Fatal(err)
+	}
+	msg, err := c.Read()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := msg.(*protocol.Error); !ok {
+		t.Fatalf("create reply = %+v, want ERROR", msg)
+	}
+	if n := s.Workspace().SessionCount(); n != 0 {
+		t.Fatalf("sessions = %d, want 0 after a failed spawn", n)
+	}
+}
+
+func TestSessionCloseReportsWorkingDirectory(t *testing.T) {
+	var got string
+	path := shortSocket(t)
+	s, err := Start(Options{
+		Path:         path,
+		CoreVersion:  "test",
+		OnSessionDir: func(dir string) { got = dir },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+	c := dialTest(t, path)
+	if err := c.Send(&protocol.CreateSession{Name: "work", Grid: protocol.GridSize{Cols: 80, Rows: 24}}); err != nil {
+		t.Fatal(err)
+	}
+	msg, err := c.Read()
+	if err != nil {
+		t.Fatal(err)
+	}
+	att, ok := msg.(*protocol.Attached)
+	if !ok || len(att.PaneIDs) != 1 {
+		t.Fatalf("attached = %+v", msg)
+	}
+	if err := s.Workspace().SetPaneCWD(core.PaneID(att.PaneIDs[0]), "/tmp/work"); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Send(&protocol.ClosePane{PaneID: att.PaneIDs[0]}); err != nil {
+		t.Fatal(err)
+	}
+	for {
+		msg, err := c.Read()
+		if err != nil {
+			break
+		}
+		if _, ok := msg.(*protocol.SessionClosed); ok {
+			break
+		}
+	}
+	if got != "/tmp/work" {
+		t.Fatalf("reported directory = %q, want /tmp/work", got)
+	}
+}
+
+func TestSplitDepthCap(t *testing.T) {
+	_, path := startTestServer(t)
+	c := dialTest(t, path)
+	if err := c.Send(&protocol.CreateSession{Name: "deep", Grid: protocol.GridSize{Cols: 80, Rows: 24}}); err != nil {
+		t.Fatal(err)
+	}
+	msg, err := c.Read()
+	if err != nil {
+		t.Fatal(err)
+	}
+	att, ok := msg.(*protocol.Attached)
+	if !ok || len(att.PaneIDs) != 1 {
+		t.Fatalf("attached = %+v", msg)
+	}
+	pane := att.PaneIDs[0]
+	for i := 0; i < protocol.MaxTopologyDepth-1; i++ {
+		if err := c.Send(&protocol.SplitPane{PaneID: pane, Direction: protocol.SplitRight}); err != nil {
+			t.Fatal(err)
+		}
+		msg, err := c.Read()
+		if err != nil {
+			t.Fatalf("split %d: %v", i, err)
+		}
+		if _, ok := msg.(*protocol.Topology); !ok {
+			t.Fatalf("split %d reply = %+v", i, msg)
+		}
+	}
+	if err := c.Send(&protocol.SplitPane{PaneID: pane, Direction: protocol.SplitRight}); err != nil {
+		t.Fatal(err)
+	}
+	msg, err = c.Read()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := msg.(*protocol.Error); !ok {
+		t.Fatalf("over-deep split reply = %+v, want ERROR", msg)
+	}
+}
+
+func TestWorkerConfigWithCWD(t *testing.T) {
+	base := protocol.WorkerSessionConfig{Dir: "/base"}
+	if got := workerConfigWithCWD(base, "/tmp/current"); got.Dir != "/tmp/current" {
+		t.Fatalf("absolute cwd = %q, want /tmp/current", got.Dir)
+	}
+	if got := workerConfigWithCWD(base, "relative"); got.Dir != "/base" {
+		t.Fatalf("relative cwd = %q, want /base", got.Dir)
+	}
+	if got := workerConfigWithCWD(base, ""); got.Dir != "/base" {
+		t.Fatalf("empty cwd = %q, want /base", got.Dir)
 	}
 }

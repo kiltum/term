@@ -28,6 +28,13 @@ type Options struct {
 	CoreVersion string
 	// Session is the session/worker configuration passed to new panes.
 	Session protocol.WorkerSessionConfig
+	// DefaultDir, when set, supplies the working directory for a session whose
+	// config leaves it empty. It is called per session so the core can pick up
+	// the last directory saved by an earlier run.
+	DefaultDir func() string
+	// OnSessionDir is called with the last known working directory when a
+	// session is removed, so the core can persist it.
+	OnSessionDir func(dir string)
 	// NewWorker starts one pane worker. Nil leaves panes in the starting state
 	// (used by headless topology tests and before the production factory is
 	// wired).
@@ -64,6 +71,9 @@ type Server struct {
 	// sessionConfigs holds a per-session worker config created through
 	// CREATE_SESSION_EX; sessions without an entry use opts.Session.
 	sessionConfigs map[core.SessionID]protocol.WorkerSessionConfig
+	// baselines holds the controller's query baseline per session so workers
+	// can answer colour and cursor queries from the client's theme.
+	baselines map[core.SessionID]protocol.QueryBaseline
 }
 
 // Start acquires the runtime lock, creates the Unix listener and begins
@@ -105,6 +115,7 @@ func Start(opts Options) (*Server, error) {
 		programSeq:     make(map[core.PaneID]uint64),
 		paneMeta:       make(map[core.PaneID]paneMeta),
 		sessionConfigs: make(map[core.SessionID]protocol.WorkerSessionConfig),
+		baselines:      make(map[core.SessionID]protocol.QueryBaseline),
 	}
 	go s.acceptLoop()
 	return s, nil
@@ -407,6 +418,14 @@ func (s *Server) dropConn(c *clientConn) {
 		if err := s.ws.DetachClient(coreID); err != nil {
 			slog.Debug("core detach client", "err", err)
 		}
+		// An explicit DETACH turns damage interest off; a dropped connection
+		// must do the same when it was the session's last client, or the
+		// worker keeps streaming rows for a session nobody is watching.
+		if info, ok := s.ws.Session(core.SessionID(sid)); ok && len(info.Clients) == 0 {
+			for _, pane := range panesOfSession(s, sid) {
+				_ = s.sendWorker(pane, &protocol.WorkerSetInterest{PaneID: protocol.PaneID(pane), WantDamage: false})
+			}
+		}
 	}
 	_ = c.nc.Close()
 }
@@ -479,8 +498,6 @@ func (c *clientConn) handle(msg protocol.Message) error {
 			return err
 		}
 		return s.sendWorker(core.PaneID(m.PaneID), &protocol.WorkerInput{PaneID: m.PaneID, Data: m.Data})
-	case *protocol.PaneFocus:
-		return nil
 	case *protocol.Shutdown:
 		if err := c.ensureController(); err != nil {
 			return err
@@ -488,7 +505,15 @@ func (c *clientConn) handle(msg protocol.Message) error {
 		go func() { _ = s.Close() }()
 		return errCloseConn
 	case *protocol.SetQueryBaseline:
-		// Query baseline belongs to the worker once it exists.
+		if err := c.ensureController(); err != nil {
+			return err
+		}
+		sid := c.sessionID()
+		if sid == 0 {
+			return notAttached()
+		}
+		s.setQueryBaseline(core.SessionID(sid), m.Baseline)
+		s.sendBaselineToSession(core.SessionID(sid))
 		return nil
 	case *protocol.PaneScrollRequest:
 		return c.scrollRequest(m)
@@ -512,6 +537,9 @@ func (c *clientConn) createSessionEx(m *protocol.CreateSessionEx) error {
 // remembered so later tabs and splits in the same session match.
 func (c *clientConn) createSessionWith(name string, grid protocol.GridSize, cell protocol.CellSize, cfg *protocol.WorkerSessionConfig) error {
 	s := c.s
+	if len(s.ws.Sessions()) >= protocol.MaxSessions {
+		return &protocol.Error{Code: protocol.CodeBadRequest, Message: "too many sessions"}
+	}
 	name = strings.TrimSpace(policy.SanitizeText(name, metaNameRunes))
 	if name == "" {
 		name = "term"
@@ -523,14 +551,26 @@ func (c *clientConn) createSessionWith(name string, grid protocol.GridSize, cell
 	}
 	coreID, err := s.ws.AttachClient(sid, c.hello.ClientName, modeToCore(c.hello.AttachMode))
 	if err != nil {
+		_ = s.ws.CloseSession(sid)
 		return err
 	}
 	c.setAttachment(protocol.SessionID(sid), coreID, c.hello.AttachMode)
 	resolved := s.resolveSessionConfig(cfg)
+	if resolved.Dir == "" && s.opts.DefaultDir != nil {
+		resolved.Dir = s.opts.DefaultDir()
+	}
 	s.mu.Lock()
 	s.sessionConfigs[sid] = resolved
 	s.mu.Unlock()
+	if c.hello.QueryBaseline != nil {
+		s.setQueryBaseline(sid, *c.hello.QueryBaseline)
+	}
 	if err := s.startWorker(pid, grid, cell, resolved); err != nil {
+		// A pane that never got a worker keeps a session alive forever. Undo
+		// the whole create so a failed spawn leaves no ghost session.
+		_ = s.ws.CloseSession(sid)
+		s.forgetSessionConfig(sid)
+		c.setAttachment(0, 0, c.hello.AttachMode)
 		return err
 	}
 	info, ok := s.ws.Session(sid)
@@ -581,7 +621,36 @@ func (s *Server) workerConfigFor(sid core.SessionID) protocol.WorkerSessionConfi
 func (s *Server) forgetSessionConfig(sid core.SessionID) {
 	s.mu.Lock()
 	delete(s.sessionConfigs, sid)
+	delete(s.baselines, sid)
 	s.mu.Unlock()
+}
+
+// setQueryBaseline records the controller's baseline for one session.
+func (s *Server) setQueryBaseline(sid core.SessionID, b protocol.QueryBaseline) {
+	s.mu.Lock()
+	s.baselines[sid] = b
+	s.mu.Unlock()
+}
+
+// queryBaseline returns the remembered baseline for a session.
+func (s *Server) queryBaseline(sid core.SessionID) (protocol.QueryBaseline, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	b, ok := s.baselines[sid]
+	return b, ok
+}
+
+// sendBaselineToSession pushes the remembered baseline to every pane worker.
+func (s *Server) sendBaselineToSession(sid core.SessionID) {
+	b, ok := s.queryBaseline(sid)
+	if !ok {
+		return
+	}
+	for _, pane := range panesOfSession(s, protocol.SessionID(sid)) {
+		_ = s.sendWorker(pane, &protocol.WorkerQueryBaseline{
+			PaneID: protocol.PaneID(pane), Baseline: b,
+		})
+	}
 }
 
 func (c *clientConn) attach(m *protocol.Attach) error {
@@ -593,8 +662,13 @@ func (c *clientConn) attach(m *protocol.Attach) error {
 		return err
 	}
 	c.setAttachment(m.SessionID, coreID, m.Mode)
-	for _, pane := range panesOfSession(s, protocol.SessionID(sid)) {
-		_ = s.sendWorker(pane, &protocol.WorkerSetInterest{PaneID: protocol.PaneID(pane), WantDamage: true})
+	baseline := m.QueryBaseline
+	if baseline == nil {
+		baseline = c.hello.QueryBaseline
+	}
+	if m.Mode == protocol.AttachController && baseline != nil {
+		s.setQueryBaseline(sid, *baseline)
+		s.sendBaselineToSession(sid)
 	}
 	info, ok := s.ws.Session(sid)
 	if !ok {
@@ -629,11 +703,24 @@ func (c *clientConn) createTab(m *protocol.CreateTab) error {
 	if err := c.ensureControllerSession(m.SessionID); err != nil {
 		return err
 	}
-	_, pid, err := c.s.ws.CreateTab(core.SessionID(m.SessionID))
+	sid := core.SessionID(m.SessionID)
+	info, ok := c.s.ws.Session(sid)
+	if !ok {
+		return core.ErrSessionNotFound
+	}
+	if len(info.Tabs) >= protocol.MaxTabs {
+		return &protocol.Error{Code: protocol.CodeBadRequest, Message: "too many tabs"}
+	}
+	if sessionNodes(info)+1 > protocol.MaxTopologyNodes {
+		return &protocol.Error{Code: protocol.CodeBadRequest, Message: "pane limit reached"}
+	}
+	tid, pid, err := c.s.ws.CreateTab(sid)
 	if err != nil {
 		return err
 	}
-	if err := c.s.startWorker(pid, c.hello.Grid, c.hello.CellPx, c.s.workerConfigFor(core.SessionID(m.SessionID))); err != nil {
+	cfg := workerConfigWithCWD(c.s.workerConfigFor(sid), info.CWD)
+	if err := c.s.startWorker(pid, c.hello.Grid, c.hello.CellPx, cfg); err != nil {
+		_, _ = c.s.ws.CloseTab(tid)
 		return err
 	}
 	return c.broadcastTopology(m.SessionID)
@@ -644,6 +731,13 @@ func (c *clientConn) splitPane(m *protocol.SplitPane) error {
 	if err != nil {
 		return err
 	}
+	sess, ok := c.s.ws.Session(info.SessionID)
+	if !ok {
+		return core.ErrSessionNotFound
+	}
+	if err := splitLimits(sess, info.TabID); err != nil {
+		return err
+	}
 	dir := core.SplitRight
 	if m.Direction == protocol.SplitDown {
 		dir = core.SplitDown
@@ -652,10 +746,45 @@ func (c *clientConn) splitPane(m *protocol.SplitPane) error {
 	if err != nil {
 		return err
 	}
-	if err := c.s.startWorker(pid, c.hello.Grid, c.hello.CellPx, c.s.workerConfigFor(info.SessionID)); err != nil {
+	cfg := workerConfigWithCWD(c.s.workerConfigFor(info.SessionID), info.CWD)
+	if err := c.s.startWorker(pid, c.hello.Grid, c.hello.CellPx, cfg); err != nil {
+		_, _ = c.s.ws.ClosePane(pid)
 		return err
 	}
 	return c.broadcastTopology(protocol.SessionID(info.SessionID))
+}
+
+// workerConfigWithCWD makes a new tab or split start where the focused pane
+// currently is. Only an absolute path (as reported by OSC 7) is used; anything
+// else keeps the session's configured directory.
+func workerConfigWithCWD(cfg protocol.WorkerSessionConfig, cwd string) protocol.WorkerSessionConfig {
+	if cwd != "" && filepath.IsAbs(cwd) {
+		cfg.Dir = cwd
+	}
+	return cfg
+}
+
+// splitLimits rejects a split that the topology encoder could not serialize.
+// Exceeding the wire limits would make the whole session un-attachable.
+func splitLimits(info core.SessionInfo, tabID core.TabID) error {
+	for _, tab := range info.Tabs {
+		if tab.ID == tabID && layoutDepth(tab.Root) >= protocol.MaxTopologyDepth {
+			return &protocol.Error{Code: protocol.CodeBadRequest, Message: "split depth limit reached"}
+		}
+	}
+	if sessionNodes(info)+2 > protocol.MaxTopologyNodes {
+		return &protocol.Error{Code: protocol.CodeBadRequest, Message: "pane limit reached"}
+	}
+	return nil
+}
+
+// sessionNodes counts the topology nodes of every tab in a session.
+func sessionNodes(info core.SessionInfo) int {
+	nodes := 0
+	for _, tab := range info.Tabs {
+		nodes += layoutNodes(tab.Root)
+	}
+	return nodes
 }
 
 func (c *clientConn) closePane(m *protocol.ClosePane) error {
@@ -664,6 +793,7 @@ func (c *clientConn) closePane(m *protocol.ClosePane) error {
 		return err
 	}
 	sid := protocol.SessionID(info.SessionID)
+	cwd := c.s.sessionCWD(core.SessionID(sid))
 	c.s.stopWorker(core.PaneID(m.PaneID))
 	closed, err := c.s.ws.ClosePane(core.PaneID(m.PaneID))
 	if err != nil {
@@ -671,6 +801,7 @@ func (c *clientConn) closePane(m *protocol.ClosePane) error {
 	}
 	if closed {
 		c.s.forgetSessionConfig(core.SessionID(sid))
+		c.s.reportSessionDir(cwd)
 		c.sessionClosed(sid)
 		c.maybeExit()
 		return nil
@@ -684,6 +815,7 @@ func (c *clientConn) closeTab(m *protocol.CloseTab) error {
 		return err
 	}
 	sid := protocol.SessionID(info.SessionID)
+	cwd := c.s.sessionCWD(core.SessionID(sid))
 	for _, pid := range info.Root.Panes() {
 		c.s.stopWorker(pid)
 	}
@@ -693,11 +825,28 @@ func (c *clientConn) closeTab(m *protocol.CloseTab) error {
 	}
 	if closed {
 		c.s.forgetSessionConfig(core.SessionID(sid))
+		c.s.reportSessionDir(cwd)
 		c.sessionClosed(sid)
 		c.maybeExit()
 		return nil
 	}
 	return c.broadcastTopology(sid)
+}
+
+// sessionCWD returns the cached working directory of a session's active pane.
+func (s *Server) sessionCWD(sid core.SessionID) string {
+	if info, ok := s.ws.Session(sid); ok {
+		return info.CWD
+	}
+	return ""
+}
+
+// reportSessionDir hands a closed session's last directory to the launcher so
+// it can persist it as the seed for the next session.
+func (s *Server) reportSessionDir(dir string) {
+	if s.opts.OnSessionDir != nil && dir != "" {
+		s.opts.OnSessionDir(dir)
+	}
 }
 
 func (c *clientConn) setController(m *protocol.SetController) error {

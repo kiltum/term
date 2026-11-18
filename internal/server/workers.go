@@ -65,6 +65,13 @@ func (s *Server) startWorker(pane core.PaneID, grid protocol.GridSize, cell prot
 		_ = worker.Close()
 		return err
 	}
+	if info, ok := s.ws.Pane(pane); ok {
+		if baseline, ok := s.queryBaseline(info.SessionID); ok {
+			_ = worker.Send(&protocol.WorkerQueryBaseline{
+				PaneID: protocol.PaneID(pane), Baseline: baseline,
+			})
+		}
+	}
 	go s.readWorker(slot)
 	return nil
 }
@@ -207,6 +214,7 @@ func (s *Server) closePaneAfterExit(pane core.PaneID) {
 		return
 	}
 	sid := protocol.SessionID(info.SessionID)
+	cwd := s.sessionCWD(core.SessionID(sid))
 	s.stopWorker(pane)
 	closed, err := s.ws.ClosePane(pane)
 	if err != nil {
@@ -215,6 +223,7 @@ func (s *Server) closePaneAfterExit(pane core.PaneID) {
 	}
 	if closed {
 		s.forgetSessionConfig(core.SessionID(sid))
+		s.reportSessionDir(cwd)
 		s.broadcastSessionClosed(sid)
 		if s.ws.Empty() {
 			go func() { _ = s.Close() }()

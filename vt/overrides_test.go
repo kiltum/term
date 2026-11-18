@@ -78,3 +78,46 @@ func TestCursorOverrides(t *testing.T) {
 		t.Fatalf("DECSTR kept the cursor override: %+v", got)
 	}
 }
+
+func TestQueryBaselineAnswersUnsetEntries(t *testing.T) {
+	s := New(10, 3)
+	var pal Palette
+	pal[1] = RGBColor(0x01, 0x02, 0x03)
+	s.SetQueryBaseline(
+		RGBColor(0x11, 0x22, 0x33), RGBColor(0x44, 0x55, 0x66), RGBColor(0x77, 0x88, 0x99),
+		pal, CursorBar, true,
+	)
+	if got := s.ColorOverrides(); got.HasFG || got.HasBG || got.HasCursor || got.PaletteSet[1] {
+		t.Fatalf("baseline marked as an application override: %+v", got)
+	}
+	if got := s.CursorOverrides(); got.HasStyle || got.HasBlink {
+		t.Fatalf("baseline cursor marked as an application override: %+v", got)
+	}
+
+	reply := string(s.Write([]byte("\x1b]10;?\x07\x1b]11;?\x07\x1b]4;1;?\x07")))
+	want := "\x1b]10;rgb:1111/2222/3333\x1b\\" +
+		"\x1b]11;rgb:4444/5555/6666\x1b\\" +
+		"\x1b]4;1;rgb:0101/0202/0303\x1b\\"
+	if reply != want {
+		t.Fatalf("replies = %q, want %q", reply, want)
+	}
+
+	// An explicit application value wins over a later baseline update.
+	s.Write([]byte("\x1b]10;rgb:aa/bb/cc\x07\x1b]4;1;rgb:dd/ee/ff\x07"))
+	s.SetQueryBaseline(
+		RGBColor(1, 1, 1), RGBColor(2, 2, 2), RGBColor(3, 3, 3),
+		Palette{}, CursorBlock, false,
+	)
+	reply = string(s.Write([]byte("\x1b]10;?\x07\x1b]4;1;?\x07")))
+	want = "\x1b]10;rgb:aaaa/bbbb/cccc\x1b\\\x1b]4;1;rgb:dddd/eeee/ffff\x1b\\"
+	if reply != want {
+		t.Fatalf("override replies = %q, want %q", reply, want)
+	}
+
+	// A reset restores the baseline rather than the built-in xterm colours.
+	s.Reset()
+	reply = string(s.Write([]byte("\x1b]11;?\x07")))
+	if want := "\x1b]11;rgb:0202/0202/0202\x1b\\"; reply != want {
+		t.Fatalf("RIS reply = %q, want %q", reply, want)
+	}
+}

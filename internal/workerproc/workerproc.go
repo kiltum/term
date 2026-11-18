@@ -145,6 +145,8 @@ func Run(rw io.ReadWriter) error {
 				interest.Store(m.WantDamage)
 			case *protocol.WorkerPolicyReply:
 				// OSC 52 writes are client effects; no PTY response is needed.
+			case *protocol.WorkerQueryBaseline:
+				p.SetQueryBaseline(queryBaselineArgs(m.Baseline))
 			case *protocol.WorkerShutdown:
 				stopWorker()
 				return
@@ -203,6 +205,25 @@ func Run(rw io.ReadWriter) error {
 			}
 		}
 	}
+}
+
+// queryBaselineArgs converts the wire baseline into the vt screen's base
+// colours, palette and cursor defaults. DECSCUSR 0 means the terminal default.
+func queryBaselineArgs(b protocol.QueryBaseline) (vt.Color, vt.Color, vt.Color, vt.Palette, vt.CursorStyle, bool) {
+	fg := vt.RGBColor(b.Foreground.R, b.Foreground.G, b.Foreground.B)
+	bg := vt.RGBColor(b.Background.R, b.Background.G, b.Background.B)
+	cursor := vt.RGBColor(b.Cursor.R, b.Cursor.G, b.Cursor.B)
+	var palette vt.Palette
+	for i, c := range b.Palette {
+		palette[i] = vt.RGBColor(c.R, c.G, c.B)
+	}
+	style := vt.CursorBlock
+	blink := false
+	if b.CursorStyle >= 1 && b.CursorStyle <= 6 {
+		style = vt.CursorStyle((b.CursorStyle - 1) / 2)
+		blink = b.CursorStyle%2 == 1
+	}
+	return fg, bg, cursor, palette, style, blink
 }
 
 // sendPrograms forwards a full record set when the pane's OSC 7501 state

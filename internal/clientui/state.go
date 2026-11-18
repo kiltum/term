@@ -307,8 +307,11 @@ func newPaneState(id protocol.PaneID, colors client.Colors) *paneState {
 }
 
 // applyFull replaces the mirror from a complete snapshot and forces a repaint.
+// The old document coordinates no longer name the same cells, so selection and
+// search results are dropped.
 func (p *paneState) applyFull(s protocol.PaneSnapshot) {
 	p.mirror.ApplyFull(s)
+	p.resetHighlights()
 	p.clampScroll()
 	p.damage = vt.Damage{Full: true}
 	p.viewportDirty = false
@@ -317,9 +320,11 @@ func (p *paneState) applyFull(s protocol.PaneSnapshot) {
 // applyDamage applies a damaged-row frame when its generation matches. The
 // rows stay as row damage so the renderer can repaint only those bands.
 func (p *paneState) applyDamage(d protocol.PaneDamage) {
+	oldTotal, oldRetained, oldAlt := p.frameState()
 	if !p.mirror.ApplyDamage(d) {
 		return
 	}
+	p.anchorScroll(oldTotal, oldRetained, oldAlt)
 	p.clampScroll()
 	if p.damage.Full {
 		return
@@ -333,10 +338,56 @@ func (p *paneState) applyDamage(d protocol.PaneDamage) {
 // modes, colors or a title change can move the cursor or alter the default
 // background, so row damage is not enough.
 func (p *paneState) applyState(s protocol.PaneState) {
+	oldTotal, oldRetained, oldAlt := p.frameState()
 	p.mirror.ApplyState(s)
+	p.anchorScroll(oldTotal, oldRetained, oldAlt)
 	p.clampScroll()
 	p.damage.Full = true
 	p.damage.Rows = nil
+}
+
+// frameState captures the document identity a frame may change.
+func (p *paneState) frameState() (total uint64, retained int, alt bool) {
+	return p.mirror.ScrollbackTotal(), p.mirror.ScrollbackLen(), p.mirror.Modes().AlternateScreen
+}
+
+// anchorScroll keeps the viewport on the same text while output grows the
+// scrollback. Offset is measured from the live bottom, so it must grow with the
+// total push count. Evictions and alternate-screen switches change document
+// identity, so cached history, selection and search are dropped.
+func (p *paneState) anchorScroll(oldTotal uint64, oldRetained int, oldAlt bool) {
+	total := p.mirror.ScrollbackTotal()
+	retained := p.mirror.ScrollbackLen()
+	if evicted := (int64(total) - int64(retained)) - (int64(oldTotal) - int64(oldRetained)); evicted > 0 {
+		p.mirror.ClearHistory()
+		p.resetHighlights()
+		p.viewportDirty = true
+	}
+	if p.scrollOffset > 0 && total > oldTotal {
+		p.scrollOffset += int(total - oldTotal)
+		if limit := p.mirror.ScrollbackLen(); p.scrollOffset > limit {
+			p.scrollOffset = limit
+		}
+		p.viewportDirty = true
+	}
+	if p.mirror.Modes().AlternateScreen != oldAlt {
+		p.resetHighlights()
+		p.scrollOffset = 0
+		p.viewportDirty = true
+	}
+}
+
+// resetHighlights drops selection and search results tied to document rows
+// that no longer name the same cells, and forgets any pending history page.
+func (p *paneState) resetHighlights() {
+	p.sel.Clear()
+	p.selSelecting = false
+	p.historyRequested = historyNone
+	p.searchQuery = ""
+	p.searchMatches = nil
+	p.searchIndex = 0
+	p.searchLoading = false
+	p.searchRequested = historyNone
 }
 
 // applyHistory installs a scrollback page and repaints the viewport, which may
@@ -554,6 +605,12 @@ func (st *clientState) applyPresentation(opts presentation.Options) {
 	st.publishChordBindings()
 	st.colorGlyph = makeColorGlyph(opts)
 	st.colors = baseColors(opts)
+	// Terminal colour/cursor queries answer from the controller's theme, so
+	// the core must learn the reloaded baseline.
+	if st.conn != nil && st.session != 0 {
+		baseline := queryBaseline(opts)
+		st.send(&protocol.SetQueryBaseline{Baseline: baseline})
+	}
 	st.selectionColor = selectionNRGBA(opts.SelectionColor)
 	st.bgCache = nil
 	st.tabBar = tabBarCache{}

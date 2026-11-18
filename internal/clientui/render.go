@@ -123,6 +123,12 @@ func queryBaseline(opts presentation.Options) protocol.QueryBaseline {
 		Foreground: protocol.RGB{R: fg.R, G: fg.G, B: fg.B},
 		Background: protocol.RGB{R: bg.R, G: bg.G, B: bg.B},
 		Cursor:     protocol.RGB{R: cursor.R, G: cursor.G, B: cursor.B},
+		// DECSCUSR parameter: 1/2 block, 3/4 underline, 5/6 bar; odd blinks.
+		CursorStyle: uint8(opts.CursorStyle)*2 + 1,
+		CursorBlink: opts.CursorBlink,
+	}
+	if !opts.CursorBlink {
+		q.CursorStyle++
 	}
 	for i := range palette {
 		c := palette[i]

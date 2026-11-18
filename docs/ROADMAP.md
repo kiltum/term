@@ -165,8 +165,6 @@ Design documents:
 [design/CORE-PROTOCOL.md](design/CORE-PROTOCOL.md),
 [design/CONFIG.md](design/CONFIG.md),
 [adr/0015-process-architecture.md](adr/0015-process-architecture.md).
-The v1 implementation is preserved in
-[archive/ARCHITECTURE-v1-in-process.md](archive/ARCHITECTURE-v1-in-process.md).
 
 - [x] Draft ADR 0015, target architecture, protocol and config-ownership docs;
   archive the v1 architecture reference.

@@ -223,6 +223,29 @@ func TestDecodeAttachInvalidMode(t *testing.T) {
 	}
 }
 
+func TestDecodeGridBounds(t *testing.T) {
+	cases := []struct {
+		name string
+		msg  Message
+	}{
+		{"create cols", &CreateSession{Name: "x", Grid: GridSize{Cols: MaxGridCols + 1, Rows: 24}}},
+		{"create rows", &CreateSession{Name: "x", Grid: GridSize{Cols: 80, Rows: MaxGridRows + 1}}},
+		{"create ex cols", &CreateSessionEx{Name: "x", Grid: GridSize{Cols: MaxGridCols + 1, Rows: 24}}},
+		{"attach rows", &Attach{SessionID: 1, Mode: AttachController, Grid: GridSize{Cols: 80, Rows: MaxGridRows + 1}}},
+	}
+	for _, test := range cases {
+		t.Run(test.name, func(t *testing.T) {
+			payload, err := test.msg.Encode()
+			if err != nil {
+				t.Fatalf("Encode: %v", err)
+			}
+			if _, err := DecodeMessage(test.msg.Type(), payload); !errors.Is(err, ErrInvalidPayload) {
+				t.Fatalf("error = %v, want ErrInvalidPayload", err)
+			}
+		})
+	}
+}
+
 func TestTopologyEncodeValidation(t *testing.T) {
 	tests := []struct {
 		name string

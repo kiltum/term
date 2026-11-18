@@ -102,6 +102,11 @@ func workerMessages() []Message {
 			{ID: "build", State: vt.ProgramWorking, App: "make", Progress: 40, Msg: "Building"},
 		}},
 		&WorkerProgram{PaneID: 12, Seq: 8},
+		&WorkerQueryBaseline{PaneID: 12, Baseline: QueryBaseline{
+			Foreground: RGB{R: 1, G: 2, B: 3}, Background: RGB{R: 4, G: 5, B: 6},
+			Cursor: RGB{R: 7, G: 8, B: 9}, CursorStyle: 2, CursorBlink: true,
+		}},
+		&WorkerQueryBaseline{PaneID: 12},
 	}
 	for _, event := range sampleWorkerEvents() {
 		messages = append(messages, &WorkerEvent{PaneID: 12, Event: event})
@@ -153,6 +158,7 @@ func TestWorkerMessageTypeNumbers(t *testing.T) {
 		{TypeWorkerPreviewRequest, 81, "WORKER_PREVIEW_REQUEST"},
 		{TypeWorkerPreview, 82, "WORKER_PREVIEW"},
 		{TypeWorkerProgram, 83, "WORKER_PROGRAM"},
+		{TypeWorkerQueryBaseline, 84, "WORKER_QUERY_BASELINE"},
 	}
 	for _, test := range cases {
 		if uint8(test.messageType) != test.number {
@@ -168,7 +174,7 @@ func TestWorkerMessageTypeNumbers(t *testing.T) {
 }
 
 func TestDecodeMessageUnknownWorkerBlockTypes(t *testing.T) {
-	for _, messageType := range []MessageType{MessageType(63), MessageType(84), MessageType(0xEE)} {
+	for _, messageType := range []MessageType{MessageType(63), MessageType(85), MessageType(0xEE)} {
 		if _, err := DecodeMessage(messageType, nil); !errors.Is(err, ErrUnknownMessage) {
 			t.Fatalf("type %d: error = %v, want ErrUnknownMessage", messageType, err)
 		}

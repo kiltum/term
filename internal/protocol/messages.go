@@ -1347,6 +1347,8 @@ func DecodeMessage(messageType MessageType, payload []byte) (Message, error) {
 		return DecodeWorkerPreview(payload)
 	case TypeWorkerProgram:
 		return DecodeWorkerProgram(payload)
+	case TypeWorkerQueryBaseline:
+		return DecodeWorkerQueryBaseline(payload)
 	case TypeMovePane:
 		return nil, fmt.Errorf("%w: %s", ErrUnsupportedPayload, messageType)
 	case MessageInvalid:

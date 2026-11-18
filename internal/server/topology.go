@@ -59,6 +59,38 @@ func topologyNode(l core.Layout) protocol.TopologyNode {
 	return node
 }
 
+// layoutDepth returns the nesting depth of a split tree (a leaf is depth 1).
+func layoutDepth(l core.Layout) int {
+	if l.Leaf() {
+		return 1
+	}
+	depth := 0
+	if l.First != nil {
+		depth = layoutDepth(*l.First)
+	}
+	if l.Second != nil {
+		if d := layoutDepth(*l.Second); d > depth {
+			depth = d
+		}
+	}
+	return depth + 1
+}
+
+// layoutNodes returns the number of nodes in a split tree.
+func layoutNodes(l core.Layout) int {
+	if l.Leaf() {
+		return 1
+	}
+	nodes := 1
+	if l.First != nil {
+		nodes += layoutNodes(*l.First)
+	}
+	if l.Second != nil {
+		nodes += layoutNodes(*l.Second)
+	}
+	return nodes
+}
+
 // paneIDs collects every pane across tabs.
 func paneIDs(info core.SessionInfo) []protocol.PaneID {
 	var out []protocol.PaneID

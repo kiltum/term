@@ -117,6 +117,10 @@ type Screen struct {
 	savedMain   savedState
 	savedAlt    savedState
 	cursorStyle CursorStyle
+	// defaultCursorStyle/defaultCursorBlink are the client baseline restored by
+	// RIS/DECSTR and used for DECRQSS while no application override is set.
+	defaultCursorStyle CursorStyle
+	defaultCursorBlink bool
 
 	pen   Pen
 	modes Modes
@@ -599,6 +603,40 @@ func (s *Screen) SetDefaultColors(fg, bg, cursor Color) {
 	s.fullDirty = true
 }
 
+// SetQueryBaseline replaces the base colours, palette and cursor defaults used
+// to answer terminal queries. Entries the application set explicitly are kept;
+// everything else falls back to this client baseline, and RIS/DECSTR restore
+// it. It changes no rendered cell and is not an application override.
+func (s *Screen) SetQueryBaseline(fg, bg, cursor Color, palette Palette, style CursorStyle, blink bool) {
+	s.initialFG, s.initialBG, s.initialCursor = fg, bg, cursor
+	s.configuredPalette = palette
+	s.paletteConfigured = true
+	s.colorsConfigured = true
+	s.defaultCursorStyle = style
+	s.defaultCursorBlink = blink
+	if !s.defaultFGSet {
+		s.defaultFG = fg
+	}
+	if !s.defaultBGSet {
+		s.defaultBG = bg
+	}
+	if !s.defaultCursorSet {
+		s.defaultCursor = cursor
+	}
+	for i := range palette {
+		if !s.paletteSet[i] {
+			s.palette[i] = palette[i]
+		}
+	}
+	if !s.cursorStyleSet {
+		s.cursorStyle = style
+	}
+	if !s.cursorBlinkSet {
+		s.modes.CursorBlink = blink
+	}
+	s.fullDirty = true
+}
+
 // ConfiguredPalette returns the palette captured by SetDefaultColors, or the
 // built-in xterm palette when no theme palette has been supplied. OSC 104
 // resets entries from this table so an application's palette reset cannot
@@ -669,7 +707,8 @@ func (s *Screen) resetCommon() {
 	s.pen.Reset()
 	s.top, s.bottom = 0, s.rows-1
 	s.left, s.right = 0, s.cols-1
-	s.cursorStyle = CursorBlock
+	s.cursorStyle = s.defaultCursorStyle
+	s.modes.CursorBlink = s.defaultCursorBlink
 	s.cursorStyleSet = false
 	s.cursorBlinkSet = false
 	s.cursor.pendingWrap = false

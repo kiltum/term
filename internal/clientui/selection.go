@@ -137,8 +137,9 @@ func (st *clientState) copySelection(gtx layout.Context) {
 }
 
 // pasteText sends clipboard text to the focused pane, wrapping it when the
-// application enabled bracketed paste. The size cap is applied before sending.
-func (st *clientState) pasteText(gtx layout.Context, text string) {
+// application enabled bracketed paste. truncated reports that the clipboard was
+// larger than the size cap, so the user is told before the tail is dropped.
+func (st *clientState) pasteText(gtx layout.Context, text string, truncated bool) {
 	p := st.activePane()
 	if p == nil || text == "" {
 		return
@@ -153,8 +154,9 @@ func (st *clientState) pasteText(gtx layout.Context, text string) {
 	data := []byte(text)
 	if len(data) > limit {
 		data = data[:limit]
+		truncated = true
 	}
-	if st.opts.PasteWarn && policy.PasteNeedsWarningBytes(data) {
+	if st.pasteNeedsConfirm(data, truncated) {
 		if st.pasteBusy {
 			return
 		}
@@ -164,6 +166,9 @@ func (st *clientState) pasteText(gtx layout.Context, text string) {
 			label = "term"
 		}
 		msg := fmt.Sprintf("Paste %d bytes containing newlines or control characters?", len(data))
+		if truncated {
+			msg = fmt.Sprintf("Paste the first %d bytes? The clipboard is larger than the paste limit, so the rest will be lost.", len(data))
+		}
 		go func() {
 			ok, _ := platform.Default().Confirm(label+" — paste", msg)
 			select {
@@ -176,6 +181,12 @@ func (st *clientState) pasteText(gtx layout.Context, text string) {
 	}
 	st.deliverPaste(p, data)
 	_ = gtx
+}
+
+// pasteNeedsConfirm reports whether a paste must be confirmed. An oversize
+// paste always warns: silently dropping bytes would corrupt the input.
+func (st *clientState) pasteNeedsConfirm(data []byte, truncated bool) bool {
+	return st.opts.PasteWarn && (truncated || policy.PasteNeedsWarningBytes(data))
 }
 
 func (st *clientState) deliverPaste(p *paneState, data []byte) {

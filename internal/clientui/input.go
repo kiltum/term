@@ -360,10 +360,11 @@ func (st *clientState) processEvents(gtx layout.Context, filters []event.Filter)
 			if err != nil {
 				continue
 			}
-			if len(data) > limit {
+			truncated := len(data) > limit
+			if truncated {
 				data = data[:limit]
 			}
-			st.pasteText(gtx, string(data))
+			st.pasteText(gtx, string(data), truncated)
 		}
 	}
 	st.flushHeld(&held)

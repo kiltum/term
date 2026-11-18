@@ -21,9 +21,6 @@ after they were created.
 | [../adr/0018-program-status-and-attention.md](../adr/0018-program-status-and-attention.md) | OSC 7501 program status and the visual bell | accepted |
 | [../ROADMAP.md](../ROADMAP.md) | M6 milestones and parity gates | updated |
 
-The v1 architecture is preserved in
-[../archive/ARCHITECTURE-v1-in-process.md](../archive/ARCHITECTURE-v1-in-process.md).
-
 ## Review checklist
 
 - [ ] Core reads only session/worker configuration; it never receives client

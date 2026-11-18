@@ -19,13 +19,12 @@ worker process per pane and UI clients that render a session with their own
 fonts, theme and policy. **Read the design before touching session/UI
 ownership:**
 
-- @docs/ARCHITECTURE.md — target architecture and current client parity
-- @docs/design/CORE-PROTOCOL.md — TERM-IPC/1 wire contract
-- @docs/design/CONFIG.md — session config vs client config vs session state
-- @docs/adr/0015-process-architecture.md — decision record
-- @docs/adr/0016-agent-control-and-mcp.md — headless control/MCP
-- @docs/adr/0017-remote-attach-over-ssh.md — SSH remote attach
-- @docs/archive/ARCHITECTURE-v1-in-process.md — current v1 reference
+- `docs/ARCHITECTURE.md` — target architecture and current client parity
+- `docs/design/CORE-PROTOCOL.md` — TERM-IPC/1 wire contract
+- `docs/design/CONFIG.md` — session config vs client config vs session state
+- `docs/adr/0015-process-architecture.md` — decision record
+- `docs/adr/0016-agent-control-and-mcp.md` — headless control/MCP
+- `docs/adr/0017-remote-attach-over-ssh.md` — SSH remote attach
 
 Do not implement target-only package layouts or protocol messages as if they
 already exist. M6 changes are gated by the roadmap and parity tests. The
@@ -265,17 +264,16 @@ Run flags: `-e <command>`, `-config <path>`, `-font-size <sp>`;
 
 ## Docs
 
-- @docs/ARCHITECTURE.md — M6 target architecture (design; current v1 archived)
-- @docs/design/README.md — M6 design index and review checklist
-- @docs/design/CORE-PROTOCOL.md — core/client and core/worker protocol
-- @docs/design/CONFIG.md — config/state ownership
-- @docs/archive/ARCHITECTURE-v1-in-process.md — current v1 implementation reference
-- @docs/PROTOCOL.md — supported-sequence matrix (source of truth)
-- @docs/TESTING.md — golden/fuzz/conformance workflow
-- @docs/SECURITY.md — OSC 52/8, images, paste policy
-- @docs/reference/osc-7501-program-status.md — OSC 7501 program status spec
-- @docs/LINUX.md — Linux build dependencies, headless/Xvfb checks and gaps
-- @docs/ROADMAP.md — milestones
-- @docs/RELEASING.md — versioning, tagging and packaging
-- @docs/SMOKE.md — interactive pre-release checklist
-- @docs/adr/ — recorded decisions
+- docs/ARCHITECTURE.md — M6 target architecture
+- docs/design/README.md — M6 design index and review checklist
+- docs/design/CORE-PROTOCOL.md — core/client and core/worker protocol
+- docs/design/CONFIG.md — config/state ownership
+- docs/PROTOCOL.md — supported-sequence matrix (source of truth)
+- docs/TESTING.md — golden/fuzz/conformance workflow
+- docs/SECURITY.md — OSC 52/8, images, paste policy
+- docs/reference/osc-7501-program-status.md — OSC 7501 program status spec
+- docs/LINUX.md — Linux build dependencies, headless/Xvfb checks and gaps
+- docs/ROADMAP.md — milestones
+- docs/RELEASING.md — versioning, tagging and packaging
+- docs/SMOKE.md — interactive pre-release checklist
+- docs/adr/ — recorded decisions
