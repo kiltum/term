@@ -107,10 +107,11 @@ func Run(opts Options) error {
 	if opts.SessionID == 0 {
 		// With several sessions to choose from, let the user pick instead of
 		// silently attaching to the newest free one. One session (or none)
-		// keeps the direct attach/create path.
-		if sessions, meta, programs, err := m.listSessions(); err == nil && len(sessions) >= 2 {
-			m.openPicker(sessions, meta, programs)
-		} else if err := m.open(0, false); err != nil {
+		// keeps the direct attach/create path. The listing connection is
+		// reused for the attach: a remote listing already authenticated ssh,
+		// and a second dial would prompt again or hide the failure behind a
+		// retry.
+		if err := m.openInitial(); err != nil {
 			return err
 		}
 	} else if err := m.open(opts.SessionID, false); err != nil {
@@ -151,15 +152,45 @@ func (m *windowManager) open(sessionID protocol.SessionID, create bool) error {
 	m.mu.Unlock()
 	conn, attached, pending, err := dialAttach(m.connect, ui, sessionID, create)
 	if err != nil {
-		if sessionID == 0 && !create {
-			// A new window failing to open must not take down the process;
-			// the user still has the window that requested it.
-			slog.Warn("clientui: new window", "err", err)
-			return nil
-		}
 		return err
 	}
+	m.startAttached(conn, ui, attached, pending)
+	return nil
+}
 
+// openInitial opens the first window. It dials once, lists sessions, and
+// either shows the picker or attaches on the same authenticated connection. A
+// dial or attach failure is the startup failure, so the process exits instead
+// of sitting alive with no window.
+func (m *windowManager) openInitial() error {
+	m.mu.Lock()
+	ui := m.ui
+	m.mu.Unlock()
+	hello := clientHello(ui)
+	conn, err := m.connect(hello)
+	if err != nil {
+		return err
+	}
+	sessions := conn.HelloOK().Sessions
+	if len(sessions) >= 2 {
+		meta, _ := fetchSessionMeta(conn, pickerPreviewCols, pickerPreviewRows)
+		programs, _ := fetchSessionProgram(conn)
+		_ = conn.Close()
+		m.openPicker(sessions, meta, programs)
+		return nil
+	}
+	attached, pending, err := attachOn(conn, hello, 0, false)
+	if err != nil {
+		_ = conn.Close()
+		return err
+	}
+	m.startAttached(conn, ui, attached, pending)
+	return nil
+}
+
+// startAttached installs the connection as a window. It takes ownership of
+// conn.
+func (m *windowManager) startAttached(conn *client.Conn, ui presentation.Options, attached *protocol.Attached, pending []protocol.Message) {
 	st := newClientState(conn, ui)
 	st.connect = m.connect
 	st.quitAll = m.closeAll
@@ -175,7 +206,6 @@ func (m *windowManager) open(sessionID protocol.SessionID, create bool) error {
 
 	st.startReader(st.invalidate)
 	m.startWindow(st, ui)
-	return nil
 }
 
 // startWindow creates the Gio window and runs its event loop. The caller has
@@ -232,28 +262,6 @@ func (m *windowManager) Reload(ui presentation.Options) {
 		st.queueReload(ui)
 	}
 	slog.Info("clientui: presentation reloaded", "windows", len(m.windows))
-}
-
-// listSessions lists sessions over the manager's transport. When the core
-// supports session metadata it also fetches titles, directories and a small
-// preview for the picker; an older core simply yields a nil map.
-func (m *windowManager) listSessions() ([]protocol.SessionSummary, map[protocol.SessionID]protocol.SessionMeta, map[protocol.SessionID]protocol.SessionProgram, error) {
-	m.mu.Lock()
-	connect := m.connect
-	ui := m.ui
-	m.mu.Unlock()
-	conn, err := connect(clientHello(ui))
-	if err != nil {
-		return nil, nil, nil, err
-	}
-	defer func() { _ = conn.Close() }()
-	sessions := conn.HelloOK().Sessions
-	if sessions == nil {
-		sessions = []protocol.SessionSummary{}
-	}
-	meta, _ := fetchSessionMeta(conn, pickerPreviewCols, pickerPreviewRows)
-	programs, _ := fetchSessionProgram(conn)
-	return sessions, meta, programs, nil
 }
 
 // fetchSessionProgram asks for the program-status aggregate when the core
@@ -391,21 +399,22 @@ func clientFeatures() []protocol.Feature {
 // newest free session when sessionID is zero. With create it always starts a
 // fresh session instead. Messages that race ahead of ATTACHED are returned so
 // the caller can replay them once the topology exists.
+// attachOn attaches an already-dialed connection. The caller closes conn on
+// error.
+func attachOn(conn *client.Conn, hello protocol.Hello, sessionID protocol.SessionID, create bool) (*protocol.Attached, []protocol.Message, error) {
+	if create {
+		return createAttached(conn, hello)
+	}
+	return attachSession(conn, hello, sessionID)
+}
+
 func dialAttach(connect connectFunc, uio presentation.Options, sessionID protocol.SessionID, create bool) (*client.Conn, *protocol.Attached, []protocol.Message, error) {
 	hello := clientHello(uio)
 	conn, err := connect(hello)
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	if create {
-		attached, pending, err := createAttached(conn, hello)
-		if err != nil {
-			_ = conn.Close()
-			return nil, nil, nil, err
-		}
-		return conn, attached, pending, nil
-	}
-	attached, pending, err := attachSession(conn, hello, sessionID)
+	attached, pending, err := attachOn(conn, hello, sessionID, create)
 	if err != nil {
 		_ = conn.Close()
 		return nil, nil, nil, err

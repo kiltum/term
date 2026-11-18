@@ -79,6 +79,17 @@ func hasControllingTTY() bool {
 	return true
 }
 
+// authFailure reports whether ssh's stderr describes an authentication or
+// host-key problem rather than, say, a missing remote command.
+func authFailure(stderr string) bool {
+	for _, marker := range []string{"Permission denied", "Authentication failed", "Host key verification failed"} {
+		if strings.Contains(stderr, marker) {
+			return true
+		}
+	}
+	return false
+}
+
 // connectionArgs builds the ssh arguments that do not depend on the remote
 // command. prompts controls BatchMode.
 func connectionArgs(target Target, prompts bool) []string {
@@ -153,14 +164,16 @@ func Open(ctx context.Context, target Target) (io.ReadWriteCloser, error) {
 		_ = cmd.Process.Kill()
 		_ = cmd.Wait()
 		detail := strings.TrimSpace(policy.SanitizeText(stderr.String(), 512))
-		if !prompts {
-			// No controlling terminal: ssh could not show its password,
-			// one-time-code or host-key prompts. Say so instead of leaving a
-			// bare "Permission denied".
+		// No controlling terminal: ssh could not show its password,
+		// one-time-code or host-key prompts. Explain that instead of leaving a
+		// bare "Permission denied" — but only when the failure looks like
+		// authentication, not e.g. a missing remote binary.
+		if !prompts && (detail == "" || authFailure(detail)) {
+			const hint = "no terminal for ssh prompts; use a key or ssh-agent, or run from a terminal"
 			if detail != "" {
-				detail += " (no terminal for ssh prompts; use a key or ssh-agent, or run from a terminal)"
+				detail += " (" + hint + ")"
 			} else {
-				detail = "no terminal for ssh prompts; use a key or ssh-agent, or run from a terminal"
+				detail = hint
 			}
 		}
 		if detail != "" {

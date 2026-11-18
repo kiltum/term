@@ -62,3 +62,18 @@ func TestConnectionArgsBatchMode(t *testing.T) {
 		t.Fatalf("non-interactive args lack BatchMode: %v", noPrompts)
 	}
 }
+
+func TestAuthFailureDetection(t *testing.T) {
+	cases := map[string]bool{
+		"user@host: Permission denied (publickey,password).": true,
+		"Authentication failed.":                             true,
+		"Host key verification failed.":                      true,
+		"bash: line 1: term-headless: command not found":     false,
+		"ssh: connect to host x port 22: Connection refused": false,
+	}
+	for stderr, want := range cases {
+		if got := authFailure(stderr); got != want {
+			t.Fatalf("authFailure(%q) = %v, want %v", stderr, got, want)
+		}
+	}
+}

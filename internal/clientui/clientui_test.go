@@ -1,6 +1,7 @@
 package clientui
 
 import (
+	"errors"
 	"image"
 	"io"
 	"reflect"
@@ -1050,5 +1051,29 @@ func TestPasteLargerThanFrameIsChunked(t *testing.T) {
 		if i > 0 && strings.Contains(data, "\x1b[200~") {
 			t.Fatalf("chunk %d reopens the paste stream", i)
 		}
+	}
+}
+
+// TestRunFailsWhenFirstWindowCannotConnect pins the startup failure path: when
+// the first connection fails (bad ssh auth, missing remote binary, wedged
+// core), Run must return the error so the process exits instead of staying
+// alive with no window.
+func TestRunFailsWhenFirstWindowCannotConnect(t *testing.T) {
+	done := make(chan error, 1)
+	go func() {
+		done <- Run(Options{
+			UI: presentation.Options{},
+			Connect: func(protocol.Hello) (*client.Conn, error) {
+				return nil, errors.New("remote: ssh closed before the remote proxy started")
+			},
+		})
+	}()
+	select {
+	case err := <-done:
+		if err == nil || !strings.Contains(err.Error(), "ssh closed") {
+			t.Fatalf("Run error = %v, want the connect failure", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Run did not return after the first connection failed")
 	}
 }
