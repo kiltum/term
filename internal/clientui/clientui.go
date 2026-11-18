@@ -218,22 +218,20 @@ func (m *windowManager) startWindow(st *clientState, ui presentation.Options) {
 }
 
 // Reload replaces the presentation settings of every window. The core and its
-// sessions are untouched.
+// sessions are untouched. The whole body runs under the manager lock: two
+// concurrent reloads (watcher + cmd+alt+r) must not interleave their
+// per-window queues, or a window can end up applying the older options.
 func (m *windowManager) Reload(ui presentation.Options) {
 	ui = normalizeOptions(ui)
 	m.mu.Lock()
+	defer m.mu.Unlock()
 	// Keep the in-process new-window action, not a stale config copy.
 	ui.NewWindow = m.ui.NewWindow
 	m.ui = ui
-	states := make([]*clientState, 0, len(m.windows))
 	for st := range m.windows {
-		states = append(states, st)
-	}
-	m.mu.Unlock()
-	for _, st := range states {
 		st.queueReload(ui)
 	}
-	slog.Info("clientui: presentation reloaded", "windows", len(states))
+	slog.Info("clientui: presentation reloaded", "windows", len(m.windows))
 }
 
 // listSessions lists sessions over the manager's transport. When the core

@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"gioui.org/io/clipboard"
 	"gioui.org/layout"
@@ -139,6 +140,28 @@ func (st *clientState) copySelection(gtx layout.Context) {
 // pasteText sends clipboard text to the focused pane, wrapping it when the
 // application enabled bracketed paste. truncated reports that the clipboard was
 // larger than the size cap, so the user is told before the tail is dropped.
+// pasteMaxWireChunk keeps each PaneInput frame comfortably under the 36 MiB
+// wire frame cap. Chunks are delivered in order, so the PTY sees one stream.
+const pasteMaxWireChunk = 8 << 20
+
+// truncateUTF8 cuts data to at most limit bytes without splitting a UTF-8
+// rune, so a capped paste cannot glue the bracketed-paste end marker onto a
+// broken character.
+func truncateUTF8(data []byte, limit int) []byte {
+	if len(data) <= limit {
+		return data
+	}
+	data = data[:limit]
+	for len(data) > 0 {
+		r, size := utf8.DecodeLastRune(data)
+		if r != utf8.RuneError || size > 1 {
+			break // last rune is complete
+		}
+		data = data[:len(data)-1] // drop the incomplete tail byte by byte
+	}
+	return data
+}
+
 func (st *clientState) pasteText(gtx layout.Context, text string, truncated bool) {
 	p := st.activePane()
 	if p == nil || text == "" {
@@ -153,66 +176,98 @@ func (st *clientState) pasteText(gtx layout.Context, text string, truncated bool
 	}
 	data := []byte(text)
 	if len(data) > limit {
-		data = data[:limit]
 		truncated = true
+		data = truncateUTF8(data, limit)
 	}
-	if st.pasteNeedsConfirm(data, truncated) {
-		if st.pasteBusy {
-			return
-		}
-		st.pasteBusy = true
-		label := st.opts.SessionLabel
-		if label == "" {
-			label = "term"
-		}
-		msg := fmt.Sprintf("Paste %d bytes containing newlines or control characters?", len(data))
-		if truncated {
-			msg = fmt.Sprintf("Paste the first %d bytes? The clipboard is larger than the paste limit, so the rest will be lost.", len(data))
-		}
-		go func() {
-			ok, _ := platform.Default().Confirm(label+" — paste", msg)
-			select {
-			case st.pasteCh <- pasteDecision{pane: p.id, data: data, allow: ok}:
-			case <-st.done:
-			}
-			st.frameInvalidate()
-		}()
+	st.deliverPaste(p, data, truncated)
+	_ = gtx
+}
+
+// deliverPaste writes paste bytes to the pane in bounded chunks. A paste
+// larger than one frame must not be dropped silently: the connection writer
+// serializes frames in order, so the child sees a single stream.
+func (st *clientState) deliverPaste(p *paneState, data []byte, truncated bool) {
+	if p == nil || len(data) == 0 {
 		return
 	}
-	st.deliverPaste(p, data)
-	_ = gtx
+	if st.pasteNeedsConfirm(data, truncated) {
+		st.queuePasteAsk(p, data)
+		return
+	}
+	st.writePaste(p, data)
+}
+
+func (st *clientState) writePaste(p *paneState, data []byte) {
+	bracketed := p.mirror.Modes().BracketedPaste
+	for off := 0; off < len(data); off += pasteMaxWireChunk {
+		end := min(off+pasteMaxWireChunk, len(data))
+		chunk := data[off:end]
+		if off == 0 && bracketed {
+			chunk = append([]byte("\x1b[200~"), chunk...)
+		}
+		if end == len(data) && bracketed {
+			chunk = append(chunk, "\x1b[201~"...)
+		}
+		st.noteUserInput(p)
+		st.sendToPane(p, chunk)
+	}
+}
+
+// queuePasteAsk remembers the newest unconfirmed paste and shows one confirm
+// dialog at a time; a second paste while a dialog is open replaces the older
+// pending ask instead of being discarded.
+func (st *clientState) queuePasteAsk(p *paneState, data []byte) {
+	st.pasteAsk = &pasteAsk{pane: p.id, data: data}
+	if st.pasteBusy {
+		return
+	}
+	st.startPasteAsk()
+}
+
+func (st *clientState) startPasteAsk() {
+	ask := st.pasteAsk
+	if ask == nil {
+		return
+	}
+	st.pasteBusy = true
+	st.pasteAsk = nil
+	label := st.opts.SessionLabel
+	if label == "" {
+		label = "term"
+	}
+	msg := fmt.Sprintf("Paste %d bytes containing newlines or control characters?", len(ask.data))
+	go func() {
+		ok, _ := platform.Default().Confirm(label+" — paste", msg)
+		select {
+		case st.pasteCh <- pasteDecision{pane: ask.pane, data: ask.data, allow: ok}:
+		case <-st.done:
+		}
+		st.frameInvalidate()
+	}()
+}
+
+// pollPasteAsk applies a finished paste decision and, when another paste was
+// queued while the dialog was open, starts its dialog next.
+func (st *clientState) pollPasteAsk() {
+	select {
+	case d := <-st.pasteCh:
+		st.pasteBusy = false
+		if d.allow {
+			if p := st.panes[d.pane]; p != nil {
+				st.writePaste(p, d.data)
+			}
+		}
+		if st.pasteAsk != nil {
+			st.startPasteAsk()
+		}
+	default:
+	}
 }
 
 // pasteNeedsConfirm reports whether a paste must be confirmed. An oversize
 // paste always warns: silently dropping bytes would corrupt the input.
 func (st *clientState) pasteNeedsConfirm(data []byte, truncated bool) bool {
 	return st.opts.PasteWarn && (truncated || policy.PasteNeedsWarningBytes(data))
-}
-
-func (st *clientState) deliverPaste(p *paneState, data []byte) {
-	if p == nil || len(data) == 0 {
-		return
-	}
-	if p.mirror.Modes().BracketedPaste {
-		buf := make([]byte, 0, len(data)+12)
-		buf = append(buf, "\x1b[200~"...)
-		buf = append(buf, data...)
-		buf = append(buf, "\x1b[201~"...)
-		data = buf
-	}
-	st.noteUserInput(p)
-	st.sendToPane(p, data)
-}
-
-func (st *clientState) pollPasteAsk() {
-	select {
-	case d := <-st.pasteCh:
-		st.pasteBusy = false
-		if d.allow {
-			st.deliverPaste(st.panes[d.pane], d.data)
-		}
-	default:
-	}
 }
 
 func abs(v int) int {

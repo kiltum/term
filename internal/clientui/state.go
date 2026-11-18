@@ -275,6 +275,12 @@ type pasteDecision struct {
 	allow bool
 }
 
+// pasteAsk is an unconfirmed paste waiting for its dialog turn.
+type pasteAsk struct {
+	pane protocol.PaneID
+	data []byte
+}
+
 // imagePlacement is one decoded inline image. row is monotonic (scrollback
 // pushes plus the cursor row when the placement arrived).
 type imagePlacement struct {
@@ -484,6 +490,7 @@ type clientState struct {
 	searchPromptBusy bool
 	pasteCh          chan pasteDecision
 	pasteBusy        bool
+	pasteAsk         *pasteAsk
 
 	tabBarH         int
 	tabScroll       int

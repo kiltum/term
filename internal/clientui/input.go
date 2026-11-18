@@ -362,7 +362,7 @@ func (st *clientState) processEvents(gtx layout.Context, filters []event.Filter)
 			}
 			truncated := len(data) > limit
 			if truncated {
-				data = data[:limit]
+				data = truncateUTF8(data, limit)
 			}
 			st.pasteText(gtx, string(data), truncated)
 		}

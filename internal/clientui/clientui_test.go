@@ -4,8 +4,10 @@ import (
 	"image"
 	"io"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/kiltum/term/internal/selection"
 
@@ -867,7 +869,7 @@ func TestUserInputReturnsToLiveView(t *testing.T) {
 	// Paste behaves like typing.
 	p.scrollOffset = 2
 	p.viewportDirty = false
-	st.deliverPaste(p, []byte("hi"))
+	st.deliverPaste(p, []byte("hi"), false)
 	if p.scrollOffset != 0 || !p.viewportDirty {
 		t.Fatalf("paste left offset=%d dirty=%t", p.scrollOffset, p.viewportDirty)
 	}
@@ -991,5 +993,62 @@ func TestPasteConfirmRules(t *testing.T) {
 	st.opts.PasteWarn = false
 	if st.pasteNeedsConfirm([]byte("a\nb"), true) {
 		t.Fatal("paste asked despite PasteWarn=false")
+	}
+}
+
+// TestPasteChunkedAndRuneSafe pins two paste guarantees: a paste larger than
+// one wire frame is delivered in ordered chunks (not dropped), and truncation
+// never splits a UTF-8 rune or the bracketed-paste end marker.
+func TestPasteChunkedAndRuneSafe(t *testing.T) {
+	fake := &fakeConn{}
+	st := newClientState(fake, presentation.Options{PasteMaxBytes: 16})
+	st.applyTopology(sampleTabs()[:1], 10)
+	p := st.activePane()
+	p.mirror.SetModes(vt.Modes{BracketedPaste: true})
+
+	// Truncation must land on a rune boundary: three-byte CJK runes, limit 16.
+	st.pasteText(layout.Context{}, "世世世世世世世世", false)
+	if len(fake.sent) == 0 {
+		t.Fatal("paste was dropped")
+	}
+	in := fake.sent[0].(*protocol.PaneInput)
+	data := string(in.Data)
+	if !strings.HasPrefix(data, "\x1b[200~") || !strings.HasSuffix(data, "\x1b[201~") {
+		t.Fatalf("paste markers wrong: %q", data)
+	}
+	body := strings.TrimSuffix(strings.TrimPrefix(data, "\x1b[200~"), "\x1b[201~")
+	if n := utf8.RuneCountInString(body); n*3 != len(body) {
+		t.Fatalf("truncated paste split a rune: %q", body)
+	}
+}
+
+// TestPasteLargerThanFrameIsChunked pins the chunking: a payload bigger than
+// one PaneInput frame must arrive as multiple ordered messages with the
+// bracket markers only around the whole stream.
+func TestPasteLargerThanFrameIsChunked(t *testing.T) {
+	fake := &fakeConn{}
+	st := newClientState(fake, presentation.Options{PasteMaxBytes: 1 << 30})
+	st.applyTopology(sampleTabs()[:1], 10)
+	p := st.activePane()
+	p.mirror.SetModes(vt.Modes{BracketedPaste: true})
+
+	payload := strings.Repeat("a", pasteMaxWireChunk+1234)
+	st.pasteText(layout.Context{}, payload, false)
+	if len(fake.sent) < 2 {
+		t.Fatalf("oversize paste sent %d messages, want chunks", len(fake.sent))
+	}
+	first := string(fake.sent[0].(*protocol.PaneInput).Data)
+	last := string(fake.sent[len(fake.sent)-1].(*protocol.PaneInput).Data)
+	if !strings.HasPrefix(first, "\x1b[200~") {
+		t.Fatalf("first chunk missing the paste-open marker: %q…", first[:16])
+	}
+	if !strings.HasSuffix(last, "\x1b[201~") {
+		t.Fatalf("last chunk missing the paste-close marker: …%q", last[len(last)-16:])
+	}
+	for i, m := range fake.sent {
+		data := string(m.(*protocol.PaneInput).Data)
+		if i > 0 && strings.Contains(data, "\x1b[200~") {
+			t.Fatalf("chunk %d reopens the paste stream", i)
+		}
 	}
 }

@@ -81,11 +81,21 @@ func dispatchKeyChord(k platform.KeyChord) bool {
 	}
 	select {
 	case st.keyChords <- k:
-		// The monitor callback runs inside AppKit dispatch. Do not re-enter
-		// Gio synchronously; wake the event loop from a goroutine.
-		go st.frameInvalidate()
 	default:
+		// Queue full (frame loop stalled): drop the oldest queued chord and
+		// keep the newest keypress rather than swallowing it.
+		select {
+		case <-st.keyChords:
+		default:
+		}
+		select {
+		case st.keyChords <- k:
+		default:
+		}
 	}
+	// The monitor callback runs inside AppKit dispatch. Do not re-enter
+	// Gio synchronously; wake the event loop from a goroutine.
+	go st.frameInvalidate()
 	return handled
 }
 
