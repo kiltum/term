@@ -77,3 +77,22 @@ func TestAuthFailureDetection(t *testing.T) {
 		}
 	}
 }
+
+// TestCLocaleEnv pins the locale override: every locale variable is removed
+// and a single LC_ALL=C is appended, so ssh's error text cannot be
+// translated when the auth hint relies on matching it.
+func TestCLocaleEnv(t *testing.T) {
+	env := cLocaleEnv([]string{"PATH=/bin", "LANG=de_DE.UTF-8", "LC_ALL=de_DE.UTF-8", "LC_TIME=de_DE.UTF-8", "FOO=bar"})
+	joined := strings.Join(env, "\n")
+	for _, gone := range []string{"LANG=", "LC_ALL=de", "LC_TIME="} {
+		if strings.Contains(joined, gone) {
+			t.Fatalf("locale variable %q survived:\n%s", gone, joined)
+		}
+	}
+	if strings.Count(joined, "LC_ALL=") != 1 || !strings.Contains(joined, "LC_ALL=C") {
+		t.Fatalf("LC_ALL=C not set exactly once:\n%s", joined)
+	}
+	if !strings.Contains(joined, "PATH=/bin") || !strings.Contains(joined, "FOO=bar") {
+		t.Fatalf("non-locale entries lost:\n%s", joined)
+	}
+}

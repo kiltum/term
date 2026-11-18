@@ -80,7 +80,8 @@ func hasControllingTTY() bool {
 }
 
 // authFailure reports whether ssh's stderr describes an authentication or
-// host-key problem rather than, say, a missing remote command.
+// host-key problem rather than, say, a missing remote command. ssh runs under
+// LC_ALL=C in this path, so the text is always English.
 func authFailure(stderr string) bool {
 	for _, marker := range []string{"Permission denied", "Authentication failed", "Host key verification failed"} {
 		if strings.Contains(stderr, marker) {
@@ -88,6 +89,19 @@ func authFailure(stderr string) bool {
 		}
 	}
 	return false
+}
+
+// cLocaleEnv returns env with every locale variable removed and LC_ALL=C
+// appended. Appending alone would not work: the child reads the first match.
+func cLocaleEnv(env []string) []string {
+	out := make([]string, 0, len(env)+1)
+	for _, kv := range env {
+		if k, _, ok := strings.Cut(kv, "="); ok && (k == "LANG" || strings.HasPrefix(k, "LC_")) {
+			continue
+		}
+		out = append(out, kv)
+	}
+	return append(out, "LC_ALL=C")
 }
 
 // connectionArgs builds the ssh arguments that do not depend on the remote
@@ -145,6 +159,13 @@ func Open(ctx context.Context, target Target) (io.ReadWriteCloser, error) {
 	}
 	var stderr tailBuffer
 	cmd.Stderr = &stderr
+	if !prompts {
+		// Without a terminal only error text can reach the user and the auth
+		// hint below matches English; pin the locale so ssh's gettext
+		// translations cannot turn "Permission denied" into another language.
+		// With a terminal the user's locale is kept for interactive prompts.
+		cmd.Env = cLocaleEnv(os.Environ())
+	}
 	if err := cmd.Start(); err != nil {
 		_ = stdin.Close()
 		return nil, fmt.Errorf("remote: start ssh: %w", err)

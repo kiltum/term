@@ -126,3 +126,8 @@ behavior stays and the error says why. Scripts that want the old strictness
 pass `--ssh-arg=-o --ssh-arg=BatchMode=yes`. `-J` (ProxyJump) is a first-class
 flag on `term ls`/`attach`/`rename`; ssh flags must precede `--ssh` because
 `--ssh` consumes its host argument.
+
+The non-interactive path (no terminal) runs ssh with `LC_ALL=C`: there are no
+prompts to translate, and the error text is what the "no terminal for ssh
+prompts" hint matches, so gettext translations cannot hide it. With a terminal
+the user's locale is untouched.
