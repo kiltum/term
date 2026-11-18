@@ -618,7 +618,9 @@ func x11ParseFloats(s string) ([3]float64, bool) {
 	}
 	for i, part := range parts {
 		f, err := strconv.ParseFloat(strings.TrimSpace(part), 64)
-		if err != nil {
+		if err != nil || math.IsNaN(f) || math.IsInf(f, 0) {
+			// NaN passes every v < 0 || v > 1 range check downstream; it must
+			// be rejected here or the spec silently sets a garbage color.
 			return out, false
 		}
 		out[i] = f

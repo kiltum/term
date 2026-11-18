@@ -80,6 +80,9 @@ func (t *clusterTable) intern(s string) uint32 {
 		return 0
 	}
 	id := uint32(len(t.values) + 1)
+	// Clone before storing: callers may pass a view over a reusable buffer,
+	// and both the slice and the map key must own their bytes.
+	s = strings.Clone(s)
 	t.values = append(t.values, s)
 	t.index[s] = id
 	t.bytes += len(s)

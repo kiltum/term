@@ -1635,3 +1635,25 @@ func TestRendererUnderlinesHyperlinks(t *testing.T) {
 		t.Fatalf("underline pixel equals plain cell: %#v", linkPixel)
 	}
 }
+
+// TestBlockCursorOpaqueOverTransparentBackground pins the invariant that the
+// cursor stays opaque when a window background image is active: the block
+// cursor must composite against the theme background, not stay translucent.
+func TestBlockCursorOpaqueOverTransparentBackground(t *testing.T) {
+	s := vt.New(3, 1)
+	s.Write([]byte("X"))
+	r, cw, ch := testRenderer(t, s, 16)
+	defer r.Close()
+
+	view := View{TransparentBackground: true, CursorOn: true}
+	r.Draw(s, vt.Damage{Full: true}, view)
+	// After "X" the cursor rests on column 1.
+	got := r.Image().RGBAAt(cw+cw/2, ch/2)
+	if got.A != 255 {
+		t.Fatalf("block cursor alpha = %d, want 255", got.A)
+	}
+	// A neighboring untouched cell stays transparent.
+	if other := r.Image().RGBAAt(2*cw+cw/2, ch/2); other.A != 0 {
+		t.Fatalf("default cell alpha = %d, want 0", other.A)
+	}
+}

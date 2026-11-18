@@ -197,6 +197,9 @@ type Screen struct {
 
 	pending     pendingCluster
 	placeholder placeholderState
+	// clusterBuf is scratch for building cluster candidates without one heap
+	// allocation per combining mark (the no-per-cell-allocation invariant).
+	clusterBuf []byte
 	// suppressRevWrap is set by NEL: xterm does not reverse-wrap back over a
 	// line reached by NEL until something is written or the cursor moves.
 	suppressRevWrap bool

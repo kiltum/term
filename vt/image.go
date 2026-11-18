@@ -92,8 +92,10 @@ func clampImagePixels(w, h int) (int, int) {
 	if h > maxImageDimension {
 		scale = math.Min(scale, float64(maxImageDimension)/float64(h))
 	}
-	if area := int64(w) * int64(h); area > maxImagePixels {
-		scale = math.Min(scale, math.Sqrt(float64(maxImagePixels)/float64(area)))
+	// Division instead of multiplication: w*h can overflow int64 for
+	// attacker-controlled dimensions, silently disabling the cap.
+	if int64(h) > int64(maxImagePixels)/int64(w) {
+		scale = math.Min(scale, math.Sqrt(float64(maxImagePixels)/(float64(w)*float64(h))))
 	}
 	if scale >= 1 {
 		return w, h

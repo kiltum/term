@@ -97,6 +97,27 @@ func fillRect(dst *image.RGBA, rect image.Rectangle, c color.NRGBA) {
 	}
 }
 
+// flattenRect composites existing translucent pixels onto an opaque base,
+// preserving what they show (glyphs) while forcing alpha to 255.
+func flattenRect(dst *image.RGBA, rect image.Rectangle, base color.NRGBA) {
+	rect = rect.Intersect(dst.Bounds())
+	if rect.Empty() {
+		return
+	}
+	for y := rect.Min.Y; y < rect.Max.Y; y++ {
+		i := dst.PixOffset(rect.Min.X, y)
+		for x := rect.Min.X; x < rect.Max.X; x++ {
+			a := uint32(dst.Pix[i+3])
+			inv := 255 - a
+			dst.Pix[i] = uint8((uint32(dst.Pix[i])*a + uint32(base.R)*inv) / 255)
+			dst.Pix[i+1] = uint8((uint32(dst.Pix[i+1])*a + uint32(base.G)*inv) / 255)
+			dst.Pix[i+2] = uint8((uint32(dst.Pix[i+2])*a + uint32(base.B)*inv) / 255)
+			dst.Pix[i+3] = 255
+			i += 4
+		}
+	}
+}
+
 // blendRect composites c over dst with the given alpha. Pixels are
 // premultiplied RGBA, so a translucent tint over a transparent (background
 // image) cell produces a translucent result instead of keeping alpha zero.

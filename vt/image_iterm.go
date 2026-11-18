@@ -160,5 +160,11 @@ func itermDimension(spec string, cellPx, screenPx int) (int, bool) {
 	if err != nil || n <= 0 {
 		return 0, false
 	}
-	return n * multiplier, true
+	d := n * multiplier
+	// Clamp before returning: an unclamped value overflows the aspect-ratio
+	// math in itermDisplaySize and the pixel-area clamp downstream.
+	if d > maxImageDimension || d < 1 {
+		d = maxImageDimension
+	}
+	return d, true
 }

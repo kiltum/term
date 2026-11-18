@@ -7,7 +7,7 @@ import (
 	"github.com/kiltum/term/vt"
 )
 
-func (r *Renderer) drawCursor(s ScreenSource, def vt.Color, hollow bool) {
+func (r *Renderer) drawCursor(s ScreenSource, def vt.Color, bg color.NRGBA, transparent bool, hollow bool) {
 	cur := s.Cursor()
 	cols, rows := s.Size()
 	if !cur.Visible || cur.X < 0 || cur.X >= cols || cur.Y < 0 || cur.Y >= rows {
@@ -52,6 +52,13 @@ func (r *Renderer) drawCursor(s ScreenSource, def vt.Color, hollow bool) {
 
 	switch cur.Style {
 	case vt.CursorBlock:
+		if transparent {
+			// The cursor must stay opaque over a window background image
+			// (CLAUDE.md invariant). Flatten the cell onto the resolved
+			// default background first so the translucent cursor blend below
+			// composites against the theme, not transparent black.
+			flattenRect(r.img, rect, bg)
+		}
 		blendRect(r.img, rect, c, 150)
 	case vt.CursorUnderline:
 		h := r.cellH / 8

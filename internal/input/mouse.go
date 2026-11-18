@@ -95,8 +95,13 @@ func EncodeMouse(ev MouseEvent, modes vt.Modes) []byte {
 		return out
 
 	case vt.MouseEncodingX10:
-		if x+32 > 255 || y+32 > 255 {
-			return nil
+		// The legacy byte protocol cannot express coordinates above 223; xterm
+		// clamps instead of dropping the report.
+		if x > 223 {
+			x = 223
+		}
+		if y > 223 {
+			y = 223
 		}
 		return []byte{0x1b, '[', 'M', byte(code + 32), byte(x + 32), byte(y + 32)}
 	}

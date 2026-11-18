@@ -689,7 +689,7 @@ func (r *Renderer) Draw(s ScreenSource, d vt.Damage, view View) {
 
 	r.drawImages(view.Images, first, bounds, painted)
 	if cursorDrawn {
-		r.drawCursor(s, cursorDef, view.CursorHollow)
+		r.drawCursor(s, cursorDef, bgDefault, view.TransparentBackground, view.CursorHollow)
 		r.lastCursorY = cur.Y
 	} else {
 		r.lastCursorY = -1

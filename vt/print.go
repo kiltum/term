@@ -1,8 +1,10 @@
 package vt
 
 import (
+	"strings"
 	"unicode"
 	"unicode/utf8"
+	"unsafe"
 )
 
 // --- printing -------------------------------------------------------------
@@ -84,6 +86,28 @@ func (s *Screen) printRune(r rune) {
 // tryExtendCluster: accents and ZWJ/variation selectors attach in place, but
 // regional indicators and other base runes stay separate cells for wcwidth
 // alignment.
+// candidate appends r to base in the screen's scratch buffer, avoiding a
+// heap allocation per combining mark. The result is valid until the next
+// candidate call; anything retained past that point must go through owned.
+func (s *Screen) candidate(base string, r rune) string {
+	s.clusterBuf = append(s.clusterBuf[:0], base...)
+	s.clusterBuf = utf8.AppendRune(s.clusterBuf, r)
+	// unsafe.String is safe here: the buffer belongs to the screen, is only
+	// mutated through this method, and the string does not outlive the next
+	// candidate call.
+	return unsafe.String(unsafe.SliceData(s.clusterBuf), len(s.clusterBuf))
+}
+
+// owned returns a copy of candidate that does not alias the scratch buffer:
+// the interned string when there is one (the common case, no allocation), a
+// clone when the cluster table could not store it.
+func (s *Screen) owned(candidate string, id uint32) string {
+	if text := s.clusters.get(id); text != "" {
+		return text
+	}
+	return strings.Clone(candidate)
+}
+
 func (s *Screen) attachPendingZeroWidth(r rune) bool {
 	if !s.pending.valid {
 		return false
@@ -95,7 +119,7 @@ func (s *Screen) attachPendingZeroWidth(r rune) bool {
 	if clusterAtLimit(base, r) {
 		return false
 	}
-	candidate := base + string(r)
+	candidate := s.candidate(base, r)
 	if !isSingleCluster(candidate) {
 		return false
 	}
@@ -106,8 +130,9 @@ func (s *Screen) attachPendingZeroWidth(r rune) bool {
 	}
 	cell := &g.lines[y].Cells[x]
 	cell.Rune = firstRune(candidate)
-	cell.Cluster = s.clusters.intern(candidate)
-	s.pending.cluster = candidate
+	id := s.clusters.intern(candidate)
+	cell.Cluster = id
+	s.pending.cluster = s.owned(candidate, id)
 	s.pending.r = cell.Rune
 	s.markRow(y)
 	return true
@@ -133,18 +158,20 @@ func (s *Screen) attachCombining(r rune) bool {
 	if clusterAtLimit(base, r) {
 		return false
 	}
-	candidate := base + string(r)
+	candidate := s.candidate(base, r)
 	if !isSingleCluster(candidate) {
 		return false
 	}
-	c.Cluster = s.clusters.intern(candidate)
+	id := s.clusters.intern(candidate)
+	c.Cluster = id
 	c.Rune = firstRune(candidate)
-	s.pending = pendingCluster{valid: true, x: x, y: y, r: c.Rune, cluster: candidate, width: c.Width}
+	owned := s.owned(candidate, id)
+	s.pending = pendingCluster{valid: true, x: x, y: y, r: c.Rune, cluster: owned, width: c.Width}
 	if s.modes.GraphemeClustering {
 		// A clustered REP repeats the whole grapheme; with mode 2027 reset,
 		// xterm-style REP repeats only the base graphic character.
 		s.lastPrinted = c.Rune
-		s.lastCluster = candidate
+		s.lastCluster = owned
 	}
 	s.markRow(y)
 	return true
@@ -260,7 +287,7 @@ func (s *Screen) tryExtendCluster(r rune) bool {
 	if clusterAtLimit(base, r) {
 		return false
 	}
-	candidate := base + string(r)
+	candidate := s.candidate(base, r)
 	var newW uint8
 	if alwaysExtends(r) {
 		if stableWidthExtend(r) {
@@ -298,7 +325,9 @@ func (s *Screen) tryExtendCluster(r rune) bool {
 	}
 
 	line.Cells[x].Rune = firstRune(candidate)
-	line.Cells[x].Cluster = s.clusters.intern(candidate)
+	id := s.clusters.intern(candidate)
+	line.Cells[x].Cluster = id
+	owned := s.owned(candidate, id)
 	oldW := s.pending.width
 	line.Cells[x].Width = newW
 
@@ -333,14 +362,14 @@ func (s *Screen) tryExtendCluster(r rune) bool {
 		}
 	}
 
-	s.pending.cluster = candidate
+	s.pending.cluster = owned
 	s.pending.r = firstRune(candidate)
 	s.pending.width = newW
 	// REP repeats the preceding graphic character. With grapheme clustering
 	// enabled that character is the whole cluster, including marks and ZWJ
 	// sequences; lastPrinted/lastCluster follow it.
 	s.lastPrinted = firstRune(candidate)
-	s.lastCluster = candidate
+	s.lastCluster = owned
 	s.markRow(s.pending.y)
 	return true
 }

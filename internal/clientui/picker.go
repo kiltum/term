@@ -352,7 +352,9 @@ func (st *clientState) handlePickerKey(e key.Event) {
 		case "j":
 			p.index = (p.index + 1) % n
 		case "g":
-			if string(e.Name) == "G" {
+			// Gio reports character keys in uppercase regardless of Shift, so
+			// case cannot distinguish g from G; the Shift modifier can.
+			if e.Modifiers.Contain(key.ModShift) {
 				p.index = n - 1
 			} else {
 				p.index = 0

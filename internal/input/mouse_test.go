@@ -85,3 +85,13 @@ func TestEncodeMouseModeFiltering(t *testing.T) {
 		t.Fatal("any-event motion was dropped")
 	}
 }
+
+func TestEncodeMouseX10ClampsFarCoordinates(t *testing.T) {
+	// The legacy byte protocol cannot express coordinates above 223; xterm
+	// clamps instead of dropping the report entirely.
+	modes := vt.Modes{MouseMode: vt.MouseVT200, MouseEncoding: vt.MouseEncodingX10}
+	got := string(EncodeMouse(MouseEvent{X: 400, Y: 260, Button: MouseLeft, Action: MousePress}, modes))
+	if want := "\x1b[M \xff\xff"; got != want { // both axes clamped to 223 (+32 = 255)
+		t.Fatalf("clamped press = %q, want %q", got, want)
+	}
+}
