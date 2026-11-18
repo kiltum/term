@@ -79,29 +79,13 @@ func hasControllingTTY() bool {
 	return true
 }
 
-// authFailure reports whether ssh's stderr describes an authentication or
-// host-key problem rather than, say, a missing remote command. ssh runs under
-// LC_ALL=C in this path, so the text is always English.
-func authFailure(stderr string) bool {
-	for _, marker := range []string{"Permission denied", "Authentication failed", "Host key verification failed"} {
-		if strings.Contains(stderr, marker) {
-			return true
-		}
-	}
-	return false
-}
-
-// cLocaleEnv returns env with every locale variable removed and LC_ALL=C
-// appended. Appending alone would not work: the child reads the first match.
-func cLocaleEnv(env []string) []string {
-	out := make([]string, 0, len(env)+1)
-	for _, kv := range env {
-		if k, _, ok := strings.Cut(kv, "="); ok && (k == "LANG" || strings.HasPrefix(k, "LC_")) {
-			continue
-		}
-		out = append(out, kv)
-	}
-	return append(out, "LC_ALL=C")
+// sshLevelFailure reports ssh exiting with its own error status (255), as
+// opposed to the remote command's exit status (e.g. 127 for a missing
+// binary). ssh documents 255 as its failure status; the remote command's
+// status is passed through otherwise.
+func sshLevelFailure(err error) bool {
+	var ee *exec.ExitError
+	return errors.As(err, &ee) && ee.ExitCode() == 255
 }
 
 // connectionArgs builds the ssh arguments that do not depend on the remote
@@ -159,13 +143,9 @@ func Open(ctx context.Context, target Target) (io.ReadWriteCloser, error) {
 	}
 	var stderr tailBuffer
 	cmd.Stderr = &stderr
-	if !prompts {
-		// Without a terminal only error text can reach the user and the auth
-		// hint below matches English; pin the locale so ssh's gettext
-		// translations cannot turn "Permission denied" into another language.
-		// With a terminal the user's locale is kept for interactive prompts.
-		cmd.Env = cLocaleEnv(os.Environ())
-	}
+	// The child environment is left exactly as inherited. ssh may forward
+	// LC_*/LANG to the remote session (SendEnv/AcceptEnv is common), so
+	// changing it here would rewrite the remote shell's locale.
 	if err := cmd.Start(); err != nil {
 		_ = stdin.Close()
 		return nil, fmt.Errorf("remote: start ssh: %w", err)
@@ -183,14 +163,14 @@ func Open(ctx context.Context, target Target) (io.ReadWriteCloser, error) {
 	if err := waitPreamble(reader, preambleTimeout); err != nil {
 		_ = stdin.Close()
 		_ = cmd.Process.Kill()
-		_ = cmd.Wait()
+		waitErr := cmd.Wait()
 		detail := strings.TrimSpace(policy.SanitizeText(stderr.String(), 512))
-		// No controlling terminal: ssh could not show its password,
-		// one-time-code or host-key prompts. Explain that instead of leaving a
-		// bare "Permission denied" — but only when the failure looks like
-		// authentication, not e.g. a missing remote binary.
-		if !prompts && (detail == "" || authFailure(detail)) {
-			const hint = "no terminal for ssh prompts; use a key or ssh-agent, or run from a terminal"
+		// ssh exits 255 for its own failures (auth, connection, host key) and
+		// with the remote command's status otherwise (127 for a missing
+		// binary). The exit status is locale-independent: no need to match
+		// translated stderr text or touch the environment.
+		if !prompts && sshLevelFailure(waitErr) {
+			const hint = "ssh had no terminal for prompts; use a key or ssh-agent, or run from a terminal"
 			if detail != "" {
 				detail += " (" + hint + ")"
 			} else {

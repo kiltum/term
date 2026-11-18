@@ -127,7 +127,11 @@ pass `--ssh-arg=-o --ssh-arg=BatchMode=yes`. `-J` (ProxyJump) is a first-class
 flag on `term ls`/`attach`/`rename`; ssh flags must precede `--ssh` because
 `--ssh` consumes its host argument.
 
-The non-interactive path (no terminal) runs ssh with `LC_ALL=C`: there are no
-prompts to translate, and the error text is what the "no terminal for ssh
-prompts" hint matches, so gettext translations cannot hide it. With a terminal
-the user's locale is untouched.
+The non-interactive path never modifies the ssh child's environment: ssh may
+forward `LC_*`/`LANG` to the remote session (`SendEnv`/`AcceptEnv` is common
+in distro configs), so changing it locally would rewrite the remote shell's
+locale. Failure classification uses ssh's exit status instead of matching
+error text: ssh exits 255 for its own failures (auth, connection, host key)
+and passes the remote command's status through otherwise (127 for a missing
+binary). A "no terminal for prompts" hint is appended only for the
+non-interactive case.

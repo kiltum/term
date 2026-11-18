@@ -3,6 +3,7 @@ package remote
 import (
 	"bufio"
 	"bytes"
+	"os/exec"
 	"strings"
 	"testing"
 	"time"
@@ -63,36 +64,25 @@ func TestConnectionArgsBatchMode(t *testing.T) {
 	}
 }
 
-func TestAuthFailureDetection(t *testing.T) {
-	cases := map[string]bool{
-		"user@host: Permission denied (publickey,password).": true,
-		"Authentication failed.":                             true,
-		"Host key verification failed.":                      true,
-		"bash: line 1: term-headless: command not found":     false,
-		"ssh: connect to host x port 22: Connection refused": false,
+// TestSSHLevelFailure pins the hint trigger: ssh exiting 255 is an ssh-level
+// failure (auth, connection, host key) and the remote command's status is
+// passed through otherwise (127 for a missing binary). Exit statuses are
+// locale-independent and need no environment changes.
+func TestSSHLevelFailure(t *testing.T) {
+	run := func(code string) error {
+		t.Helper()
+		return exec.Command("/bin/sh", "-c", "exit "+code).Run()
 	}
-	for stderr, want := range cases {
-		if got := authFailure(stderr); got != want {
-			t.Fatalf("authFailure(%q) = %v, want %v", stderr, got, want)
+	if !sshLevelFailure(run("255")) {
+		t.Fatal("exit 255 was not treated as an ssh-level failure")
+	}
+	for _, code := range []string{"0", "1", "127"} {
+		if sshLevelFailure(run(code)) {
+			t.Fatalf("exit %s was treated as an ssh-level failure", code)
 		}
 	}
-}
-
-// TestCLocaleEnv pins the locale override: every locale variable is removed
-// and a single LC_ALL=C is appended, so ssh's error text cannot be
-// translated when the auth hint relies on matching it.
-func TestCLocaleEnv(t *testing.T) {
-	env := cLocaleEnv([]string{"PATH=/bin", "LANG=de_DE.UTF-8", "LC_ALL=de_DE.UTF-8", "LC_TIME=de_DE.UTF-8", "FOO=bar"})
-	joined := strings.Join(env, "\n")
-	for _, gone := range []string{"LANG=", "LC_ALL=de", "LC_TIME="} {
-		if strings.Contains(joined, gone) {
-			t.Fatalf("locale variable %q survived:\n%s", gone, joined)
-		}
-	}
-	if strings.Count(joined, "LC_ALL=") != 1 || !strings.Contains(joined, "LC_ALL=C") {
-		t.Fatalf("LC_ALL=C not set exactly once:\n%s", joined)
-	}
-	if !strings.Contains(joined, "PATH=/bin") || !strings.Contains(joined, "FOO=bar") {
-		t.Fatalf("non-locale entries lost:\n%s", joined)
+	var nilErr error
+	if sshLevelFailure(nilErr) {
+		t.Fatal("nil error reported as failure")
 	}
 }
