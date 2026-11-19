@@ -8,18 +8,20 @@ import (
 )
 
 // TestExampleConfigMatchesDefaults keeps the checked-in config.example.toml in
-// sync with the dumper. Regenerate it with:
+// sync with the dumper. Regenerate it from the repository root with:
 //
-//	go run ./cmd/term -config /tmp/empty.toml -dump-config > config.example.toml
+//	go run ./cmd/term -config config.example.toml -dump-config > /tmp/term.example.toml &&
+//	    mv /tmp/term.example.toml config.example.toml
 //
-// using an empty file at /tmp/empty.toml so only the defaults are emitted.
+// The temporary target matters: a redirect onto the file term reads truncates
+// it before the load. The header shows the path it was generated from.
 func TestExampleConfigMatchesDefaults(t *testing.T) {
 	path := filepath.Join("..", "..", "config.example.toml")
 	got, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatalf("read %s: %v", path, err)
 	}
-	want := Dump(Default())
+	want := DumpFor(Default(), "config.example.toml")
 	if string(got) == want {
 		return
 	}

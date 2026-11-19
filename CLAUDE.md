@@ -63,7 +63,7 @@ background/keybindings/policy and render session content themselves.
 | `make esctest2` | headless esctest2 suite, one fresh session per class |
 | `make vtdiff` | curated differential tests against tuitest's emulator |
 | `make vtdiff-random` | seeded randomized differential sweep |
-| `term -dump-config` | print the effective config with comments |
+| `term -dump-config` | print the effective config with comments; the header names the config file and shows a safe write-back command |
 | `term -list-themes` | print the embedded theme catalogue |
 | `term help [cmd]` | top-level CLI help; unknown commands print usage and exit 2 |
 | `term ctl <cmd>` | headless control CLI: `ls`, `new`, `panes`, `send`, `keys`, `capture`, `wait`, `resize`, `close` |

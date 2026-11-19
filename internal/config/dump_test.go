@@ -675,3 +675,48 @@ clear-on-copy = false
 		t.Fatalf("explicit defaults round trip:\ngot  %+v\nwant %+v", got, cfg)
 	}
 }
+
+// TestDumpForPath pins the header: the file path on the first line and a safe
+// write-back hint that does not redirect onto the file term reads.
+func TestDumpForPath(t *testing.T) {
+	cfg := Default()
+	cfg.FontSize = 17
+	path := "/home/u/.config/term/config.toml"
+	out := DumpFor(cfg, path)
+	lines := strings.Split(out, "\n")
+	if !strings.Contains(lines[0], path) {
+		t.Fatalf("first line = %q, want the config path", lines[0])
+	}
+	if !strings.Contains(out, `> "`+path+`".new && mv`) {
+		t.Fatalf("write-back hint missing or unsafe:\n%s", out)
+	}
+	got, err := Parse([]byte(out))
+	if err != nil {
+		t.Fatalf("dump does not parse: %v", err)
+	}
+	if !reflect.DeepEqual(got, cfg) {
+		t.Fatalf("dump round trip differs:\ngot  %+v\nwant %+v", got, cfg)
+	}
+	// Without a path the header stays generic and no hint appears.
+	plain := Dump(cfg)
+	if strings.Contains(plain, "Write these settings back") {
+		t.Fatal("path-free dump carries the write-back hint")
+	}
+	if !strings.HasPrefix(plain, "# term configuration\n") {
+		t.Fatalf("path-free first line = %q", strings.SplitN(plain, "\n", 2)[0])
+	}
+}
+
+// TestResolvePath pins which file -dump-config reports: the explicit path
+// wins, otherwise the XDG default.
+func TestResolvePath(t *testing.T) {
+	if got := ResolvePath("/explicit/config.toml"); got != "/explicit/config.toml" {
+		t.Fatalf("explicit path = %q", got)
+	}
+	root := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", root)
+	want := filepath.Join(root, "term", "config.toml")
+	if got := ResolvePath(""); got != want {
+		t.Fatalf("default path = %q, want %q", got, want)
+	}
+}

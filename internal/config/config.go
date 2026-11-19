@@ -348,6 +348,28 @@ func legacyDefaultPath() string {
 	return path
 }
 
+// ResolvePath returns the file Load reads for path: the explicit path, the
+// default user path, or the legacy Application Support path when the default
+// does not exist yet. It returns "" when no user config path is available.
+func ResolvePath(path string) string {
+	if path != "" {
+		return path
+	}
+	def := DefaultPath()
+	if def == "" {
+		return ""
+	}
+	if _, err := os.Stat(def); err == nil {
+		return def
+	}
+	if legacy := legacyDefaultPath(); legacy != "" {
+		if _, err := os.Stat(legacy); err == nil {
+			return legacy
+		}
+	}
+	return def
+}
+
 // Load reads path. An empty path means the default user path (or the legacy
 // Application Support location when the new config does not exist yet), and a
 // missing default file yields the built-in defaults. An explicit missing path

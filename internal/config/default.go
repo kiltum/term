@@ -53,7 +53,7 @@ func ensureDefault(path, legacy string) (string, bool, error) {
 			_ = os.Remove(tmpName)
 		}
 	}()
-	if _, err := tmp.WriteString(Dump(Default())); err != nil {
+	if _, err := tmp.WriteString(DumpFor(Default(), path)); err != nil {
 		_ = tmp.Close()
 		return path, false, fmt.Errorf("config: write default: %w", err)
 	}

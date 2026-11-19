@@ -146,14 +146,19 @@ complete file to edit immediately. If you already have a config and want to
 expand or regenerate it, the dumper is the same content:
 
 ```sh
-./bin/term -dump-config > ~/.config/term/config.toml
+# Write to a new file, then replace the config: a redirect onto the file
+# term reads would truncate it before the load.
+./bin/term -dump-config > ~/.config/term/config.toml.new
+mv ~/.config/term/config.toml.new ~/.config/term/config.toml
 ```
 
-It prints every option with a comment. Values still at their default are
-commented out, while the active lines reproduce the current settings, so you
-can pass an existing config back through `-dump-config` to expand it with the
-defaults you have not changed. Edit only what you need; unknown keys and
-invalid values fail startup with a clear message.
+The output names the config file it was generated from on its first line and
+finishes that advice with the exact write-back command, so copying it is
+enough. It prints every option with a comment. Values still at their default
+are commented out, while the active lines reproduce the current settings, so
+an existing config passed through `-dump-config` expands with the defaults you
+have not changed. Edit only what you need; unknown keys and invalid values
+fail startup with a clear message.
 [config.example.toml](config.example.toml) is a checked-in copy.
 
 A configuration left by an earlier release at

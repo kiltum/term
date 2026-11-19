@@ -386,7 +386,9 @@ new processes after a restart.
 
 - [ ] `term -dump-config > /tmp/config.toml` writes a commented file with
       unchanged defaults commented out; running `term -config
-      /tmp/config.toml` works and the generated file is valid TOML.
+      /tmp/config.toml` works and the generated file is valid TOML. Its first
+      line names the config file used, and the header shows the safe
+      write-back command (`... > <path>.new && mv <path>.new <path>`).
 - [ ] Re-dumping a config that sets only a few values keeps those lines active,
       comments the rest, and preserves behavior.
 - [ ] `font-family = "Menlo"` (or another installed family) changes the font;

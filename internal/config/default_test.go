@@ -22,7 +22,7 @@ func TestEnsureDefaultCreatesCommentedConfig(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if string(data) != Dump(Default()) {
+	if string(data) != DumpFor(Default(), path) {
 		t.Fatal("first-run config is not the default dump")
 	}
 	if _, err := Parse(data); err != nil {
