@@ -26,7 +26,12 @@ It renders the live screen of the session's active pane; inline images,
 mouse selection and scrollback browsing are not available. Ctrl+Q detaches
 without touching the session.
 
-  term tui                         newest free local session, or a new one
+With several sessions it shows a picker: ↑/↓ (or j/k) move, Enter attaches,
+n creates a new session and q quits. A session already controlled by another
+client (for example a GUI window elsewhere) opens read-only with a banner;
+watching its output works, sending input does not.
+
+  term tui                         picker, a single session, or a new one
   term tui 3                       a specific local session
   term tui --ssh me@dev             a session on the remote core
   term tui -J jump --ssh me@dev 3   through a ProxyJump hop

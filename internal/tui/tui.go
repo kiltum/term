@@ -69,34 +69,94 @@ func Run(opts Options) error {
 		Grid:       protocol.GridSize{Cols: uint16(cols), Rows: uint16(rows)},
 		CellPx:     protocol.CellSize{W: 8, H: 16},
 		ClientName: "term-tui",
+		Features:   []protocol.Feature{{Name: protocol.FeatureSessionMetadata, Version: 2}},
 	})
 	if err != nil {
 		return err
 	}
 	defer func() { _ = conn.Close() }()
-	attached, pending, err := attach(conn, opts.SessionID, cols, rows)
-	if err != nil {
-		return err
-	}
-	pane := activePane(attached)
-	if pane == 0 {
-		return errors.New("tui: session has no pane")
-	}
 
-	// The UI proper starts here; keep errors above on a clean terminal.
+	// The UI proper (including the picker) starts here; keep errors above on
+	// a clean terminal.
 	_, _ = fmt.Fprint(out, "\x1b[?1049h\x1b[?2004h\x1b[?25l")
 	defer func() { _, _ = fmt.Fprint(out, "\x1b[0m\x1b[?25h\x1b[?2004l\x1b[?1049l") }()
 
-	st := &state{conn: conn, pane: pane, mirror: client.NewMirror(cols, rows), dirty: true}
-	for _, msg := range pending {
-		st.apply(msg)
-	}
-	sendSize(conn, pane, cols, rows)
+	winch := make(chan os.Signal, 1)
+	signal.Notify(winch, syscall.SIGWINCH)
+	defer signal.Stop(winch)
+	interrupt := make(chan os.Signal, 1)
+	signal.Notify(interrupt, syscall.SIGTERM, syscall.SIGHUP)
+	defer signal.Stop(interrupt)
 
-	var wg sync.WaitGroup
 	done := make(chan struct{})
 	items := make(chan []item, 8)
 	quit := make(chan error, 1)
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		readInput(in, items, quit, done)
+	}()
+	finish := func(err error) error {
+		close(done)
+		wg.Wait()
+		return err
+	}
+
+	// Choose a session: an explicit id, the only session, the picker for
+	// several, or a new session when there is none.
+	target := opts.SessionID
+	create := false
+	if target == 0 {
+		sessions := conn.HelloOK().Sessions
+		switch {
+		case len(sessions) == 1:
+			target = sessions[0].ID
+		case len(sessions) >= 2:
+			pk := newPicker(sessions, fetchMeta(conn), cols, rows)
+			sid, perr := runPicker(pk, out, items, quit, winch)
+			if errors.Is(perr, errPickerQuit) {
+				return finish(nil)
+			}
+			if perr != nil {
+				return finish(perr)
+			}
+			if sid == 0 {
+				create = true
+			} else {
+				target = sid
+			}
+		default:
+			create = true
+		}
+	}
+
+	var (
+		attached *protocol.Attached
+		pending  []protocol.Message
+		observer bool
+	)
+	if create {
+		attached, pending, err = createSession(conn, cols, rows)
+	} else {
+		attached, pending, observer, err = attachSession(conn, target)
+	}
+	if err != nil {
+		return finish(err)
+	}
+	pane := activePane(attached)
+	if pane == 0 {
+		return finish(errors.New("tui: session has no pane"))
+	}
+
+	st := &state{conn: conn, pane: pane, mirror: client.NewMirror(cols, rows), dirty: true, observer: observer}
+	for _, msg := range pending {
+		st.apply(msg)
+	}
+	if !observer {
+		sendSize(conn, pane, cols, rows)
+	}
+
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
@@ -107,18 +167,6 @@ func Run(opts Options) error {
 			}
 		}
 	}()
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		readInput(in, items, quit, done)
-	}()
-
-	winch := make(chan os.Signal, 1)
-	signal.Notify(winch, syscall.SIGWINCH)
-	defer signal.Stop(winch)
-	interrupt := make(chan os.Signal, 1)
-	signal.Notify(interrupt, syscall.SIGTERM, syscall.SIGHUP)
-	defer signal.Stop(interrupt)
 
 	tick := time.NewTicker(16 * time.Millisecond)
 	defer tick.Stop()
@@ -137,10 +185,20 @@ loop:
 			break loop
 		case <-winch:
 			cols, rows = termSize(out)
-			st.resizeMirror(cols, rows)
-			sendSize(conn, pane, cols, rows)
+			if !st.observer {
+				st.resizeMirror(cols, rows)
+				sendSize(conn, pane, cols, rows)
+			}
 		case batch := <-items:
 			for _, it := range batch {
+				if st.observer {
+					// The pane belongs to another controller; only detaching
+					// is meaningful here.
+					if it.kind == itemEvent && it.ev.mods == modCtrl && it.ev.key == keyRune && it.ev.rune == 'q' {
+						break loop
+					}
+					continue
+				}
 				if prompt != "" {
 					if _, ok := promptAnswer(it); ok && len(pendingPaste) > 0 {
 						_ = conn.Send(&protocol.PaneInput{PaneID: pane, Data: input.EncodePasteBytes(pendingPaste, st.modes().BracketedPaste)})
@@ -172,8 +230,12 @@ loop:
 			if !st.takeDirty() {
 				break
 			}
+			status := prompt
+			if status == "" && st.observer {
+				status = "read-only: another client controls this session · Ctrl+Q detach"
+			}
 			st.mu.Lock()
-			frame := rnd.frame(st.mirror, prompt)
+			frame := rnd.frame(st.mirror, status, cols, rows)
 			st.mu.Unlock()
 			if len(frame) > 0 {
 				_, _ = out.Write(frame)
@@ -211,6 +273,9 @@ type state struct {
 	dirty  bool
 	ended  bool
 	reason string
+	// observer marks a read-only attachment: another client controls the
+	// session, so input and resize are ignored.
+	observer bool
 }
 
 func (s *state) markDirty() {
@@ -365,27 +430,29 @@ func readInput(in *os.File, items chan<- []item, quit chan<- error, done <-chan 
 	}
 }
 
-// attach joins or creates a session and returns its first snapshot messages.
-func attach(conn *client.Conn, want protocol.SessionID, cols, rows int) (*protocol.Attached, []protocol.Message, error) {
-	sid, err := chooseSession(conn.HelloOK().Sessions, want)
-	if err != nil {
-		return nil, nil, err
-	}
-	if sid == 0 {
-		return createSession(conn, cols, rows)
-	}
+// attachSession joins an existing session. When another client controls it,
+// the TUI attaches as an observer: it can watch the session but cannot send
+// input or resize it.
+func attachSession(conn *client.Conn, sid protocol.SessionID) (*protocol.Attached, []protocol.Message, bool, error) {
 	if err := conn.Send(&protocol.Attach{SessionID: sid, Mode: protocol.AttachController}); err != nil {
-		return nil, nil, fmt.Errorf("tui: attach: %w", err)
+		return nil, nil, false, fmt.Errorf("tui: attach: %w", err)
 	}
 	attached, pending, err := waitAttached(conn)
 	if err == nil {
-		return attached, pending, nil
+		return attached, pending, false, nil
 	}
-	if want != 0 {
-		return nil, nil, err
+	var perr *protocol.Error
+	if !errors.As(err, &perr) || perr.Code != protocol.CodeNotController {
+		return nil, nil, false, err
 	}
-	// Another controller won the slot; create our own session instead.
-	return createSession(conn, cols, rows)
+	if err := conn.Send(&protocol.Attach{SessionID: sid, Mode: protocol.AttachObserver}); err != nil {
+		return nil, nil, false, fmt.Errorf("tui: observe: %w", err)
+	}
+	attached, pending, err = waitAttached(conn)
+	if err != nil {
+		return nil, nil, false, err
+	}
+	return attached, pending, true, nil
 }
 
 func createSession(conn *client.Conn, cols, rows int) (*protocol.Attached, []protocol.Message, error) {
@@ -418,22 +485,32 @@ func waitAttached(conn *client.Conn) (*protocol.Attached, []protocol.Message, er
 	return nil, nil, errors.New("tui: core did not answer attach")
 }
 
-// chooseSession returns the newest free session, or zero to create one.
-func chooseSession(sessions []protocol.SessionSummary, want protocol.SessionID) (protocol.SessionID, error) {
-	if want != 0 {
-		for _, s := range sessions {
-			if s.ID == want {
-				return want, nil
+// fetchMeta requests session titles and working directories for the picker.
+// Metadata is an enhancement; a core without it yields a nil map.
+func fetchMeta(conn *client.Conn) map[protocol.SessionID]protocol.SessionMeta {
+	if conn.Supports(protocol.FeatureSessionMetadata) < 1 {
+		return nil
+	}
+	if err := conn.Send(&protocol.ListSessionMeta{}); err != nil {
+		return nil
+	}
+	for i := 0; i < 8; i++ {
+		m, err := conn.Read()
+		if err != nil {
+			return nil
+		}
+		switch r := m.(type) {
+		case *protocol.SessionMetaList:
+			out := make(map[protocol.SessionID]protocol.SessionMeta, len(r.Sessions))
+			for _, meta := range r.Sessions {
+				out[meta.Summary.ID] = meta
 			}
-		}
-		return 0, fmt.Errorf("tui: session %d is not live", want)
-	}
-	for i := len(sessions) - 1; i >= 0; i-- {
-		if sessions[i].Controllers == 0 {
-			return sessions[i].ID, nil
+			return out
+		case *protocol.Error:
+			return nil
 		}
 	}
-	return 0, nil
+	return nil
 }
 
 // activePane returns the focused pane of the active tab.

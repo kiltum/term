@@ -30,7 +30,7 @@ func textCells(text string) []vt.Cell {
 func TestRenderFrameTextAndCursor(t *testing.T) {
 	m := mirrorWith(textCells("hi"))
 	var r renderer
-	out := string(r.frame(m, ""))
+	out := string(r.frame(m, "", 10, 1))
 	if !strings.Contains(out, "\x1b[1;1H") || !strings.Contains(out, "hi") {
 		t.Fatalf("frame = %q", out)
 	}
@@ -38,7 +38,7 @@ func TestRenderFrameTextAndCursor(t *testing.T) {
 		t.Fatalf("cursor not shown: %q", out)
 	}
 	// An unchanged frame must not repaint the row.
-	out = string(r.frame(m, ""))
+	out = string(r.frame(m, "", 10, 1))
 	if strings.Contains(out, "\x1b[1;1H") {
 		t.Fatalf("unchanged row repainted: %q", out)
 	}
@@ -52,7 +52,7 @@ func TestRenderColors(t *testing.T) {
 		{Rune: 'b', Width: 1, FG: indexed},
 	}
 	var r renderer
-	out := string(r.frame(mirrorWith(cells), ""))
+	out := string(r.frame(mirrorWith(cells), "", len(cells), 1))
 	if !strings.Contains(out, "38;2;255;0;0") {
 		t.Fatalf("truecolor missing: %q", out)
 	}
@@ -67,7 +67,7 @@ func TestRenderAppDefaultOverride(t *testing.T) {
 		FG: vt.RGBColor(1, 2, 3), HasFG: true,
 	}})
 	var r renderer
-	out := string(r.frame(m, ""))
+	out := string(r.frame(m, "", 10, 1))
 	if !strings.Contains(out, "38;2;1;2;3") {
 		t.Fatalf("application default foreground missing: %q", out)
 	}
@@ -76,7 +76,7 @@ func TestRenderAppDefaultOverride(t *testing.T) {
 func TestRenderPromptReplacesLastRow(t *testing.T) {
 	m := mirrorWith(textCells("hello world, this is a long terminal row"))
 	var r renderer
-	out := string(r.frame(m, "Paste? [y/N]"))
+	out := string(r.frame(m, "Paste? [y/N]", 48, 1))
 	if !strings.Contains(out, "Paste? [y/N]") {
 		t.Fatalf("prompt missing: %q", out)
 	}
@@ -88,7 +88,7 @@ func TestRenderPromptReplacesLastRow(t *testing.T) {
 func TestRenderReverseSwap(t *testing.T) {
 	cells := []vt.Cell{{Rune: 'x', Width: 1, FG: vt.RGBColor(1, 2, 3), BG: vt.RGBColor(4, 5, 6), Attr: vt.AttrReverse}}
 	var r renderer
-	out := string(r.frame(mirrorWith(cells), ""))
+	out := string(r.frame(mirrorWith(cells), "", len(cells), 1))
 	// Foreground and background must be swapped: the glyph renders with the
 	// cell background color as fg (38;2;4;5;6) and the cell fg as bg.
 	if !strings.Contains(out, "38;2;4;5;6") || !strings.Contains(out, "48;2;1;2;3") {

@@ -16,15 +16,21 @@ type renderer struct {
 	prev      [][]vt.Cell
 	prevSGR   string
 	lastTitle string
+	termCols  int
+	termRows  int
 }
 
 // frame appends the escape sequence that turns the outer terminal into the
-// current mirror state. prompt, when non-empty, replaces the bottom row.
-func (r *renderer) frame(m *client.Mirror, prompt string) []byte {
+// current mirror state. termCols and termRows are the outer terminal's size;
+// an observer sees a pane sized by its controller, so the mirror is clipped or
+// padded to fit. status, when non-empty, replaces the bottom row.
+func (r *renderer) frame(m *client.Mirror, status string, termCols, termRows int) []byte {
 	cols, rows := m.Size()
-	if cols < 1 || rows < 1 {
+	if cols < 1 || rows < 1 || termCols < 1 || termRows < 1 {
 		return nil
 	}
+	drawCols := min(cols, termCols)
+	drawRows := min(rows, termRows)
 	var b bytes.Buffer
 	// Reset the scroll region and hide the cursor while drawing; the cursor
 	// is placed at the end.
@@ -37,26 +43,33 @@ func (r *renderer) frame(m *client.Mirror, prompt string) []byte {
 	}
 	b.WriteString("\x1b[?25l")
 
-	if len(r.prev) != rows || cols != width(r.prev) {
-		r.prev = make([][]vt.Cell, rows)
+	if r.termCols != termCols || r.termRows != termRows {
+		r.prev = make([][]vt.Cell, termRows)
 		r.prevSGR = ""
+		r.termCols, r.termRows = termCols, termRows
 	}
 	defaultFG, defaultBG, _ := m.DefaultColors()
 	colors := m.Colors()
 	reverse := m.ReverseVideo()
 
-	for y := 0; y < rows; y++ {
-		row := m.Row(y)
-		var over []vt.Cell
-		if prompt != "" && y == rows-1 {
-			over = promptCells(prompt, cols)
-			row = over
+	for y := 0; y < termRows; y++ {
+		var row []vt.Cell
+		if y < drawRows {
+			row = m.Row(y)
+			if len(row) > drawCols {
+				row = row[:drawCols]
+			}
+		}
+		if status != "" && y == termRows-1 {
+			row = statusCells(status, termCols)
 		}
 		if slices.Equal(row, r.prev[y]) {
 			continue
 		}
 		fmt.Fprintf(&b, "\x1b[%d;1H", y+1)
-		renderRow(&b, m, row, cols, colors, defaultFG, defaultBG, reverse, &r.prevSGR)
+		if len(row) > 0 {
+			renderRow(&b, m, row, drawCols, colors, defaultFG, defaultBG, reverse, &r.prevSGR)
+		}
 		b.WriteString("\x1b[K")
 		r.prev[y] = append(r.prev[y][:0], row...)
 	}
@@ -64,19 +77,12 @@ func (r *renderer) frame(m *client.Mirror, prompt string) []byte {
 	r.prevSGR = ""
 
 	cur := m.Cursor()
-	if prompt == "" && cur.Visible && cur.Y < rows && cur.X < cols {
+	if status == "" && cur.Visible && cur.Y < drawRows && cur.X < drawCols {
 		fmt.Fprintf(&b, "\x1b[%d;%dH", cur.Y+1, cur.X+1)
 		b.WriteString(cursorStyle(cur))
 		b.WriteString("\x1b[?25h")
 	}
 	return b.Bytes()
-}
-
-func width(rows [][]vt.Cell) int {
-	if len(rows) == 0 {
-		return 0
-	}
-	return len(rows[0])
 }
 
 // renderRow writes the cells of one row, emitting SGR only when the pen
@@ -210,14 +216,12 @@ func cursorStyle(c vt.Cursor) string {
 	return fmt.Sprintf("\x1b[%d q", style)
 }
 
-// promptCells builds a one-row prompt line for the paste confirmation.
-func promptCells(prompt string, cols int) []vt.Cell {
-	runes := []rune(prompt)
+// statusCells builds a one-row reversed line for the paste prompt or the
+// read-only banner.
+func statusCells(text string, cols int) []vt.Cell {
+	runes := []rune(text)
 	cells := make([]vt.Cell, cols)
 	for i := range cells {
-		cells[i] = vt.Cell{Rune: ' ', Width: 1}
-	}
-	for i := 0; i < cols; i++ {
 		r := ' '
 		if i < len(runes) {
 			r = runes[i]

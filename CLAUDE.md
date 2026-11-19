@@ -19,9 +19,10 @@ worker process per pane and UI clients that render a session with their own
 fonts, theme and policy. There are two client shapes: the Gio GUI and the ANSI
 text client (`term tui` / `term-headless tui`), which shares the core protocol,
 `internal/client` mirror and `internal/input` encoding but renders the active
-pane to the current terminal. The TUI intentionally has no images, mouse,
-selection or scrollback browsing. **Read the design before touching session/UI
-ownership:**
+pane to the current terminal. With several sessions it shows a text picker;
+a session already controlled by another client attaches read-only (observer)
+rather than failing. The TUI intentionally has no images, mouse, selection or
+scrollback browsing. **Read the design before touching session/UI ownership:**
 
 - `docs/ARCHITECTURE.md` — target architecture and current client parity
 - `docs/design/CORE-PROTOCOL.md` — TERM-IPC/1 wire contract
