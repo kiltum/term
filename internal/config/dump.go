@@ -41,7 +41,8 @@ func DumpFor(c Config, path string) string {
 	b.WriteString("# Unchanged defaults are commented out; active lines reproduce the current settings.\n")
 	if path != "" {
 		b.WriteString("# Write these settings back (redirecting onto the file term reads would truncate it):\n")
-		fmt.Fprintf(&b, "#   term -config %q -dump-config > %q.new && mv %q.new %q\n", path, path, path, path)
+		newPath := path + ".new"
+		fmt.Fprintf(&b, "#   term -config %q -dump-config > %q && mv %q %q\n", path, newPath, newPath, path)
 	}
 	b.WriteString("\n")
 

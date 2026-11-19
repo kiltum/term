@@ -687,7 +687,7 @@ func TestDumpForPath(t *testing.T) {
 	if !strings.Contains(lines[0], path) {
 		t.Fatalf("first line = %q, want the config path", lines[0])
 	}
-	if !strings.Contains(out, `> "`+path+`".new && mv`) {
+	if !strings.Contains(out, `> "`+path+`.new" && mv`) {
 		t.Fatalf("write-back hint missing or unsafe:\n%s", out)
 	}
 	got, err := Parse([]byte(out))
