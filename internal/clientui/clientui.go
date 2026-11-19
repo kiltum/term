@@ -519,6 +519,7 @@ func (st *clientState) eventLoop(w *app.Window) error {
 		closingWindow  bool
 		closingSince   time.Time
 		chordInstalled bool
+		menuInstalled  bool
 	)
 
 	for {
@@ -562,6 +563,13 @@ func (st *clientState) eventLoop(w *app.Window) error {
 			if !chordInstalled {
 				chordInstalled = true
 				go w.Run(func() { platform.InstallKeyChordHandler(dispatchKeyChord) })
+			}
+
+			if !menuInstalled {
+				menuInstalled = true
+				// The app menu is an AppKit property, built once by Gio; add
+				// the "Install Command Line Tool…" item from the main thread.
+				go w.Run(func() { platform.InstallCLIMenu() })
 			}
 
 			if !iconDone {

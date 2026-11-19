@@ -29,6 +29,8 @@ Usage:
   build "term-gl" next to the binary; -opengl forces it.
   term ctl <command>        headless control CLI (see: term ctl help)
   term mcp                  stdio MCP server for local agents
+  term install-cli          link term and term-headless into PATH
+  term uninstall-cli        remove those links
   term icat [flags] <image>...  display images/GIFs inline
   term help [command]       show help for a command
 
@@ -85,6 +87,23 @@ whether a controller (UI window or agent) is attached. Does not start a core.
 
 Display PNG/JPEG/GIF images inline through the kitty graphics protocol.
 Run "term icat -h" for the flag list.
+
+`)
+	case "install-cli":
+		_, _ = fmt.Fprint(w, `Usage: term install-cli [--dir DIR] [--force]
+
+Symlink term and term-headless from this application bundle into a directory
+on your PATH. The default is /usr/local/bin when it is writable, otherwise
+~/.local/bin (created on demand; the command prints the PATH line to add).
+The installer never runs automatically; also available from the application
+menu as "Install Command Line Tool…".
+
+`)
+	case "uninstall-cli":
+		_, _ = fmt.Fprint(w, `Usage: term uninstall-cli [--dir DIR]
+
+Remove the term and term-headless links that install-cli created, but only
+when they point back into this bundle.
 
 `)
 	default:

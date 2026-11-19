@@ -68,6 +68,7 @@ background/keybindings/policy and render session content themselves.
 | `term ls` | list live sessions (id, tabs, panes, attached/free) |
 | `term attach [id]` | attach a UI window to a live session; no id picks the newest free one |
 | `term icat <image>...` | display images/GIFs inline through the kitty graphics protocol |
+| `term install-cli` / `term uninstall-cli` | symlink `term` and `term-headless` into PATH (`/usr/local/bin` if writable, else `~/.local/bin`); also in the app menu as "Install Command Line Tool…". Never automatic |
 | `go test ./vt/... -update` | regenerate golden screens — review the diff |
 
 ## Layout
@@ -253,6 +254,13 @@ Run flags: `-e <command>`, `-config <path>`, `-font-size <sp>`;
   late `metal:` failure from the window loop tries the same fallback once.
   `TERM_GL_ACTIVE=1` guards against exec loops. Never solve this by changing
   Gio's backend at runtime: the choice is a build tag in `gioui.org/app`.
+- The macOS application menu is built once by Gio in `gio_main` (Hide, Quit);
+  the "Install Command Line Tool…" item is inserted from the first window's
+  `w.Run` main-thread hop (`platform.InstallCLIMenu`), never from `FrameEvent`.
+  `install-cli` links `term` and `term-headless` — both must ship in the
+  bundle's `Contents/MacOS`; it refuses to clobber foreign links or files, and
+  never escalates privileges (an unwritable `/usr/local/bin` falls back to
+  `~/.local/bin`).
 - Font zoom is per pane (`paneState.fontZoom`); the configured `font-size` is
   the shared base. The zoom actions and `Cmd+0` change only the focused pane,
   new tabs/splits inherit its delta, and a config reload keeps each pane's

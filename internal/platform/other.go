@@ -34,6 +34,15 @@ func PromptText(string, string) (string, bool, error) {
 	return "", false, ErrUnsupported
 }
 
+// Alert always reports ErrUnsupported.
+func Alert(string, string) error { return ErrUnsupported }
+
+// SetInstallCLIHandler is a no-op where there is no application menu.
+func SetInstallCLIHandler(func()) {}
+
+// InstallCLIMenu is a no-op where there is no application menu.
+func InstallCLIMenu() {}
+
 // SetReopenHandler is a no-op where the window system has no reopen
 // notification.
 func SetReopenHandler(func()) {}

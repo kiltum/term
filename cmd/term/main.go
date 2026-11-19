@@ -25,6 +25,7 @@ import (
 	"github.com/kiltum/term/internal/fonts"
 	"github.com/kiltum/term/internal/keybind"
 	"github.com/kiltum/term/internal/launch"
+	"github.com/kiltum/term/internal/platform"
 	"github.com/kiltum/term/internal/presentation"
 	"github.com/kiltum/term/internal/protocol"
 	"github.com/kiltum/term/internal/remote"
@@ -99,6 +100,20 @@ func main() {
 		}
 		if err := runRename(os.Args[2:]); err != nil && !errors.Is(err, flag.ErrHelp) {
 			fmt.Fprintf(os.Stderr, "term rename: %v\n", err)
+			os.Exit(1)
+		}
+		return
+	}
+	if len(os.Args) > 1 && (os.Args[1] == "install-cli" || os.Args[1] == "uninstall-cli") {
+		install := os.Args[1] == "install-cli"
+		var err error
+		if install {
+			err = runInstallCLI(os.Args[2:])
+		} else {
+			err = runUninstallCLI(os.Args[2:])
+		}
+		if err != nil && !errors.Is(err, flag.ErrHelp) {
+			fmt.Fprintf(os.Stderr, "term %s: %v\n", os.Args[1], err)
 			os.Exit(1)
 		}
 		return
@@ -244,6 +259,10 @@ func main() {
 			os.Exit(1)
 		}
 	}
+
+	// The application menu's "Install Command Line Tool…" runs the same
+	// installer as `term install-cli`; the item is added by the first window.
+	platform.SetInstallCLIHandler(installCLIFromMenu)
 
 	opts, err := buildUIOptions(cfg, *configPath)
 	if err != nil {

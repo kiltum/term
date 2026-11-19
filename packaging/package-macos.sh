@@ -42,6 +42,7 @@ trap 'rm -rf "$tmp"' EXIT
 mkdir -p "$out"
 binaries=''
 glbinaries=''
+headlessbinaries=''
 for arch in $archs; do
 	printf 'building darwin/%s\n' "$arch" >&2
 	CGO_ENABLED=1 GOOS=darwin GOARCH="$arch" \
@@ -51,14 +52,20 @@ for arch in $archs; do
 	CGO_ENABLED=1 GOOS=darwin GOARCH="$arch" \
 		go build -trimpath -tags nometal -ldflags "$ldflags" -o "$tmp/term-gl-$arch" ./cmd/term
 	glbinaries="$glbinaries $tmp/term-gl-$arch"
+	# CLI companion linked into PATH by `term install-cli`.
+	CGO_ENABLED=0 GOOS=darwin GOARCH="$arch" \
+		go build -trimpath -ldflags "$ldflags" -o "$tmp/term-headless-$arch" ./cmd/term-headless
+	headlessbinaries="$headlessbinaries $tmp/term-headless-$arch"
 done
 # shellcheck disable=SC2086
 if [ "$(printf '%s\n' $binaries | wc -l | tr -d ' ')" -gt 1 ]; then
 	lipo -create $binaries -output "$tmp/term"
 	lipo -create $glbinaries -output "$tmp/term-gl"
+	lipo -create $headlessbinaries -output "$tmp/term-headless"
 else
 	cp "$(printf '%s\n' $binaries | head -n 1)" "$tmp/term"
 	cp "$(printf '%s\n' $glbinaries | head -n 1)" "$tmp/term-gl"
+	cp "$(printf '%s\n' $headlessbinaries | head -n 1)" "$tmp/term-headless"
 fi
 
 app="$out/term.app"
@@ -66,7 +73,8 @@ rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "$tmp/term" "$app/Contents/MacOS/term"
 cp "$tmp/term-gl" "$app/Contents/MacOS/term-gl"
-chmod +x "$app/Contents/MacOS/term" "$app/Contents/MacOS/term-gl"
+cp "$tmp/term-headless" "$app/Contents/MacOS/term-headless"
+chmod +x "$app/Contents/MacOS/term" "$app/Contents/MacOS/term-gl" "$app/Contents/MacOS/term-headless"
 cp icon/platform/terminal.icns "$app/Contents/Resources/AppIcon.icns"
 printf 'APPL????' >"$app/Contents/PkgInfo"
 sed \

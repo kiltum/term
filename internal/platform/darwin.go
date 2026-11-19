@@ -50,6 +50,10 @@ end run`
 
 	beepScript = `beep`
 
+	alertScript = `on run argv
+	display alert (item 1 of argv) message (item 2 of argv)
+end run`
+
 	promptScript = `on run argv
 	try
 		set answer to display dialog (item 2 of argv) with title (item 1 of argv) default answer ""
@@ -236,6 +240,25 @@ func confirmArgs(title, message string) []string {
 // notifyArgs returns the osascript arguments for a notification.
 func notifyArgs(title, body string) []string {
 	return []string{"-e", notifyScript, "--", title, body}
+}
+
+// alertArgs returns the osascript arguments for a one-button message dialog.
+func alertArgs(title, message string) []string {
+	return []string{"-e", alertScript, "--", title, message}
+}
+
+// Alert shows a one-button message dialog. Like PromptText it is a package
+// function, so adding it does not grow the System interface. Call it from a
+// goroutine: it blocks until the user dismisses the dialog.
+func Alert(title, message string) error {
+	title = normalizeTitle(title)
+	message = policy.SanitizeText(message, maxBodyRunes)
+	ctx, cancel := context.WithTimeout(context.Background(), confirmTimeout)
+	defer cancel()
+	if _, err := execRunner(ctx, osascriptPath, alertArgs(title, message)...); err != nil {
+		return fmt.Errorf("platform: alert: %w", err)
+	}
+	return nil
 }
 
 // beepArgs returns the osascript arguments for a beep.
