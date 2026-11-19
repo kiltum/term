@@ -22,7 +22,11 @@ type Options struct {
 	// SessionID selects a session; zero attaches to the newest free session
 	// or creates one when every session is controlled.
 	SessionID protocol.SessionID
-	// ConfigPath is the core config file; empty uses the default.
+	// Connect opens the core connection. Nil dials the local per-user core,
+	// starting it when needed; a remote attach supplies an SSH-backed stream.
+	Connect func(protocol.Hello) (*client.Conn, error)
+	// ConfigPath is the core config file for the local transport; empty uses
+	// the default.
 	ConfigPath string
 	// In and Out default to stdin and stdout.
 	In, Out *os.File
@@ -50,7 +54,22 @@ func Run(opts Options) error {
 	defer restoreTerm()
 
 	cols, rows := termSize(out)
-	conn, err := connect(opts.ConfigPath, cols, rows)
+	connectFn := opts.Connect
+	if connectFn == nil {
+		path, err := launch.EnsureCore(opts.ConfigPath)
+		if err != nil {
+			return err
+		}
+		connectFn = func(hello protocol.Hello) (*client.Conn, error) {
+			return client.Dial(path, hello)
+		}
+	}
+	conn, err := connectFn(protocol.Hello{
+		AttachMode: protocol.AttachController,
+		Grid:       protocol.GridSize{Cols: uint16(cols), Rows: uint16(rows)},
+		CellPx:     protocol.CellSize{W: 8, H: 16},
+		ClientName: "term-tui",
+	})
 	if err != nil {
 		return err
 	}
@@ -344,20 +363,6 @@ func readInput(in *os.File, items chan<- []item, quit chan<- error, done <-chan 
 			return
 		}
 	}
-}
-
-// connect starts or finds the local core and opens a client connection.
-func connect(configPath string, cols, rows int) (*client.Conn, error) {
-	path, err := launch.EnsureCore(configPath)
-	if err != nil {
-		return nil, err
-	}
-	return client.Dial(path, protocol.Hello{
-		AttachMode: protocol.AttachController,
-		Grid:       protocol.GridSize{Cols: uint16(cols), Rows: uint16(rows)},
-		CellPx:     protocol.CellSize{W: 8, H: 16},
-		ClientName: "term-tui",
-	})
 }
 
 // attach joins or creates a session and returns its first snapshot messages.
