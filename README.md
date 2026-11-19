@@ -181,7 +181,9 @@ Settings cover:
 - **Window, tabs and shell** — `[window] title/width/height/quit-on-last-close`,
   `[tabbar] font-family/font-file/font-index/font-size`,
   `[tabbar.colors] foreground/background/active-background/accent`,
-  `[shell] program/args/working-directory`, `[env]`, `[cursor] style/blink`.
+  `[shell] program/args/working-directory`, `[env]`,
+  `[cursor] style/blink`, `[cursor.layout-colors]` (macOS: cursor color per
+  keyboard layout).
 - **Behavior** — `scrollback`, `scroll-multiplier`, `[selection]
   copy-on-select/clear-on-copy/word-chars`, `[clipboard] osc52`,
   `[notifications]`, `[bell] sound/visual`, `[paste] warn/max-bytes` and
@@ -210,6 +212,33 @@ Settings cover:
   when there are more tabs than fit.
 
 `-font-size` and `-config` override file values.
+
+### Per-layout cursor colors (macOS)
+
+`term` can color the cursor by the active keyboard layout, so a glance tells
+you whether you are typing US, Russian–PC or anything else:
+
+```toml
+[cursor.layout-colors]
+"com.apple.keylayout.US"         = "#00ff00"
+"com.apple.keylayout.RussianWin" = "#ff0000"
+```
+
+Run `term input-source` to see the active id, or `term input-source --watch`
+and switch layouts to collect each id. The color applies live and replaces the
+theme/default cursor color; an application that sets its own cursor color
+(OSC 12) still wins.
+
+macOS shows its input-source switch bubble when you change layouts. There is
+no official setting to hide it, but this undocumented preference removes it
+for all applications (log out and back in afterwards):
+
+```sh
+defaults write kCFPreferencesAnyApplication TSMLanguageIndicatorEnabled -bool false
+```
+
+Undo with `defaults delete kCFPreferencesAnyApplication TSMLanguageIndicatorEnabled`.
+The key is not supported by Apple and may change between macOS releases.
 
 Run `sh tests/feature-tour.sh` for a guided visual tour of colors, attributes,
 cursor styles, Unicode widths, tabs/splits prompts, images/GIFs, sixel (when
