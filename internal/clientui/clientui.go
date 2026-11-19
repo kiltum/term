@@ -249,8 +249,9 @@ func (m *windowManager) startWindow(st *clientState, ui presentation.Options) {
 	}()
 }
 
-// inputSourceChanged wakes every window so the per-layout cursor color is
-// re-read on the next frame.
+// inputSourceChanged re-reads the active keyboard layout for every window. The
+// TIS query has to run on the AppKit main thread, so each window schedules it
+// through Window.Run; the resulting update wakes the frame loop.
 func (m *windowManager) inputSourceChanged() {
 	m.mu.Lock()
 	states := make([]*clientState, 0, len(m.windows))
@@ -259,8 +260,11 @@ func (m *windowManager) inputSourceChanged() {
 	}
 	m.mu.Unlock()
 	for _, st := range states {
-		st.layoutDirty.Store(true)
-		st.invalidate()
+		win := st.win
+		if win == nil {
+			continue
+		}
+		go win.Run(st.queryLayout)
 	}
 }
 
@@ -537,6 +541,7 @@ func (st *clientState) eventLoop(w *app.Window) error {
 		closingSince   time.Time
 		chordInstalled bool
 		menuInstalled  bool
+		layoutQueried  bool
 	)
 
 	for {
@@ -587,6 +592,12 @@ func (st *clientState) eventLoop(w *app.Window) error {
 				// The app menu is an AppKit property, built once by Gio; add
 				// the "Install Command Line Tool…" item from the main thread.
 				go w.Run(func() { platform.InstallCLIMenu() })
+			}
+
+			if !layoutQueried {
+				layoutQueried = true
+				// TIS input-source queries must run on the AppKit main thread.
+				go w.Run(st.queryLayout)
 			}
 
 			if st.layoutDirty.Swap(false) {

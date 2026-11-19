@@ -268,7 +268,10 @@ Run flags: `-e <command>`, `-config <path>`, `-font-size <sp>`;
   still win. Keys are input-source ids like `com.apple.keylayout.US` or
   `com.apple.keylayout.RussianWin`; users discover them with
   `term input-source --watch`. Other platforms have no layout API and ignore
-  the table. The TUI does not use it.
+  the table. The TUI does not use it. **TIS queries assert off the AppKit main
+  thread in an app process (SIGTRAP in cgo)**: the GUI schedules them through
+  `Window.Run`, the C side returns "no source" off-main as a safety net, and
+  the `input-source` CLI locks its main goroutine.
 - The macOS application menu is built once by Gio in `gio_main` (Hide, Quit);
   the "Install Command Line Tool…" item is inserted from the first window's
   `w.Run` main-thread hop (`platform.InstallCLIMenu`), never from `FrameEvent`.

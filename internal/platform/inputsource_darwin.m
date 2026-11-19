@@ -26,7 +26,12 @@ static char *term_copy_cfstring(CFStringRef s) {
 }
 
 // term_copy_input_source_id returns a malloc'd UTF-8 input-source id, or NULL.
+// TIS asserts when queried off the main thread in an application process, so
+// other threads get NULL instead of a crash.
 char *term_copy_input_source_id(void) {
+	if (![NSThread isMainThread]) {
+		return NULL;
+	}
 	TISInputSourceRef src = TISCopyCurrentKeyboardLayoutInputSource();
 	if (src == NULL) {
 		return NULL;
@@ -38,6 +43,9 @@ char *term_copy_input_source_id(void) {
 
 // term_copy_input_source_name returns a malloc'd localized name, or NULL.
 char *term_copy_input_source_name(void) {
+	if (![NSThread isMainThread]) {
+		return NULL;
+	}
 	TISInputSourceRef src = TISCopyCurrentKeyboardLayoutInputSource();
 	if (src == NULL) {
 		return NULL;

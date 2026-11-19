@@ -514,9 +514,11 @@ type clientState struct {
 	keyChords     chan platform.KeyChord
 	chordBindings atomic.Pointer[[]keybind.Binding]
 
-	// layoutDirty asks the frame loop to re-read the active keyboard layout
-	// and update the cursor color.
+	// layoutDirty asks the frame loop to update the cursor color from the
+	// last known keyboard layout. Queries happen on the AppKit main thread.
 	layoutDirty atomic.Bool
+	layoutMu    sync.Mutex
+	layoutID    string
 	// reloadCh carries replacement presentation options from the manager.
 	// reloadConfig asks the process to rebuild them from disk.
 	reloadCh     chan presentation.Options
@@ -611,10 +613,8 @@ func (st *clientState) drainReload() {
 // color still wins at render time because it lives in the mirror overrides.
 func (st *clientState) applyLayoutCursor() {
 	colors := baseColors(st.opts)
-	if id, _, ok := platform.CurrentInputSource(); ok {
-		if c, found := st.opts.CursorColorFor(id); found {
-			colors.BaseCursor = c
-		}
+	if c, found := st.opts.CursorColorFor(st.currentLayoutID()); found {
+		colors.BaseCursor = c
 	}
 	if st.colors.BaseCursor == colors.BaseCursor {
 		return
@@ -625,6 +625,29 @@ func (st *clientState) applyLayoutCursor() {
 		p.damage.Full = true
 	}
 	st.invalidate()
+}
+
+// queryLayout reads the active keyboard layout and schedules a cursor update.
+// TIS assertions require this to run on the AppKit main thread, so callers
+// schedule it through Window.Run; off-main calls report no source.
+func (st *clientState) queryLayout() {
+	if id, _, ok := platform.CurrentInputSource(); ok {
+		st.setLayoutID(id)
+	}
+}
+
+func (st *clientState) setLayoutID(id string) {
+	st.layoutMu.Lock()
+	st.layoutID = id
+	st.layoutMu.Unlock()
+	st.layoutDirty.Store(true)
+	st.invalidate()
+}
+
+func (st *clientState) currentLayoutID() string {
+	st.layoutMu.Lock()
+	defer st.layoutMu.Unlock()
+	return st.layoutID
 }
 
 // applyPresentation installs new client settings without touching the core.
