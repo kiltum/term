@@ -30,6 +30,7 @@ import (
 	"github.com/kiltum/term/internal/protocol"
 	"github.com/kiltum/term/internal/remote"
 	"github.com/kiltum/term/internal/render"
+	"github.com/kiltum/term/internal/termcli"
 	"github.com/kiltum/term/internal/themes"
 	"github.com/kiltum/term/internal/version"
 	"github.com/kiltum/term/internal/workerproc"
@@ -100,6 +101,13 @@ func main() {
 		}
 		if err := runRename(os.Args[2:]); err != nil && !errors.Is(err, flag.ErrHelp) {
 			fmt.Fprintf(os.Stderr, "term rename: %v\n", err)
+			os.Exit(1)
+		}
+		return
+	}
+	if len(os.Args) > 1 && os.Args[1] == "tui" {
+		if err := termcli.TUI(os.Args[2:]); err != nil && !errors.Is(err, flag.ErrHelp) {
+			fmt.Fprintf(os.Stderr, "term tui: %v\n", err)
 			os.Exit(1)
 		}
 		return

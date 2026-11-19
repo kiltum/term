@@ -1,0 +1,228 @@
+package tui
+
+import (
+	"bytes"
+	"fmt"
+	"slices"
+	"strings"
+
+	"github.com/kiltum/term/internal/client"
+	"github.com/kiltum/term/internal/policy"
+	"github.com/kiltum/term/vt"
+)
+
+// renderer draws one pane mirror as ANSI and diffs against the previous frame.
+type renderer struct {
+	prev      [][]vt.Cell
+	prevSGR   string
+	lastTitle string
+}
+
+// frame appends the escape sequence that turns the outer terminal into the
+// current mirror state. prompt, when non-empty, replaces the bottom row.
+func (r *renderer) frame(m *client.Mirror, prompt string) []byte {
+	cols, rows := m.Size()
+	if cols < 1 || rows < 1 {
+		return nil
+	}
+	var b bytes.Buffer
+	// Reset the scroll region and hide the cursor while drawing; the cursor
+	// is placed at the end.
+	if r.lastTitle != m.Title() {
+		r.lastTitle = m.Title()
+		title := policy.SanitizeText(m.Title(), 128)
+		if title != "" {
+			fmt.Fprintf(&b, "\x1b]0;%s\x07", title)
+		}
+	}
+	b.WriteString("\x1b[?25l")
+
+	if len(r.prev) != rows || cols != width(r.prev) {
+		r.prev = make([][]vt.Cell, rows)
+		r.prevSGR = ""
+	}
+	defaultFG, defaultBG, _ := m.DefaultColors()
+	colors := m.Colors()
+	reverse := m.ReverseVideo()
+
+	for y := 0; y < rows; y++ {
+		row := m.Row(y)
+		var over []vt.Cell
+		if prompt != "" && y == rows-1 {
+			over = promptCells(prompt, cols)
+			row = over
+		}
+		if slices.Equal(row, r.prev[y]) {
+			continue
+		}
+		fmt.Fprintf(&b, "\x1b[%d;1H", y+1)
+		renderRow(&b, m, row, cols, colors, defaultFG, defaultBG, reverse, &r.prevSGR)
+		b.WriteString("\x1b[K")
+		r.prev[y] = append(r.prev[y][:0], row...)
+	}
+	b.WriteString("\x1b[0m")
+	r.prevSGR = ""
+
+	cur := m.Cursor()
+	if prompt == "" && cur.Visible && cur.Y < rows && cur.X < cols {
+		fmt.Fprintf(&b, "\x1b[%d;%dH", cur.Y+1, cur.X+1)
+		b.WriteString(cursorStyle(cur))
+		b.WriteString("\x1b[?25h")
+	}
+	return b.Bytes()
+}
+
+func width(rows [][]vt.Cell) int {
+	if len(rows) == 0 {
+		return 0
+	}
+	return len(rows[0])
+}
+
+// renderRow writes the cells of one row, emitting SGR only when the pen
+// changes. Trailing blanks are skipped; the caller erases the line.
+func renderRow(b *bytes.Buffer, m *client.Mirror, cells []vt.Cell, cols int, colors client.Colors, defaultFG, defaultBG vt.Color, reverse bool, lastSGR *string) {
+	last := -1 // last column that must be drawn
+	for i, c := range cells {
+		if c.Width != 0 && (c.Rune != ' ' || c.Cluster != 0 || c.Attr != 0 || c.BG.Mode != vt.ColorDefault) {
+			last = i
+		}
+	}
+	if last < 0 {
+		return
+	}
+	if last >= cols {
+		last = cols - 1
+	}
+	for i := 0; i <= last && i < len(cells); i++ {
+		c := cells[i]
+		if c.Width == 0 {
+			continue // continuation of a wide cell already printed
+		}
+		if pen := cellSGR(c, colors, defaultFG, defaultBG, reverse); pen != *lastSGR {
+			b.WriteString(pen)
+			*lastSGR = pen
+		}
+		text := m.CellText(c)
+		if text == "" {
+			text = " "
+		}
+		b.WriteString(text)
+		if c.Width == 2 {
+			i++ // the continuation cell advances with the glyph
+		}
+	}
+}
+
+// cellSGR builds the SGR sequence for a cell.
+func cellSGR(c vt.Cell, colors client.Colors, defaultFG, defaultBG vt.Color, reverse bool) string {
+	fgColor, bgColor := c.FG, c.BG
+	if (c.Attr&vt.AttrReverse != 0) != reverse {
+		fgColor, bgColor = bgColor, fgColor
+	}
+	fg := resolveColor(fgColor, defaultFG, colors, true)
+	bg := resolveColor(bgColor, defaultBG, colors, false)
+	var parts []string
+	if c.Attr&vt.AttrBold != 0 {
+		parts = append(parts, "1")
+	}
+	if c.Attr&vt.AttrFaint != 0 {
+		parts = append(parts, "2")
+	}
+	if c.Attr&vt.AttrItalic != 0 {
+		parts = append(parts, "3")
+	}
+	if c.Attr&vt.AttrUnderline != 0 {
+		parts = append(parts, "4")
+	}
+	if c.Attr&vt.AttrBlink != 0 {
+		parts = append(parts, "5")
+	}
+	if c.Attr&vt.AttrConceal != 0 {
+		parts = append(parts, "8")
+	}
+	if c.Attr&vt.AttrStrike != 0 {
+		parts = append(parts, "9")
+	}
+	if c.Attr&vt.AttrOverline != 0 {
+		parts = append(parts, "53")
+	}
+	if fg != "" {
+		parts = append(parts, fg)
+	}
+	if bg != "" {
+		parts = append(parts, bg)
+	}
+	if len(parts) == 0 {
+		return "\x1b[0m"
+	}
+	return "\x1b[0;" + strings.Join(parts, ";") + "m"
+}
+
+// resolveColor maps a cell color to SGR parameters. Default colors become the
+// application's OSC 10/11 override when it set one; otherwise they stay the
+// outer terminal's defaults.
+func resolveColor(c, def vt.Color, colors client.Colors, fg bool) string {
+	prefix := 38
+	if !fg {
+		prefix = 48
+	}
+	code := func(col vt.Color) string {
+		switch col.Mode {
+		case vt.ColorDefault:
+			return ""
+		case vt.ColorIndexed:
+			if colors.Overrides.PaletteSet[col.Index()] {
+				p := colors.Overrides.Palette[col.Index()]
+				if p.Mode == vt.ColorRGB {
+					return fmt.Sprintf("%d;2;%d;%d;%d", prefix, p.R, p.G, p.B)
+				}
+			}
+			return fmt.Sprintf("%d;5;%d", prefix, col.Index())
+		case vt.ColorRGB:
+			return fmt.Sprintf("%d;2;%d;%d;%d", prefix, col.R, col.G, col.B)
+		default:
+			return ""
+		}
+	}
+	if c.Mode == vt.ColorDefault {
+		return code(def)
+	}
+	return code(c)
+}
+
+// cursorStyle returns the DECSCUSR sequence for the cursor shape.
+func cursorStyle(c vt.Cursor) string {
+	style := 0
+	switch c.Style {
+	case vt.CursorUnderline:
+		style = 3
+	case vt.CursorBar:
+		style = 5
+	case vt.CursorBlock:
+		style = 1
+	default:
+		style = 1
+	}
+	if !c.Blink {
+		style++
+	}
+	return fmt.Sprintf("\x1b[%d q", style)
+}
+
+// promptCells builds a one-row prompt line for the paste confirmation.
+func promptCells(prompt string, cols int) []vt.Cell {
+	runes := []rune(prompt)
+	cells := make([]vt.Cell, cols)
+	for i := range cells {
+		cells[i] = vt.Cell{Rune: ' ', Width: 1}
+	}
+	for i := 0; i < cols; i++ {
+		r := ' '
+		if i < len(runes) {
+			r = runes[i]
+		}
+		cells[i] = vt.Cell{Rune: r, Width: 1, Attr: vt.AttrReverse}
+	}
+	return cells
+}

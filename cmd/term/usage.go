@@ -4,6 +4,8 @@ import (
 	"flag"
 	"fmt"
 	"io"
+
+	"github.com/kiltum/term/internal/termcli"
 )
 
 // mainUsage is the top-level help shown by `term --help`, `term help` and flag
@@ -29,6 +31,7 @@ Usage:
   build "term-gl" next to the binary; -opengl forces it.
   term ctl <command>        headless control CLI (see: term ctl help)
   term mcp                  stdio MCP server for local agents
+  term tui [session-id]     attach in this terminal (text UI, no GPU)
   term install-cli          link term and term-headless into PATH
   term uninstall-cli        remove those links
   term icat [flags] <image>...  display images/GIFs inline
@@ -82,6 +85,8 @@ whether a controller (UI window or agent) is attached. Does not start a core.
 		ctlUsage(w)
 	case "mcp":
 		mcpUsage(w)
+	case "tui":
+		termcli.TUIUsage(w)
 	case "icat":
 		_, _ = fmt.Fprint(w, `Usage: term icat [flags] <image>...
 

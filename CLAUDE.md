@@ -16,7 +16,11 @@ items are future.
 The default launch uses the M6 core/worker/Gio-client path; the v1 in-process
 window has been removed. The accepted target is a headless per-user core, one
 worker process per pane and UI clients that render a session with their own
-fonts, theme and policy. **Read the design before touching session/UI
+fonts, theme and policy. There are two client shapes: the Gio GUI and the ANSI
+text client (`term tui` / `term-headless tui`), which shares the core protocol,
+`internal/client` mirror and `internal/input` encoding but renders the active
+pane to the current terminal. The TUI intentionally has no images, mouse,
+selection or scrollback browsing. **Read the design before touching session/UI
 ownership:**
 
 - `docs/ARCHITECTURE.md` — target architecture and current client parity
@@ -68,6 +72,7 @@ background/keybindings/policy and render session content themselves.
 | `term ls` | list live sessions (id, tabs, panes, attached/free) |
 | `term attach [id]` | attach a UI window to a live session; no id picks the newest free one |
 | `term icat <image>...` | display images/GIFs inline through the kitty graphics protocol |
+| `term tui [id]` | attach in the current terminal with a text UI (no GPU; servers, serial paths, low-memory hosts) |
 | `term install-cli` / `term uninstall-cli` | symlink `term` and `term-headless` into PATH (`/usr/local/bin` if writable, else `~/.local/bin`); also in the app menu as "Install Command Line Tool…". Never automatic |
 | `go test ./vt/... -update` | regenerate golden screens — review the diff |
 
@@ -83,6 +88,7 @@ internal/render/      software frame renderer, glyph mask cache, damage repaint
 internal/input/       keyboard and mouse encoding
 internal/presentation/ client presentation settings (fonts, theme, policy)
 internal/clientui/    Gio client: windows, event loop, key mapping, rendering
+internal/tui/         ANSI text-mode client: renderer, key parser, termios
 internal/core/        pure workspace topology/liveness and attach model
 internal/corecmd/     shared __core role (session command/env/cwd config)
 internal/termcli/     shared ls/ctl/mcp CLI, also used by term-headless

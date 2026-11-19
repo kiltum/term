@@ -66,6 +66,12 @@ func main() {
 				os.Exit(1)
 			}
 			return
+		case "tui":
+			if err := termcli.TUI(os.Args[2:]); err != nil {
+				fmt.Fprintf(os.Stderr, "term-headless tui: %v\n", err)
+				os.Exit(1)
+			}
+			return
 		case "help", "-h", "--help":
 			usage(os.Stdout)
 			return
@@ -99,6 +105,7 @@ Usage:
   term-headless ls [flags]               list local or remote sessions
   term-headless rename <id> <name>       name a session for listings and pickers
   term-headless ctl <command>            headless control CLI (see: ctl help)
+  term-headless tui [session-id]         attach in this terminal (text UI)
   term-headless mcp                      stdio MCP server for agents
   term-headless __core [-config path]    run the per-user core (normally detached)
   term-headless __worker                 pane worker (spawned by the core)
