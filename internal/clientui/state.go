@@ -514,6 +514,9 @@ type clientState struct {
 	keyChords     chan platform.KeyChord
 	chordBindings atomic.Pointer[[]keybind.Binding]
 
+	// layoutDirty asks the frame loop to re-read the active keyboard layout
+	// and update the cursor color.
+	layoutDirty atomic.Bool
 	// reloadCh carries replacement presentation options from the manager.
 	// reloadConfig asks the process to rebuild them from disk.
 	reloadCh     chan presentation.Options
@@ -569,6 +572,8 @@ func newClientState(conn coreConn, opts presentation.Options) *clientState {
 		selectionColor: selectionNRGBA(opts.SelectionColor),
 	}
 	st.publishChordBindings()
+	// The first frame picks up the active keyboard layout.
+	st.layoutDirty.Store(true)
 	return st
 }
 
@@ -599,6 +604,27 @@ func (st *clientState) drainReload() {
 			return
 		}
 	}
+}
+
+// applyLayoutCursor selects the cursor color for the active macOS keyboard
+// layout. It replaces the theme cursor color only; an application-set OSC 12
+// color still wins at render time because it lives in the mirror overrides.
+func (st *clientState) applyLayoutCursor() {
+	colors := baseColors(st.opts)
+	if id, _, ok := platform.CurrentInputSource(); ok {
+		if c, found := st.opts.CursorColorFor(id); found {
+			colors.BaseCursor = c
+		}
+	}
+	if st.colors.BaseCursor == colors.BaseCursor {
+		return
+	}
+	st.colors.BaseCursor = colors.BaseCursor
+	for _, p := range st.allPanes() {
+		p.mirror.SetColors(st.colors)
+		p.damage.Full = true
+	}
+	st.invalidate()
 }
 
 // applyPresentation installs new client settings without touching the core.
@@ -634,6 +660,8 @@ func (st *clientState) applyPresentation(opts presentation.Options) {
 		p.fontIndex = 0
 		p.viewportDirty = true
 	}
+	// Reloaded options may carry a new layout table.
+	st.layoutDirty.Store(true)
 	if st.win != nil {
 		alpha := float64(st.opts.Opacity)
 		if alpha <= 0 {

@@ -1,0 +1,48 @@
+package main
+
+import (
+	"errors"
+	"flag"
+	"fmt"
+	"os"
+
+	"github.com/kiltum/term/internal/platform"
+)
+
+// runInputSource implements `term input-source`: it prints the active macOS
+// keyboard layout id and name, which are the keys of [cursor.layout-colors].
+func runInputSource(args []string) error {
+	fs := flag.NewFlagSet("input-source", flag.ContinueOnError)
+	fs.SetOutput(os.Stderr)
+	watch := fs.Bool("watch", false, "keep printing as the layout changes (Ctrl+C to stop)")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	printCurrent := func() bool {
+		id, name, ok := platform.CurrentInputSource()
+		if !ok {
+			return false
+		}
+		fmt.Printf("id:   %s\nname: %s\n", id, name)
+		return true
+	}
+	if !printCurrent() {
+		return errors.New("input sources are not available on this platform")
+	}
+	if !*watch {
+		return nil
+	}
+	updates := make(chan struct{}, 1)
+	platform.SetInputSourceChangeHandler(func() {
+		select {
+		case updates <- struct{}{}:
+		default:
+		}
+	})
+	fmt.Println("waiting for layout changes (Ctrl+C to stop)")
+	for range updates {
+		fmt.Println()
+		printCurrent()
+	}
+	return nil
+}

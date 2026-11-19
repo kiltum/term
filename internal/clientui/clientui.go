@@ -80,6 +80,8 @@ func Run(opts Options) error {
 	}
 
 	m := &windowManager{connect: connect, ui: uio, done: make(chan struct{}), reloadConfig: opts.ReloadConfig}
+	// Keyboard layout switches update the configured per-layout cursor color.
+	platform.SetInputSourceChangeHandler(m.inputSourceChanged)
 	// Cmd+N is "new window" in the terminal sense: a window with a new shell,
 	// not a reattach to a detached session. Launching term still attaches to
 	// the newest free session, and `term attach <id>` selects one explicitly.
@@ -245,6 +247,21 @@ func (m *windowManager) startWindow(st *clientState, ui presentation.Options) {
 			m.doneOnce.Do(func() { close(m.done) })
 		}
 	}()
+}
+
+// inputSourceChanged wakes every window so the per-layout cursor color is
+// re-read on the next frame.
+func (m *windowManager) inputSourceChanged() {
+	m.mu.Lock()
+	states := make([]*clientState, 0, len(m.windows))
+	for st := range m.windows {
+		states = append(states, st)
+	}
+	m.mu.Unlock()
+	for _, st := range states {
+		st.layoutDirty.Store(true)
+		st.invalidate()
+	}
 }
 
 // Reload replaces the presentation settings of every window. The core and its
@@ -570,6 +587,10 @@ func (st *clientState) eventLoop(w *app.Window) error {
 				// The app menu is an AppKit property, built once by Gio; add
 				// the "Install Command Line Tool…" item from the main thread.
 				go w.Run(func() { platform.InstallCLIMenu() })
+			}
+
+			if st.layoutDirty.Swap(false) {
+				st.applyLayoutCursor()
 			}
 
 			if !iconDone {

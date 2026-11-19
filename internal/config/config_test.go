@@ -542,3 +542,22 @@ func TestLoadUsesLegacyDefaultWhenNewMissing(t *testing.T) {
 		t.Fatalf("XDG config font-size = %d, want 17", cfg.FontSize)
 	}
 }
+
+// TestValidateCursorLayoutColors pins the per-layout cursor color checks.
+func TestValidateCursorLayoutColors(t *testing.T) {
+	bad := Default()
+	bad.Cursor.LayoutColors = map[string]string{"com.apple.keylayout.US": "not-a-color"}
+	if err := bad.Validate(); err == nil {
+		t.Fatal("invalid layout color accepted")
+	}
+	empty := Default()
+	empty.Cursor.LayoutColors = map[string]string{"  ": "#00ff00"}
+	if err := empty.Validate(); err == nil {
+		t.Fatal("empty input-source id accepted")
+	}
+	ok := Default()
+	ok.Cursor.LayoutColors = map[string]string{"com.apple.keylayout.US": "#00ff00"}
+	if err := ok.Validate(); err != nil {
+		t.Fatalf("valid layout colors rejected: %v", err)
+	}
+}

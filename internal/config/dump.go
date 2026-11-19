@@ -199,6 +199,25 @@ func Dump(c Config) string {
 	value(&b, c.Cursor.Blink != defaults.Cursor.Blink, "blink = %t", c.Cursor.Blink)
 	b.WriteString("\n")
 
+	b.WriteString("# Cursor color selected by the active macOS keyboard layout id, keyed by\n")
+	b.WriteString("# input-source id. Run \"term input-source\" (or add --watch and switch\n")
+	b.WriteString("# layouts) to see the ids. An application's OSC 12 color still wins.\n")
+	if len(c.Cursor.LayoutColors) == 0 {
+		b.WriteString("# [cursor.layout-colors]\n")
+		b.WriteString("# \"com.apple.keylayout.US\" = \"#00ff00\"\n")
+	} else {
+		ids := make([]string, 0, len(c.Cursor.LayoutColors))
+		for id := range c.Cursor.LayoutColors {
+			ids = append(ids, id)
+		}
+		sort.Strings(ids)
+		b.WriteString("[cursor.layout-colors]\n")
+		for _, id := range ids {
+			fmt.Fprintf(&b, "%s = %s\n", quote(id), quote(c.Cursor.LayoutColors[id]))
+		}
+	}
+	b.WriteString("\n")
+
 	b.WriteString("[clipboard]\n")
 	b.WriteString("# OSC 52 clipboard writes: \"ask\", \"allow\" or \"deny\". Reads are\n")
 	b.WriteString("# always denied.\n")

@@ -144,6 +144,12 @@
 # Whether the cursor blinks initially.
 # blink = false
 
+# Cursor color selected by the active macOS keyboard layout id, keyed by
+# input-source id. Run "term input-source" (or add --watch and switch
+# layouts) to see the ids. An application's OSC 12 color still wins.
+# [cursor.layout-colors]
+# "com.apple.keylayout.US" = "#00ff00"
+
 [clipboard]
 # OSC 52 clipboard writes: "ask", "allow" or "deny". Reads are
 # always denied.

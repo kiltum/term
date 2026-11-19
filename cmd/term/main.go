@@ -105,6 +105,13 @@ func main() {
 		}
 		return
 	}
+	if len(os.Args) > 1 && os.Args[1] == "input-source" {
+		if err := runInputSource(os.Args[2:]); err != nil && !errors.Is(err, flag.ErrHelp) {
+			fmt.Fprintf(os.Stderr, "term input-source: %v\n", err)
+			os.Exit(1)
+		}
+		return
+	}
 	if len(os.Args) > 1 && os.Args[1] == "tui" {
 		if err := termcli.TUI(os.Args[2:]); err != nil && !errors.Is(err, flag.ErrHelp) {
 			fmt.Fprintf(os.Stderr, "term tui: %v\n", err)
@@ -457,6 +464,7 @@ func buildUIOptions(cfg config.Config, configPath string) (presentation.Options,
 		CursorBlink:          cfg.Cursor.Blink,
 		Palette:              paletteFromTheme(cfg.Theme.Palette),
 		CursorColor:          mustColor(cfg.Theme.Cursor),
+		CursorLayoutColors:   layoutColors(cfg.Cursor.LayoutColors),
 		ScrollMultiplier:     cfg.ScrollMultiplier,
 		CopyOnSelect:         cfg.Selection.CopyOnSelect,
 		ClearOnCopy:          cfg.Selection.ClearOnCopy,
@@ -549,6 +557,21 @@ func ensureCoreForLaunch(configPath, execCmd string, execArgs []string, attachID
 func mustColor(spec string) vt.Color {
 	c, _ := vt.ParseColor(spec)
 	return c
+}
+
+// layoutColors resolves the per-input-source cursor colors. Values were
+// validated at config load, so unparsable entries are skipped.
+func layoutColors(specs map[string]string) map[string]vt.Color {
+	if len(specs) == 0 {
+		return nil
+	}
+	out := make(map[string]vt.Color, len(specs))
+	for id, spec := range specs {
+		if c, ok := vt.ParseColor(spec); ok {
+			out[id] = c
+		}
+	}
+	return out
 }
 
 // paletteFromTheme builds a 256-color base from the theme's 16 ANSI colors.

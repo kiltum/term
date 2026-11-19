@@ -32,6 +32,7 @@ Usage:
   term ctl <command>        headless control CLI (see: term ctl help)
   term mcp                  stdio MCP server for local agents
   term tui [session-id]     attach in this terminal (text UI, no GPU)
+  term input-source         print the active macOS keyboard layout id
   term install-cli          link term and term-headless into PATH
   term uninstall-cli        remove those links
   term icat [flags] <image>...  display images/GIFs inline
@@ -87,6 +88,19 @@ whether a controller (UI window or agent) is attached. Does not start a core.
 		mcpUsage(w)
 	case "tui":
 		termcli.TUIUsage(w)
+	case "input-source":
+		_, _ = fmt.Fprint(w, `Usage: term input-source [--watch]
+
+Print the active macOS keyboard layout's input-source id and localized name.
+These ids key [cursor.layout-colors] in the config file:
+
+  [cursor.layout-colors]
+  "com.apple.keylayout.US" = "#00ff00"
+
+Add --watch and switch layouts to collect each id. An application's OSC 12
+cursor color still wins over the configured layout color.
+
+`)
 	case "icat":
 		_, _ = fmt.Fprint(w, `Usage: term icat [flags] <image>...
 

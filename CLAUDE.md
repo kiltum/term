@@ -74,6 +74,7 @@ background/keybindings/policy and render session content themselves.
 | `term attach [id]` | attach a UI window to a live session; no id picks the newest free one |
 | `term icat <image>...` | display images/GIFs inline through the kitty graphics protocol |
 | `term tui [id]` | attach in the current terminal with a text UI (no GPU; servers, serial paths, low-memory hosts) |
+| `term input-source [--watch]` | print the active macOS keyboard layout id and name (keys for `[cursor.layout-colors]`) |
 | `term install-cli` / `term uninstall-cli` | symlink `term` and `term-headless` into PATH (`/usr/local/bin` if writable, else `~/.local/bin`); also in the app menu as "Install Command Line Tool…". Never automatic |
 | `go test ./vt/... -update` | regenerate golden screens — review the diff |
 
@@ -261,6 +262,13 @@ Run flags: `-e <command>`, `-config <path>`, `-font-size <sp>`;
   late `metal:` failure from the window loop tries the same fallback once.
   `TERM_GL_ACTIVE=1` guards against exec loops. Never solve this by changing
   Gio's backend at runtime: the choice is a build tag in `gioui.org/app`.
+- Per-layout cursor colors (`[cursor.layout-colors]`, macOS): the GUI reads the
+  active input source through `platform.CurrentInputSource` (TIS) and swaps
+  the per-pane `BaseCursor` on layout changes, so application OSC 12 colors
+  still win. Keys are input-source ids like `com.apple.keylayout.US` or
+  `com.apple.keylayout.RussianWin`; users discover them with
+  `term input-source --watch`. Other platforms have no layout API and ignore
+  the table. The TUI does not use it.
 - The macOS application menu is built once by Gio in `gio_main` (Hide, Quit);
   the "Install Command Line Tool…" item is inserted from the first window's
   `w.Run` main-thread hop (`platform.InstallCLIMenu`), never from `FrameEvent`.

@@ -1,0 +1,64 @@
+//go:build darwin
+
+// Tracks the active macOS keyboard input source (layout or input method) so
+// the UI can react to switches, for example with a per-layout cursor color.
+
+#import <Carbon/Carbon.h>
+#import <AppKit/AppKit.h>
+
+// Implemented in Go; see inputsource_darwin.go.
+extern void termGoInputSourceChanged(void);
+
+static char *term_copy_cfstring(CFStringRef s) {
+	if (s == NULL) {
+		return NULL;
+	}
+	CFIndex len = CFStringGetMaximumSizeForEncoding(CFStringGetLength(s), kCFStringEncodingUTF8) + 1;
+	char *buf = malloc((size_t)len);
+	if (buf == NULL) {
+		return NULL;
+	}
+	if (!CFStringGetCString(s, buf, len, kCFStringEncodingUTF8)) {
+		free(buf);
+		return NULL;
+	}
+	return buf;
+}
+
+// term_copy_input_source_id returns a malloc'd UTF-8 input-source id, or NULL.
+char *term_copy_input_source_id(void) {
+	TISInputSourceRef src = TISCopyCurrentKeyboardLayoutInputSource();
+	if (src == NULL) {
+		return NULL;
+	}
+	char *out = term_copy_cfstring((CFStringRef)TISGetInputSourceProperty(src, kTISPropertyInputSourceID));
+	CFRelease(src);
+	return out;
+}
+
+// term_copy_input_source_name returns a malloc'd localized name, or NULL.
+char *term_copy_input_source_name(void) {
+	TISInputSourceRef src = TISCopyCurrentKeyboardLayoutInputSource();
+	if (src == NULL) {
+		return NULL;
+	}
+	char *out = term_copy_cfstring((CFStringRef)TISGetInputSourceProperty(src, kTISPropertyLocalizedName));
+	CFRelease(src);
+	return out;
+}
+
+// term_install_input_source_observer subscribes to layout switches once.
+void term_install_input_source_observer(void) {
+	static BOOL installed = NO;
+	if (installed) {
+		return;
+	}
+	installed = YES;
+	NSDistributedNotificationCenter *center = [NSDistributedNotificationCenter defaultCenter];
+	[center addObserverForName:(__bridge NSString *)kTISNotifySelectedKeyboardInputSourceChanged
+	                    object:nil
+	                     queue:nil
+	                usingBlock:^(NSNotification *note) {
+		                termGoInputSourceChanged();
+	                }];
+}

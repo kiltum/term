@@ -43,6 +43,12 @@ func SetInstallCLIHandler(func()) {}
 // InstallCLIMenu is a no-op where there is no application menu.
 func InstallCLIMenu() {}
 
+// CurrentInputSource reports no input source where the platform has none.
+func CurrentInputSource() (id, name string, ok bool) { return "", "", false }
+
+// SetInputSourceChangeHandler is a no-op where there is no input-source API.
+func SetInputSourceChangeHandler(func()) {}
+
 // SetReopenHandler is a no-op where the window system has no reopen
 // notification.
 func SetReopenHandler(func()) {}

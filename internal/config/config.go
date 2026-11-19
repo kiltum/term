@@ -127,6 +127,11 @@ type Cursor struct {
 	// Style is "block", "bar" or "underline".
 	Style string `toml:"style"`
 	Blink bool   `toml:"blink"`
+	// LayoutColors maps a macOS keyboard input-source id (for example
+	// "com.apple.keylayout.US") to the cursor color used while that layout is
+	// active. Run "term input-source" to see the active id. An application
+	// that sets its own cursor color (OSC 12) still wins.
+	LayoutColors map[string]string `toml:"layout-colors"`
 }
 
 // Selection controls selection behavior.
@@ -807,6 +812,17 @@ func (c Config) Validate() error {
 	case "block", "bar", "underline":
 	default:
 		return fmt.Errorf("config: cursor.style must be %q, %q or %q, got %q", "block", "bar", "underline", c.Cursor.Style)
+	}
+	if len(c.Cursor.LayoutColors) > 64 {
+		return fmt.Errorf("config: cursor.layout-colors is limited to 64 entries")
+	}
+	for id, spec := range c.Cursor.LayoutColors {
+		if strings.TrimSpace(id) == "" {
+			return fmt.Errorf("config: cursor.layout-colors has an empty input-source id")
+		}
+		if _, ok := vt.ParseColor(spec); !ok {
+			return fmt.Errorf("config: cursor.layout-colors[%q]: invalid color %q", id, spec)
+		}
 	}
 	if len([]rune(c.Selection.WordChars)) > 64 {
 		return fmt.Errorf("config: selection.word-chars is limited to 64 runes")

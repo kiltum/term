@@ -62,7 +62,10 @@ func TestDumpRoundTripCustom(t *testing.T) {
 	cfg.Theme.Cursor = "#ff0000"
 	cfg.Theme.Selection = "#00ff00"
 	cfg.Theme.Palette[0] = "#010101"
-	cfg.Cursor = Cursor{Style: "bar", Blink: true}
+	cfg.Cursor = Cursor{Style: "bar", Blink: true, LayoutColors: map[string]string{
+		"com.apple.keylayout.US":         "#00ff00",
+		"com.apple.keylayout.RussianWin": "#ff0000",
+	}}
 	cfg.Clipboard.OSC52 = "allow"
 	cfg.Notifications.Enabled = false
 	cfg.Bell.Sound = false

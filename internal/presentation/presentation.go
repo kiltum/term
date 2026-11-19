@@ -75,6 +75,9 @@ type Options struct {
 	Palette vt.Palette
 	// CursorColor is the client's default cursor color.
 	CursorColor vt.Color
+	// CursorLayoutColors maps a macOS input-source id to the cursor color
+	// used while that layout is active. Empty on other platforms.
+	CursorLayoutColors map[string]vt.Color
 	// ScrollMultiplier is the number of lines per wheel notch when the
 	// application is not using mouse reporting. Zero uses 3.
 	ScrollMultiplier float64
@@ -130,4 +133,14 @@ type Background struct {
 	Fit     string
 	Opacity float32
 	ID      uint64
+}
+
+// CursorColorFor returns the configured cursor color for an input-source id.
+// A zero color is treated as unset.
+func (o Options) CursorColorFor(id string) (vt.Color, bool) {
+	c, ok := o.CursorLayoutColors[id]
+	if !ok || c == (vt.Color{}) {
+		return vt.Color{}, false
+	}
+	return c, true
 }
