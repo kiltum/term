@@ -8,6 +8,7 @@
 
 // Implemented in Go; see inputsource_darwin.go.
 extern void termGoInputSourceChanged(void);
+extern void termGoInputSourceDelivered(char *id);
 
 static char *term_copy_cfstring(CFStringRef s) {
 	if (s == NULL) {
@@ -55,7 +56,18 @@ char *term_copy_input_source_name(void) {
 	return out;
 }
 
-// term_install_input_source_observer subscribes to layout switches once.
+// term_query_input_source reads the active input source on the main queue and
+// hands the id (or NULL) back to Go. It never blocks the caller: Gio's
+// Window.Run cannot be used here because it queues through the frame loop,
+// which may be idle (no receiver, no wakeup).
+void term_query_input_source(void) {
+	dispatch_async(dispatch_get_main_queue(), ^{
+		termGoInputSourceDelivered(term_copy_input_source_id());
+	});
+}
+
+// term_install_input_source_observer subscribes to layout switches once. The
+// notification arrives on a background thread, so it only schedules a query.
 void term_install_input_source_observer(void) {
 	static BOOL installed = NO;
 	if (installed) {
@@ -67,6 +79,6 @@ void term_install_input_source_observer(void) {
 	                    object:nil
 	                     queue:nil
 	                usingBlock:^(NSNotification *note) {
-		                termGoInputSourceChanged();
+		                term_query_input_source();
 	                }];
 }

@@ -8,6 +8,7 @@ package platform
 
 char *term_copy_input_source_id(void);
 char *term_copy_input_source_name(void);
+void term_query_input_source(void);
 void term_install_input_source_observer(void);
 */
 import "C"
@@ -27,7 +28,8 @@ func copyInputString(p *C.char) string {
 
 // CurrentInputSource returns the active keyboard input source's id (for
 // example "com.apple.keylayout.US") and its localized name. ok is false where
-// no input source is available.
+// no input source is available or when called off the main thread. Use
+// QueryInputSource from an application.
 func CurrentInputSource() (id, name string, ok bool) {
 	id = copyInputString(C.term_copy_input_source_id())
 	name = copyInputString(C.term_copy_input_source_name())
@@ -36,25 +38,34 @@ func CurrentInputSource() (id, name string, ok bool) {
 
 var (
 	inputSourceMu sync.Mutex
-	inputSourceFn func()
+	inputSourceFn func(id string)
 )
 
-// SetInputSourceChangeHandler registers a callback invoked when the user
-// switches keyboard layout. It is safe to call from any goroutine once; the
-// callback runs on its own goroutine.
-func SetInputSourceChangeHandler(fn func()) {
+// SetInputSourceChangeHandler registers fn for the active input source. It is
+// called once with the result of every QueryInputSource and whenever the user
+// switches keyboard layout. fn runs on its own goroutine and receives an empty
+// id when no source is available.
+func SetInputSourceChangeHandler(fn func(id string)) {
 	inputSourceMu.Lock()
 	inputSourceFn = fn
 	inputSourceMu.Unlock()
 	C.term_install_input_source_observer()
 }
 
-//export termGoInputSourceChanged
-func termGoInputSourceChanged() {
+// QueryInputSource asks for the active input source. The read happens on the
+// AppKit main thread; the handler set with SetInputSourceChangeHandler
+// receives the id. It never blocks and is safe from any goroutine.
+func QueryInputSource() {
+	C.term_query_input_source()
+}
+
+//export termGoInputSourceDelivered
+func termGoInputSourceDelivered(p *C.char) {
+	id := copyInputString(p)
 	inputSourceMu.Lock()
 	fn := inputSourceFn
 	inputSourceMu.Unlock()
 	if fn != nil {
-		go fn()
+		go fn(id)
 	}
 }

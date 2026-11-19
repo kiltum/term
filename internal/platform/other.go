@@ -47,7 +47,10 @@ func InstallCLIMenu() {}
 func CurrentInputSource() (id, name string, ok bool) { return "", "", false }
 
 // SetInputSourceChangeHandler is a no-op where there is no input-source API.
-func SetInputSourceChangeHandler(func()) {}
+func SetInputSourceChangeHandler(func(string)) {}
+
+// QueryInputSource is a no-op where there is no input-source API.
+func QueryInputSource() {}
 
 // SetReopenHandler is a no-op where the window system has no reopen
 // notification.

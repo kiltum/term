@@ -627,15 +627,6 @@ func (st *clientState) applyLayoutCursor() {
 	st.invalidate()
 }
 
-// queryLayout reads the active keyboard layout and schedules a cursor update.
-// TIS assertions require this to run on the AppKit main thread, so callers
-// schedule it through Window.Run; off-main calls report no source.
-func (st *clientState) queryLayout() {
-	if id, _, ok := platform.CurrentInputSource(); ok {
-		st.setLayoutID(id)
-	}
-}
-
 func (st *clientState) setLayoutID(id string) {
 	st.layoutMu.Lock()
 	st.layoutID = id

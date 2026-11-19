@@ -81,7 +81,10 @@ func Run(opts Options) error {
 
 	m := &windowManager{connect: connect, ui: uio, done: make(chan struct{}), reloadConfig: opts.ReloadConfig}
 	// Keyboard layout switches update the configured per-layout cursor color.
-	platform.SetInputSourceChangeHandler(m.inputSourceChanged)
+	// The platform reads the source on the AppKit main thread and calls back;
+	// no Gio call is involved, so an idle window cannot stall it.
+	platform.SetInputSourceChangeHandler(m.layoutChanged)
+	platform.QueryInputSource()
 	// Cmd+N is "new window" in the terminal sense: a window with a new shell,
 	// not a reattach to a detached session. Launching term still attaches to
 	// the newest free session, and `term attach <id>` selects one explicitly.
@@ -132,6 +135,9 @@ func Run(opts Options) error {
 type windowManager struct {
 	connect connectFunc
 	ui      presentation.Options
+	// layoutID is the last keyboard layout reported by the platform, cached
+	// so a window that opens before the first query result still gets it.
+	layoutID string
 
 	mu       sync.Mutex
 	windows  map[*clientState]*app.Window
@@ -225,7 +231,11 @@ func (m *windowManager) startWindow(st *clientState, ui presentation.Options) {
 	m.live++
 	first := m.opened == 0
 	m.opened++
+	layoutID := m.layoutID
 	m.mu.Unlock()
+	if layoutID != "" {
+		st.setLayoutID(layoutID)
+	}
 
 	go func() {
 		err := st.eventLoop(w)
@@ -249,22 +259,18 @@ func (m *windowManager) startWindow(st *clientState, ui presentation.Options) {
 	}()
 }
 
-// inputSourceChanged re-reads the active keyboard layout for every window. The
-// TIS query has to run on the AppKit main thread, so each window schedules it
-// through Window.Run; the resulting update wakes the frame loop.
-func (m *windowManager) inputSourceChanged() {
+// layoutChanged applies a new keyboard layout id to every window.
+func (m *windowManager) layoutChanged(id string) {
+	slog.Debug("clientui: keyboard layout", "id", id)
 	m.mu.Lock()
+	m.layoutID = id
 	states := make([]*clientState, 0, len(m.windows))
 	for st := range m.windows {
 		states = append(states, st)
 	}
 	m.mu.Unlock()
 	for _, st := range states {
-		win := st.win
-		if win == nil {
-			continue
-		}
-		go win.Run(st.queryLayout)
+		st.setLayoutID(id)
 	}
 }
 
@@ -541,7 +547,6 @@ func (st *clientState) eventLoop(w *app.Window) error {
 		closingSince   time.Time
 		chordInstalled bool
 		menuInstalled  bool
-		layoutQueried  bool
 	)
 
 	for {
@@ -592,12 +597,6 @@ func (st *clientState) eventLoop(w *app.Window) error {
 				// The app menu is an AppKit property, built once by Gio; add
 				// the "Install Command Line Tool…" item from the main thread.
 				go w.Run(func() { platform.InstallCLIMenu() })
-			}
-
-			if !layoutQueried {
-				layoutQueried = true
-				// TIS input-source queries must run on the AppKit main thread.
-				go w.Run(st.queryLayout)
 			}
 
 			if st.layoutDirty.Swap(false) {
