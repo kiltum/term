@@ -167,6 +167,10 @@ Run flags: `-e <command>`, `-config <path>`, `-font-size <sp>`;
   Hot behavioral modes stay in the typed `Modes` struct.
 - Synchronized output (DECSET 2026) means "do not present until reset": buffer
   damage, do not drop it.
+- macOS press-and-hold accents are disabled per app in
+  `platform.DisablePressAndHold` (called before `app.Main`): a held character
+  key must repeat into the pane, not open the accented-variants picker. Do not
+  remove it; the setting is the app's own preference, not the global one.
 - macOS: plain and Option-composed characters arrive through `key.EditEvent`;
   do not re-send printable `key.Event`s. Alt+special keys still carry ModAlt.
 - macOS printable modified chords use the physical key, not the layout

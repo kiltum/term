@@ -286,6 +286,11 @@ func main() {
 	// installer as `term install-cli`; the item is added by the first window.
 	platform.SetInstallCLIHandler(installCLIFromMenu)
 
+	// Holding a character key must repeat into the terminal, not open macOS's
+	// accented-variants picker. The setting is per application and must be in
+	// place before the input context starts.
+	platform.DisablePressAndHold()
+
 	opts, err := buildUIOptions(cfg, *configPath)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "term: %v\n", err)

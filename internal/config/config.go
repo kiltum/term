@@ -384,22 +384,51 @@ func Load(path string) (Config, error) {
 		if errors.Is(err, os.ErrNotExist) {
 			if legacy := legacyDefaultPath(); legacy != "" {
 				if legacyData, legacyErr := os.ReadFile(legacy); legacyErr == nil {
-					return parse(legacyData, filepath.Dir(legacy))
+					cfg, perr := parse(legacyData, filepath.Dir(legacy))
+					if perr != nil {
+						return Config{}, withPath(legacy, perr)
+					}
+					return cfg, nil
 				}
 			}
 			return Default(), nil
 		}
 		if err != nil {
-			return Config{}, fmt.Errorf("config: %w", err)
+			return Config{}, withPath(path, err)
 		}
-		return parse(data, filepath.Dir(path))
+		cfg, err := parse(data, filepath.Dir(path))
+		if err != nil {
+			return Config{}, withPath(path, err)
+		}
+		return cfg, nil
 	}
 
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return Config{}, fmt.Errorf("config: %w", err)
+		return Config{}, withPath(path, err)
 	}
-	return parse(data, filepath.Dir(path))
+	cfg, err := parse(data, filepath.Dir(path))
+	if err != nil {
+		return Config{}, withPath(path, err)
+	}
+	return cfg, nil
+}
+
+// withPath names the file a config error came from. parse prefixes its errors
+// with "config: "; this replaces that prefix with the path instead of
+// repeating both.
+func withPath(path string, err error) error {
+	if path == "" {
+		return err
+	}
+	var pe *os.PathError
+	if errors.As(err, &pe) {
+		return fmt.Errorf("config %s: %w", path, pe.Err)
+	}
+	if rest, ok := strings.CutPrefix(err.Error(), "config: "); ok {
+		return fmt.Errorf("config %s: %s", path, rest)
+	}
+	return fmt.Errorf("config %s: %w", path, err)
 }
 
 // Parse decodes TOML over the built-in defaults. Relative theme paths are
@@ -412,7 +441,7 @@ func parse(data []byte, baseDir string) (Config, error) {
 	dec := toml.NewDecoder(bytes.NewReader(data))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&cfg); err != nil {
-		return Config{}, fmt.Errorf("config: %w", err)
+		return Config{}, fmt.Errorf("config: %w", describeTOMLError(err))
 	}
 	if err := applyKeybindings(&cfg, data); err != nil {
 		return Config{}, err
@@ -427,6 +456,40 @@ func parse(data []byte, baseDir string) (Config, error) {
 		return Config{}, err
 	}
 	return cfg, nil
+}
+
+// describeTOMLError adds the source position go-toml's Error() omits, plus the
+// highlighted line context. Unknown fields are listed with their own
+// positions.
+func describeTOMLError(err error) error {
+	// Check the strict error before DecodeError: it unwraps to the individual
+	// field errors, and only the outer value carries every missing field.
+	var se *toml.StrictMissingError
+	if errors.As(err, &se) {
+		parts := make([]string, 0, len(se.Errors))
+		for i := range se.Errors {
+			e := &se.Errors[i]
+			line, column := e.Position()
+			key := strings.Join(e.Key(), ".")
+			if key == "" {
+				key = "unknown"
+			}
+			parts = append(parts, fmt.Sprintf("line %d, column %d: unknown field %q", line, column, key))
+		}
+		if len(parts) > 0 {
+			return errors.New(strings.Join(parts, "; "))
+		}
+	}
+	var de *toml.DecodeError
+	if errors.As(err, &de) {
+		line, column := de.Position()
+		msg := strings.TrimPrefix(de.Error(), "toml: ")
+		if snippet := de.String(); snippet != "" {
+			return fmt.Errorf("line %d, column %d: %s\n%s", line, column, msg, snippet)
+		}
+		return fmt.Errorf("line %d, column %d: %s", line, column, msg)
+	}
+	return err
 }
 
 // defaultKeybindings converts the keybind package defaults into the resolved

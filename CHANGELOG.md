@@ -28,6 +28,14 @@ candidates tagged `-rc.N`.
 
 ### Fixed
 
+- Holding a character key now auto-repeats into the terminal instead of opening
+  macOS's accented-variants picker. The app disables
+  `ApplePressAndHoldEnabled` in its own preferences before the input context
+  starts, leaving the user's global defaults alone.
+- Config errors now name the file, line and column and show the offending line
+  with a caret, for example `term: config ~/.config/term/config.toml: line 3,
+  column 2: expected '=' after key`. Unknown fields list their key and position
+  too.
 - macOS layout changes no longer deadlock the UI. Input-source notifications are
   queued to one dispatcher goroutine (latest id wins) instead of calling
   `Window.Invalidate` on the AppKit main thread, where Gio's `Invalidate`

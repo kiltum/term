@@ -235,6 +235,66 @@ func TestParseErrors(t *testing.T) {
 	}
 }
 
+func TestParseErrorHasPositionAndContext(t *testing.T) {
+	_, err := Parse([]byte("font-size 12\n"))
+	if err == nil {
+		t.Fatal("expected a parse error")
+	}
+	msg := err.Error()
+	for _, want := range []string{
+		"line 1, column 11",
+		"expected '=' after key",
+		"1| font-size 12",
+		"~",
+	} {
+		if !strings.Contains(msg, want) {
+			t.Fatalf("error %q missing %q", msg, want)
+		}
+	}
+}
+
+func TestLoadErrorNamesFileAndLine(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.toml")
+	if err := os.WriteFile(path, []byte("x = 1\ny = 2\nz\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, err := Load(path)
+	if err == nil {
+		t.Fatal("expected a parse error")
+	}
+	msg := err.Error()
+	for _, want := range []string{
+		"config " + path + ": line 3, column 2",
+		"expected '=' after key",
+		"3| z",
+	} {
+		if !strings.Contains(msg, want) {
+			t.Fatalf("error %q missing %q", msg, want)
+		}
+	}
+}
+
+func TestUnknownFieldHasPosition(t *testing.T) {
+	_, err := Parse([]byte("wat = 1\n"))
+	if err == nil {
+		t.Fatal("expected an error")
+	}
+	if msg := err.Error(); !strings.Contains(msg, `line 1, column 1: unknown field "wat"`) {
+		t.Fatalf("unknown-field error = %q", msg)
+	}
+}
+
+func TestLoadMissingFileNamesPath(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "missing.toml")
+	_, err := Load(path)
+	if err == nil {
+		t.Fatal("expected an error")
+	}
+	if msg := err.Error(); !strings.Contains(msg, "config "+path+": no such file") {
+		t.Fatalf("missing-file error = %q", msg)
+	}
+}
+
 func TestApply(t *testing.T) {
 	cfg := Default()
 	cfg.Theme.Foreground = "#010203"

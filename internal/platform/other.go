@@ -55,6 +55,9 @@ func QueryInputSource() {}
 // RunInputSourceLoop is a no-op where there is no input-source API.
 func RunInputSourceLoop() {}
 
+// DisablePressAndHold is a no-op where the window system has no accent picker.
+func DisablePressAndHold() {}
+
 // SetReopenHandler is a no-op where the window system has no reopen
 // notification.
 func SetReopenHandler(func()) {}
