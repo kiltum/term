@@ -70,7 +70,7 @@ endef
 # vendored tuitest checkout under tests/ is not reformatted or linted here.
 PKGDIRS := $(shell $(GO) list -f '{{.Dir}}' ./...)
 
-.PHONY: all build build-gui build-headless linux run test test-race bench bench-record bench-compare vet lint fmt fmt-check fuzz-short fuzz-all conformance esctest2 vtdiff vtdiff-random hyperlink-demo package local sign notarize icons tools clean
+.PHONY: all build build-gui build-headless linux run test test-race bench bench-record bench-compare vet lint fmt fmt-check fuzz-short fuzz-all conformance esctest2 vtdiff vtdiff-random hyperlink-demo package local sign notarize icons tools clean clean-cache
 
 all: fmt-check vet test build linux
 
@@ -248,3 +248,10 @@ clean:
 	rm -rf bin dist
 	# Binaries from an ad-hoc `go build ./cmd/...` land in the repository root.
 	rm -f term term-gl term-headless
+
+# The Go build cache is shared by every project on the machine and costs time
+# to refill, so `clean` leaves it alone. Correct compiler flags already
+# invalidate the entries that matter; this target is for a guaranteed cold
+# build when diagnosing a bad cache.
+clean-cache:
+	$(GO) clean -cache
