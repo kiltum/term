@@ -31,7 +31,10 @@ candidates tagged `-rc.N`.
 - macOS builds set `MACOSX_DEPLOYMENT_TARGET` from `MACOS_MIN` (13.0). A bundle
   built on Tahoe used to carry `minos 26.0` in its cgo binaries and refused to
   start on Sonoma; the GUI binaries now advertise the same minimum as
-  `LSMinimumSystemVersion`.
+  `LSMinimumSystemVersion`. The target is also passed through
+  `CGO_CFLAGS`/`CGO_LDFLAGS`, so cgo objects cached from an earlier build are
+  recompiled instead of being linked at a newer minimum (ld warned that object
+  files were "built for newer macOS").
 - Build setup for newcomers: `make fmt-check`, `make lint` and `make fmt` stop
   with a `run 'make tools' once` hint when the pinned tools are missing
   instead of a shell "No such file or directory". README and

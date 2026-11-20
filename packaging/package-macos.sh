@@ -29,8 +29,19 @@ go_cmd=${GO:-go}
 
 # The cgo link step takes the host macOS version as its deployment target when
 # this is unset, which makes the bundle refuse to start on older systems. Keep
-# the binaries and LSMinimumSystemVersion on the same version.
+# the binaries and LSMinimumSystemVersion on the same version, and pass the
+# flag to the C compiler too: the Go build cache does not key on
+# MACOSX_DEPLOYMENT_TARGET alone.
 export MACOSX_DEPLOYMENT_TARGET=$min_macos
+case " ${CGO_CFLAGS:-} " in
+	*" -mmacosx-version-min="*) ;;
+	*) CGO_CFLAGS="${CGO_CFLAGS:-} -mmacosx-version-min=$min_macos" ;;
+esac
+case " ${CGO_LDFLAGS:-} " in
+	*" -mmacosx-version-min="*) ;;
+	*) CGO_LDFLAGS="${CGO_LDFLAGS:-} -mmacosx-version-min=$min_macos" ;;
+esac
+export CGO_CFLAGS CGO_LDFLAGS
 
 # CFBundleShortVersionString must be numeric: v1.0.0-rc.1 -> 1.0.0.
 plist_version=${version#v}

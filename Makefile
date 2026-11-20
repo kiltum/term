@@ -27,8 +27,16 @@ BUILD_NUMBER ?= 1
 MACOS_MIN ?= 13.0
 # cgo builds otherwise take the build machine's macOS version as their
 # deployment target (a Tahoe-built bundle refused to start on Sonoma). Keep the
-# GUI binaries compatible with LSMinimumSystemVersion.
+# GUI binaries compatible with LSMinimumSystemVersion. The flags are explicit
+# because the Go build cache keys on CGO_CFLAGS, not on
+# MACOSX_DEPLOYMENT_TARGET: without them cached objects built on a newer macOS
+# are reused and ld warns that they target (e.g.) 26.0 while linking for 13.0.
 export MACOSX_DEPLOYMENT_TARGET ?= $(MACOS_MIN)
+ifeq ($(shell $(GO) env GOOS),darwin)
+CGO_CFLAGS += -mmacosx-version-min=$(MACOS_MIN)
+CGO_LDFLAGS += -mmacosx-version-min=$(MACOS_MIN)
+export CGO_CFLAGS CGO_LDFLAGS
+endif
 ARCHS ?= arm64 amd64
 CODESIGN_IDENTITY ?=
 NOTARY_PROFILE ?=
