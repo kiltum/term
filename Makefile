@@ -51,7 +51,7 @@ PKGDIRS := $(shell $(GO) list -f '{{.Dir}}' ./...)
 
 .PHONY: all build build-gui build-headless linux run test test-race bench bench-record bench-compare vet lint fmt fmt-check fuzz-short fuzz-all conformance esctest2 vtdiff vtdiff-random hyperlink-demo package local sign notarize icons tools clean
 
-all: fmt-check vet test build
+all: fmt-check vet test build linux
 
 build: build-gui build-headless
 
