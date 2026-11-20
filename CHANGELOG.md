@@ -81,6 +81,14 @@ candidates tagged `-rc.N`.
 
 ### Added
 
+- Hang diagnostics: diagnostic builds (`make local`, or `make package DIAG=1`)
+  register `SIGUSR1` and write all goroutine stacks with version and args to
+  `$TMPDIR/term-stack-<pid>.txt` without exiting; `-version` names them `diag`.
+  `make package` stays the clean user build. The bundle ships
+  `Contents/Resources/term-hang-report.sh`, which finds every term process,
+  collects stacks, a native `sample`, process state and macOS reports, and
+  prints one archive to send; `docs/DEBUGGING.md` covers it and the manual
+  fallback.
 - Program status (OSC 7501): programs can report `idle`, `working`, `done`,
   `blocked` and `error` records with kind, progress, app, title, message and
   record paths. `vt` validates and bounds the reports, applies the

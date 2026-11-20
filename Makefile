@@ -21,10 +21,15 @@ VERSION_LDFLAGS := -X github.com/kiltum/term/internal/version.Version=$(VERSION)
 # macOS packaging. The bundle is unsigned by default; sign/notarize need an
 # Apple Developer identity and keychain profile.
 OUT_DIR ?= dist
-APP := $(OUT_DIR)/term.app
+APP = $(OUT_DIR)/term.app
 BUNDLE_ID ?= dev.kiltum.term
 BUILD_NUMBER ?= 1
 MACOS_MIN ?= 13.0
+# DIAG=1 builds the diagnostic variant: SIGUSR1 writes all goroutine stacks to
+# $TMPDIR/term-stack-<pid>.txt and -version names the build "diag". `package`
+# stays the clean user build; `local` turns it on, and `make package DIAG=1`
+# produces a diagnostic bundle for a tester who must capture a hang.
+DIAG ?=
 # cgo builds otherwise take the build machine's macOS version as their
 # deployment target (a Tahoe-built bundle refused to start on Sonoma). Keep the
 # GUI binaries compatible with LSMinimumSystemVersion. The flags are explicit
@@ -115,21 +120,26 @@ package:
 	VERSION="$(VERSION)" COMMIT="$(COMMIT)" BUILD_DATE="$(BUILD_DATE)" \
 	BUNDLE_ID="$(BUNDLE_ID)" BUILD_NUMBER="$(BUILD_NUMBER)" \
 	MACOS_MIN="$(MACOS_MIN)" ARCHS="$(ARCHS)" OUT_DIR="$(OUT_DIR)" GO="$(GO)" \
-	./packaging/package-macos.sh
+	DIAG="$(DIAG)" ./packaging/package-macos.sh
 
 # Regenerate the app-icon assets on the macOS icon grid (needs ImageMagick).
 icons:
 	./icon/generate.sh
 
-# Build the bundle and install it for local use. Quit the running app first;
-# replacing a bundle under a live process leaves the old window on the old code.
+# Build the bundle and install it for local use. This is the diagnostic build:
+# SIGUSR1 dumps goroutine stacks (see docs/DEBUGGING.md) and -version says
+# "diag". It is packaged into dist-local/ so the clean user artifact in dist/
+# is not overwritten. Quit the running app first; replacing a bundle under a
+# live process leaves the old window on the old code.
 INSTALL_DIR ?= /Applications
+local: OUT_DIR := dist-local
+local: DIAG := 1
 local: package
 	@mkdir -p "$(INSTALL_DIR)" || { echo "cannot create $(INSTALL_DIR); run with sudo or set INSTALL_DIR"; exit 1; }
 	@test -w "$(INSTALL_DIR)" || { echo "$(INSTALL_DIR) is not writable; run with sudo or set INSTALL_DIR"; exit 1; }
 	rm -rf "$(INSTALL_DIR)/term.app"
 	ditto "$(APP)" "$(INSTALL_DIR)/term.app"
-	@echo "installed $(INSTALL_DIR)/term.app"
+	@echo "installed $(INSTALL_DIR)/term.app (diagnostic build; -version shows diag)"
 
 sign: package
 	@test -n "$(CODESIGN_IDENTITY)" || { echo "set CODESIGN_IDENTITY='Developer ID Application: ...' (or '-' for ad-hoc)"; exit 1; }
@@ -245,7 +255,7 @@ tools:
 	$(GO) install golang.org/x/perf/cmd/benchstat@$(BENCHSTAT_VERSION)
 
 clean:
-	rm -rf bin dist
+	rm -rf bin dist dist-local
 	# Binaries from an ad-hoc `go build ./cmd/...` land in the repository root.
 	rm -f term term-gl term-headless
 

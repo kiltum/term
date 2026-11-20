@@ -60,7 +60,8 @@ from build metadata.
 
 ```sh
 make package                    # unsigned universal dist/term.app + zip
-make local                      # package and install at /Applications/term.app
+make local                      # diagnostic build installed at /Applications/term.app
+make package DIAG=1             # diagnostic bundle for a tester
 make sign CODESIGN_IDENTITY='Developer ID Application: Name (TEAMID)'
 make notarize NOTARY_PROFILE=term-notary
 ```
@@ -74,10 +75,14 @@ is needed for this step. Builds set `MACOSX_DEPLOYMENT_TARGET` from `MACOS_MIN`
 minimum; check with
 `otool -l dist/term.app/Contents/MacOS/term | grep -A3 LC_BUILD_VERSION`.
 
-`make local` is the developer install path: package, remove the previous
-`/Applications/term.app`, and copy the new bundle with `ditto`. Quit the running
-app first so the old process is not left running old code. `INSTALL_DIR`
-overrides the destination.
+`make local` is the developer install path: it builds the diagnostic variant
+(SIGUSR1 stack dumps; `term -version` ends with `diag`) into `dist-local/`,
+then removes the previous `/Applications/term.app` and copies the new bundle
+with `ditto`. `make package` stays the clean user artifact; use
+`make package DIAG=1` when a tester needs the hang diagnostics. The bundle
+ships `Contents/Resources/term-hang-report.sh`, which collects a hang into one
+archive. Quit the running app first so the old process is not left running old
+code. `INSTALL_DIR` overrides the destination.
 
 `make sign` is opt-in and requires a Developer ID Application identity in the
 keychain. It signs the bundled `term-gl` and `term-headless` helpers before

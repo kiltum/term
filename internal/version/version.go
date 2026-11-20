@@ -26,6 +26,9 @@ var (
 	Commit = ""
 	// Date is the UTC build timestamp.
 	Date = ""
+	// Diagnostics is "1" in a diagnostic build (make local). It is set by the
+	// linker so -version names the variant that writes SIGUSR1 stack dumps.
+	Diagnostics = ""
 )
 
 // String returns the one-line identity printed by term -version.
@@ -39,6 +42,9 @@ func String() string {
 		details = append(details, "built "+date)
 	}
 	details = append(details, runtime.Version()+" "+runtime.GOOS+"/"+runtime.GOARCH)
+	if Diagnostics != "" {
+		details = append(details, "diag")
+	}
 	return fmt.Sprintf("term %s (%s)", ver, strings.Join(details, ", "))
 }
 

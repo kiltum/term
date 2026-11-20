@@ -52,8 +52,11 @@ background/keybindings/policy and render session content themselves.
 | `make bench-record` | record `benchmarks/<goos>-<goarch>.txt` |
 | `make bench-compare BENCH_NEW=<file>` | benchstat diff against the baseline |
 | `term -version` | print release, commit, build time and toolchain |
-| `make package` | build universal unsigned `dist/term.app` and zip |
-| `make local` | package and install at `/Applications/term.app` |
+| `kill -USR1 <pid>` | diagnostic builds only: write all goroutine stacks to `$TMPDIR/term-stack-<pid>.txt` (GUI, core and workers; see `docs/DEBUGGING.md`) |
+| `scripts/term-hang-report.sh` | one-command hang report: finds term processes, writes stacks/sample/system info and prints one archive |
+| `make package` | build universal unsigned `dist/term.app` and zip (clean user build) |
+| `make local` | build the diagnostic variant in `dist-local/` (`DIAG=1`, `-version` ends with `diag`, SIGUSR1 stack dumps) and install it at `/Applications/term.app` |
+| `make package DIAG=1` | diagnostic bundle for a tester who must capture a hang |
 | `make icons` | regenerate the app-icon assets (needs ImageMagick) |
 | `make sign` / `make notarize` | optional Developer ID signing / notarization |
 | `make lint` | golangci-lint (v2 config) |
@@ -320,4 +323,5 @@ Run flags: `-e <command>`, `-config <path>`, `-font-size <sp>`;
 - docs/ROADMAP.md — milestones
 - docs/RELEASING.md — versioning, tagging and packaging
 - docs/SMOKE.md — interactive pre-release checklist
+- docs/DEBUGGING.md — SIGUSR1 stack dump and native hang diagnostics
 - docs/adr/ — recorded decisions

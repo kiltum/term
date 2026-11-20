@@ -3,8 +3,9 @@
 #
 # Usage: make package
 # Environment overrides: VERSION, COMMIT, BUILD_DATE, BUNDLE_ID, BUILD_NUMBER,
-# MACOS_MIN, ARCHS, OUT_DIR. The bundle is unsigned; run `make sign` and
-# `make notarize` with an Apple Developer identity for distribution.
+# MACOS_MIN, ARCHS, OUT_DIR, DIAG. The bundle is unsigned; run `make sign` and
+# `make notarize` with an Apple Developer identity for distribution. DIAG=1
+# enables SIGUSR1 hang dumps (make local does this).
 
 set -eu
 
@@ -52,6 +53,9 @@ case $plist_version in
 esac
 
 ldflags="-X github.com/kiltum/term/internal/version.Version=$version -X github.com/kiltum/term/internal/version.Commit=$commit -X github.com/kiltum/term/internal/version.Date=$BUILD_DATE"
+if [ -n "${DIAG:-}" ]; then
+	ldflags="$ldflags -X github.com/kiltum/term/internal/diag.Enabled=1 -X github.com/kiltum/term/internal/version.Diagnostics=1"
+fi
 
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/term-package.XXXXXX")
 trap 'rm -rf "$tmp"' EXIT
@@ -93,6 +97,9 @@ cp "$tmp/term-gl" "$app/Contents/MacOS/term-gl"
 cp "$tmp/term-headless" "$app/Contents/MacOS/term-headless"
 chmod +x "$app/Contents/MacOS/term" "$app/Contents/MacOS/term-gl" "$app/Contents/MacOS/term-headless"
 cp icon/platform/terminal.icns "$app/Contents/Resources/AppIcon.icns"
+# One-command hang report for a tester who only has the app.
+cp scripts/term-hang-report.sh "$app/Contents/Resources/term-hang-report.sh"
+chmod +x "$app/Contents/Resources/term-hang-report.sh"
 printf 'APPL????' >"$app/Contents/PkgInfo"
 sed \
 	-e "s|__BUNDLE_ID__|$bundle_id|g" \

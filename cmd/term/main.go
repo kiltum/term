@@ -22,6 +22,7 @@ import (
 	"github.com/kiltum/term/internal/clientui"
 	"github.com/kiltum/term/internal/config"
 	"github.com/kiltum/term/internal/corecmd"
+	"github.com/kiltum/term/internal/diag"
 	"github.com/kiltum/term/internal/fonts"
 	"github.com/kiltum/term/internal/keybind"
 	"github.com/kiltum/term/internal/launch"
@@ -38,6 +39,7 @@ import (
 )
 
 func main() {
+	diag.Install()
 	// Hidden pane-worker role: the core passes a socketpair as fd 3 and the
 	// worker reads WORKER_INIT from it.
 	if len(os.Args) > 1 && os.Args[1] == "__worker" {

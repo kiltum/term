@@ -66,10 +66,16 @@ in `vt`, `internal/*` and esctest2; this file is the interactive layer.
 
 - [ ] `make package` creates `dist/term.app` and
       `dist/term-<version>-macos.zip` without an Apple Developer key.
-- [ ] `make local` installs the new bundle at `/Applications/term.app`; after
-      relaunching it, the standalone-launch checks below pass.
-      `INSTALL_DIR=/tmp/term-apps make local` works without writing to
+- [ ] `make local` installs the diagnostic bundle at `/Applications/term.app`;
+      its `-version` ends with `diag`, and
+      `/Applications/term.app/Contents/Resources/term-hang-report.sh` is
+      executable. After relaunching it, the standalone-launch checks below
+      pass. `INSTALL_DIR=/tmp/term-apps make local` works without writing to
       `/Applications`.
+- [ ] `dist/term.app/Contents/MacOS/term -version` (the user package) does not
+      contain `diag`; `scripts/term-hang-report.sh` against a running release
+      build collects system/sample data, says it is not a diagnostic build in
+      `notes.txt`, and leaves the app running.
 - [ ] `file dist/term.app/Contents/MacOS/term` reports a universal binary with
       `x86_64` and `arm64`; `plutil -lint dist/term.app/Contents/Info.plist`
       passes and the icon appears both in the Dock and the app switcher.

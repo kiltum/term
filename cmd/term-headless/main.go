@@ -10,6 +10,7 @@ import (
 	"os"
 
 	"github.com/kiltum/term/internal/corecmd"
+	"github.com/kiltum/term/internal/diag"
 	"github.com/kiltum/term/internal/remote"
 	"github.com/kiltum/term/internal/termcli"
 	"github.com/kiltum/term/internal/version"
@@ -17,6 +18,7 @@ import (
 )
 
 func main() {
+	diag.Install()
 	if len(os.Args) > 1 {
 		switch os.Args[1] {
 		case "__worker":

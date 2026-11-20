@@ -142,17 +142,26 @@ make build VERSION=v1.0.0 COMMIT=$(git rev-parse --short HEAD) \
 ## Package (macOS)
 
 ```sh
-make package            # dist/term.app + dist/term-<version>-macos.zip
-make local              # same bundle installed at /Applications/term.app
+make package            # clean user build: dist/term.app + dist/term-<version>-macos.zip
+make local              # diagnostic build installed at /Applications/term.app
+make package DIAG=1     # diagnostic bundle (for a tester who must capture a hang)
 make sign CODESIGN_IDENTITY='Developer ID Application: Your Name (TEAMID)'
 make notarize NOTARY_PROFILE=term-notary
 ```
 
-`make local` is `make package` plus a copy to `/Applications/term.app`
-(override with `INSTALL_DIR=...`); quit the running app first. Neither target
-requires an Apple Developer key. `make sign` and `make notarize` are separate
-opt-in steps and explain what to set when the identity or keychain profile is
-missing. `CODESIGN_IDENTITY=-` performs an ad-hoc signature for local testing.
+`make package` is the artifact for users. `make local` builds the diagnostic
+variant in `dist-local/` (`term -version` ends with `diag`, and SIGUSR1 writes
+goroutine stacks) and installs it, so it never overwrites the clean user
+artifact; override the destination with `INSTALL_DIR=...`. Quit the running app
+first. Neither target requires an Apple Developer key. `make sign` and
+`make notarize` are separate opt-in steps and explain what to set when the
+identity or keychain profile is missing. `CODESIGN_IDENTITY=-` performs an
+ad-hoc signature for local testing.
+
+The bundle includes `Contents/Resources/term-hang-report.sh`: a tester who sees
+a hang runs it from another terminal and sends the one archive it prints. See
+[docs/DEBUGGING.md](docs/DEBUGGING.md).
+
 `make icons` regenerates the app-icon assets from the master artwork and needs
 ImageMagick; see [icon/README.md](icon/README.md).
 
@@ -308,6 +317,7 @@ animated GIFs use kitty full-frame animation.
 - [Releasing](docs/RELEASING.md)
 - [Roadmap](docs/ROADMAP.md)
 - [Manual smoke checklist](docs/SMOKE.md)
+- [Debugging a hang](docs/DEBUGGING.md)
 
 ## License
 
