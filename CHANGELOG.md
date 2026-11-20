@@ -28,6 +28,11 @@ candidates tagged `-rc.N`.
 
 ### Fixed
 
+- Build setup for newcomers: `make fmt-check`, `make lint` and `make fmt` stop
+  with a `run 'make tools' once` hint when the pinned tools are missing
+  instead of a shell "No such file or directory". README and
+  `docs/LINUX.md` document the one-time `make tools` step and note that
+  `make build` needs only Go and the C toolchain.
 - TUI detach no longer deadlocks: Ctrl+Q, SIGTERM and SIGHUP close the core
   connection before waiting for the reader goroutine, and the terminal (cursor
   shape, title, alt screen, bracketed paste) is restored.

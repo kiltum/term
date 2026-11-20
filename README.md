@@ -41,15 +41,19 @@ A GPU-accelerated terminal emulator written in Go, targeting macOS first.
 ## Requirements
 
 - Go 1.27.3+ (the version declared in `go.mod`)
+- `make`
 - macOS 13+ (Apple silicon or Intel) with the Xcode command-line tools (cgo)
 - Linux with a C toolchain and X11/Wayland/EGL development packages; see
   [docs/LINUX.md](docs/LINUX.md). The core, workers, control plane, MCP server
   and Gio client build and run; Linux packaging is not done yet.
+- For the full `make` (format, lint, test, build): the pinned golangci-lint,
+  gofumpt, goimports and benchstat, installed once with `make tools`.
 
 ## Build and run
 
 ```sh
-make build
+make tools               # once: pinned golangci-lint, gofumpt, goimports, benchstat
+make build               # needs only Go and the C toolchain
 ./bin/term --version
 ./bin/term-headless --version   # pure-Go core/worker/proxy companion
 make run                # login shell
@@ -74,6 +78,13 @@ make run                # login shell
 make linux                     # static Linux term-headless for remote hosts (amd64 + arm64)
 TERM_DEBUG=1 make run        # event-loop debug logging
 ```
+
+`make build` and `make run` need only Go and the C toolchain. Plain `make`
+(which runs `fmt-check vet test build linux`), `make lint`, `make fmt` and
+`make fmt-check` also use the pinned developer tools: `make tools` installs
+them into `$(go env GOPATH)/bin`, where the Makefile looks, so no `PATH` change
+is needed (add it only if you want to run them by hand). A missing tool stops
+the target with a `run 'make tools' once` hint instead of a shell error.
 
 Closing a window detaches it; the core and its panes keep running. Additional
 windows (`Cmd+N`) are created inside the same UI process, so macOS shows one

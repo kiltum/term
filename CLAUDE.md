@@ -42,6 +42,7 @@ background/keybindings/policy and render session content themselves.
 
 | Command | Purpose |
 |---|---|
+| `make tools` | install the pinned golangci-lint, gofumpt, goimports, benchstat (once per machine; `make build` does not need them) |
 | `make build` | build `bin/term`, the macOS OpenGL fallback `bin/term-gl`, and the pure-Go `bin/term-headless` |
 | `make linux` | cross-build static `bin/linux-<arch>/term-headless` for amd64 and arm64 (`LINUX_ARCHS=arm64` for one) |
 | `make run` | run from source |

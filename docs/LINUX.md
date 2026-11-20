@@ -28,6 +28,7 @@ sudo apt-get install -y build-essential pkg-config \
 ## Build and run
 
 ```sh
+make tools   # once, for make/lint/fmt: pinned golangci-lint, gofumpt, goimports
 make build
 ./bin/term -version
 ./bin/term                 # X11 or Wayland session

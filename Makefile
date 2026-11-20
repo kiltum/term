@@ -46,6 +46,14 @@ GOFUMPT_VERSION ?= v0.12.0
 GOIMPORTS_VERSION ?= v0.52.0
 BENCHSTAT_VERSION ?= v0.0.0-20261009192801-be2c69fb417e
 
+# `make build` and `make run` need only Go and the C toolchain. The targets
+# that use the pinned developer tools fail with this hint instead of a shell
+# "No such file or directory". tools land in GOBIN/GOPATH/bin, which is where
+# the variables above look, so no PATH change is needed.
+define require_tool
+	@test -x "$(1)" || { echo "$(notdir $(1)) not found: run 'make tools' once"; exit 1; }
+endef
+
 # Package directories of this module. go list skips nested modules, so the
 # vendored tuitest checkout under tests/ is not reformatted or linted here.
 PKGDIRS := $(shell $(GO) list -f '{{.Dir}}' ./...)
@@ -160,15 +168,20 @@ vet:
 	$(GO) vet $(PKG)
 
 lint:
+	$(call require_tool,$(GOLANGCI_LINT))
 	$(GOLANGCI_LINT) run
 
 fmt:
+	$(call require_tool,$(GOFUMPT))
+	$(call require_tool,$(GOIMPORTS))
 	$(GOFUMPT) -w $(PKGDIRS)
 	$(GOIMPORTS) -w $(PKGDIRS)
 
 # Match the formatters enabled in .golangci.yml. gofumpt is stricter than
 # gofmt, so a clean gofumpt run also covers plain gofmt.
 fmt-check:
+	$(call require_tool,$(GOFUMPT))
+	$(call require_tool,$(GOIMPORTS))
 	@files=$$($(GOFUMPT) -l $(PKGDIRS)); if [ -n "$$files" ]; then echo "gofumpt wants changes:"; echo "$$files"; exit 1; fi
 	@files=$$($(GOIMPORTS) -l $(PKGDIRS)); if [ -n "$$files" ]; then echo "goimports wants changes:"; echo "$$files"; exit 1; fi
 
