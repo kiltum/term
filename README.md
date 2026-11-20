@@ -67,6 +67,10 @@ make run                # login shell
 ./bin/term ctl send 2 1 'make test' --enter
 ./bin/term ctl capture 2 1    # print the pane's visible text
 ./bin/term mcp                # stdio MCP server for local agents
+./bin/term tui                # text-mode client in the current terminal
+./bin/term tui 2              # ... attached to session 2
+./bin/term tui --ssh me@dev   # ... to a session on a remote core
+./bin/term install-cli        # link term and term-headless into PATH
 make linux                     # static Linux term-headless for remote hosts (amd64 + arm64)
 TERM_DEBUG=1 make run        # event-loop debug logging
 ```
@@ -93,6 +97,27 @@ example MCP client configuration:
   }
 }
 ```
+
+### Text client and constrained hosts
+
+`term tui` (also `term-headless tui`) renders a session with ANSI escapes in
+the current terminal, using the same core, protocol and input encoding as the
+GUI. It needs no GPU, display or cgo, which makes it the fallback for servers,
+serial and air-gapped hosts, and low-memory machines. With several sessions it
+shows a picker (arrows or `j`/`k`, Enter attaches, `n` creates, `q` quits). A
+session already driven by another client opens read-only. `Ctrl+Q` detaches
+without touching the session. Inline images, mouse selection and scrollback
+browsing are not available.
+
+`term install-cli` symlinks `term` and `term-headless` into `/usr/local/bin`
+when it is writable, otherwise `~/.local/bin`; the app menu has the same action
+under “Install Command Line Tool…”. It is never automatic and refuses to
+replace files it did not create. `term uninstall-cli` removes only those links.
+
+On macOS the main binary checks for a Metal device at startup and, when there
+is none (most GPU-less virtual machines), runs the `term-gl` OpenGL build that
+ships next to it. `-opengl` forces that build; `TERM_GL_ACTIVE=1` is an
+internal loop guard.
 
 `term -version` prints the release tag (or `dev`), source commit, build time and
 toolchain. `make build` stamps these automatically; packaging can override them

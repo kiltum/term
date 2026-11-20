@@ -264,14 +264,19 @@ Run flags: `-e <command>`, `-config <path>`, `-font-size <sp>`;
   Gio's backend at runtime: the choice is a build tag in `gioui.org/app`.
 - Per-layout cursor colors (`[cursor.layout-colors]`, macOS): the GUI reads the
   active input source through `platform.CurrentInputSource` (TIS) and swaps
-  the per-pane `BaseCursor` on layout changes, so application OSC 12 colors
-  still win. Keys are input-source ids like `com.apple.keylayout.US` or
+  each pane's `BaseCursor` on layout changes, so application OSC 12 colors
+  still win (the swap uses `Mirror.SetBaseColors`, which preserves overrides).
+  Keys are input-source ids like `com.apple.keylayout.US` or
   `com.apple.keylayout.RussianWin`; users discover them with
   `term input-source --watch`. Other platforms have no layout API and ignore
   the table. The TUI does not use it. **TIS queries assert off the AppKit main
-  thread in an app process (SIGTRAP in cgo)**: the GUI schedules them through
-  `Window.Run`, the C side returns "no source" off-main as a safety net, and
-  the `input-source` CLI locks its main goroutine.
+  thread in an app process (SIGTRAP in cgo)**: the C side returns "no source"
+  off-main, `QueryInputSource` delivers through
+  `dispatch_async(dispatch_get_main_queue())` (never `Window.Run`, which
+  queues into a frame loop that may be idle and deadlock), and the
+  `input-source` CLI locks its main goroutine and runs `CFRunLoopRun` in watch
+  mode. Deliveries call the Go handler synchronously so layout ids cannot
+  apply out of order.
 - The macOS application menu is built once by Gio in `gio_main` (Hide, Quit);
   the "Install Command Line Tool…" item is inserted from the first window's
   `w.Run` main-thread hop (`platform.InstallCLIMenu`), never from `FrameEvent`.

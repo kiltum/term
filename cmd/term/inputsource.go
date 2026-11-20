@@ -35,20 +35,14 @@ func runInputSource(args []string) error {
 	if !*watch {
 		return nil
 	}
-	updates := make(chan string, 1)
 	platform.SetInputSourceChangeHandler(func(id string) {
-		select {
-		case updates <- id:
-		default:
-		}
-	})
-	fmt.Println("waiting for layout changes (Ctrl+C to stop)")
-	for id := range updates {
 		if id == "" {
-			continue
+			return
 		}
 		fmt.Println()
 		printCurrent()
-	}
+	})
+	fmt.Println("waiting for layout changes (Ctrl+C to stop)")
+	platform.RunInputSourceLoop()
 	return nil
 }

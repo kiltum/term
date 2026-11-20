@@ -34,6 +34,24 @@ type Options struct {
 
 const flushDelay = 25 * time.Millisecond
 
+// clampGrid keeps a terminal's reported size inside the protocol's grid
+// limits so the attach Hello and resize messages stay valid.
+func clampGrid(cols, rows int) (int, int) {
+	if cols < 1 {
+		cols = 1
+	}
+	if rows < 1 {
+		rows = 1
+	}
+	if cols > protocol.MaxGridCols {
+		cols = protocol.MaxGridCols
+	}
+	if rows > protocol.MaxGridRows {
+		rows = protocol.MaxGridRows
+	}
+	return cols, rows
+}
+
 // Run attaches to a session and serves it in the terminal until detach
 // (Ctrl+Q), session end or a fatal error.
 func Run(opts Options) error {
@@ -53,7 +71,7 @@ func Run(opts Options) error {
 	}
 	defer restoreTerm()
 
-	cols, rows := termSize(out)
+	cols, rows := clampGrid(termSize(out))
 	connectFn := opts.Connect
 	if connectFn == nil {
 		path, err := launch.EnsureCore(opts.ConfigPath)
@@ -79,7 +97,11 @@ func Run(opts Options) error {
 	// The UI proper (including the picker) starts here; keep errors above on
 	// a clean terminal.
 	_, _ = fmt.Fprint(out, "\x1b[?1049h\x1b[?2004h\x1b[?25l")
-	defer func() { _, _ = fmt.Fprint(out, "\x1b[0m\x1b[?25h\x1b[?2004l\x1b[?1049l") }()
+	// Restore the terminal on the way out; the outer title cannot be read
+	// back reliably, so clear the one the frames set.
+	defer func() {
+		_, _ = fmt.Fprint(out, "\x1b[0m\x1b[0 q\x1b[?25h\x1b[?2004l\x1b[?1049l\x1b]0;\a")
+	}()
 
 	winch := make(chan os.Signal, 1)
 	signal.Notify(winch, syscall.SIGWINCH)
@@ -99,6 +121,9 @@ func Run(opts Options) error {
 	}()
 	finish := func(err error) error {
 		close(done)
+		// readConn blocks in conn.Read and cannot see done; close the
+		// connection before waiting or detach deadlocks.
+		_ = conn.Close()
 		wg.Wait()
 		return err
 	}
@@ -114,7 +139,7 @@ func Run(opts Options) error {
 			target = sessions[0].ID
 		case len(sessions) >= 2:
 			pk := newPicker(sessions, fetchMeta(conn), cols, rows)
-			sid, perr := runPicker(pk, out, items, quit, winch)
+			sid, perr := runPicker(pk, out, items, quit, winch, interrupt)
 			if errors.Is(perr, errPickerQuit) {
 				return finish(nil)
 			}
@@ -184,7 +209,7 @@ loop:
 		case <-interrupt:
 			break loop
 		case <-winch:
-			cols, rows = termSize(out)
+			cols, rows = clampGrid(termSize(out))
 			if !st.observer {
 				st.resizeMirror(cols, rows)
 				sendSize(conn, pane, cols, rows)
@@ -242,9 +267,7 @@ loop:
 			}
 		}
 	}
-	close(done)
-	wg.Wait()
-	return runErr
+	return finish(runErr)
 }
 
 // promptAnswer interprets one input item as a y/N answer.
@@ -368,7 +391,7 @@ func readInput(in *os.File, items chan<- []item, quit chan<- error, done <-chan 
 	if !timer.Stop() {
 		<-timer.C
 	}
-	readCh := make(chan int, 1)
+	readCh := make(chan []byte, 1)
 	readErr := make(chan error, 1)
 	go func() {
 		for {
@@ -380,8 +403,9 @@ func readInput(in *os.File, items chan<- []item, quit chan<- error, done <-chan 
 				}
 				return
 			}
+			chunk := append([]byte(nil), buf[:n]...)
 			select {
-			case readCh <- n:
+			case readCh <- chunk:
 			case <-done:
 				return
 			}
@@ -400,8 +424,8 @@ func readInput(in *os.File, items chan<- []item, quit chan<- error, done <-chan 
 	}
 	for {
 		select {
-		case n := <-readCh:
-			pending = append(pending, buf[:n]...)
+		case chunk := <-readCh:
+			pending = append(pending, chunk...)
 			decoded, consumed, incomplete := parse(pending, false)
 			pending = append(pending[:0], pending[consumed:]...)
 			if !deliver(decoded) {

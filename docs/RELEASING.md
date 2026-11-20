@@ -27,9 +27,13 @@ from build metadata.
 4. Re-record benchmarks if a hot path changed, and compare:
 
    ```sh
-   make bench-record
+   make bench-record BENCH_FILE=/tmp/term-new.txt
    make bench-compare BENCH_NEW=/tmp/term-new.txt
    ```
+
+   `bench-record` writes the file its `BENCH_FILE` names; the default is the
+   checked-in baseline under `benchmarks/`. Commit a new baseline only when
+   the change is deliberate.
 
 5. Update `CHANGELOG.md` with the release date and notable changes, then commit.
 6. Build the candidate explicitly and verify the identity:
@@ -73,7 +77,10 @@ app first so the old process is not left running old code. `INSTALL_DIR`
 overrides the destination.
 
 `make sign` is opt-in and requires a Developer ID Application identity in the
-keychain. `make notarize` additionally requires a notarytool keychain profile
+keychain. It signs the bundled `term-gl` and `term-headless` helpers before
+the bundle, because a universal Go binary carries an ad-hoc signature only in
+its arm64 slice and an unsigned amd64 slice fails notarization.
+`make notarize` additionally requires a notarytool keychain profile
 created with:
 
 ```sh
@@ -84,6 +91,9 @@ xcrun notarytool store-credentials term-notary \
 Without those credentials the targets fail with a message naming the missing
 variable; the unsigned `.app` remains usable for local testing. Use
 `CODESIGN_IDENTITY=-` for an ad-hoc signature without a Developer ID.
+`make notarize` staples the bundle and then rebuilds
+`term-<version>-macos.zip`, so the distributed zip contains the ticket; the
+`term-notarize.zip` upload is a by-product.
 
 Overrides: `BUNDLE_ID` (default `dev.kiltum.term`), `BUILD_NUMBER` (default
 `1`), `MACOS_MIN` (default `13.0`), `ARCHS` (default `arm64 amd64`) and

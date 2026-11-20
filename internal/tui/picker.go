@@ -5,6 +5,9 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"unicode"
+
+	"golang.org/x/text/width"
 
 	"github.com/kiltum/term/internal/protocol"
 )
@@ -65,14 +68,50 @@ func (p *picker) status(s protocol.SessionSummary) string {
 	return "free"
 }
 
+// pickerChrome is the number of rows around the session list: title, blank,
+// blank before the hint, and the hint.
+const pickerChrome = 4
+
+// visibleRows is how many session lines fit on screen.
+func (p *picker) visibleRows() int {
+	n := p.rows - 1 - pickerChrome
+	if n < 1 {
+		n = 1
+	}
+	if n > len(p.sessions) {
+		n = len(p.sessions)
+	}
+	return n
+}
+
+// windowStart is the first visible session index, kept around the selection.
+func (p *picker) windowStart() int {
+	n := p.visibleRows()
+	if n == 0 || p.index < n {
+		return 0
+	}
+	start := p.index - n + 1
+	if last := len(p.sessions) - n; start > last {
+		start = last
+	}
+	return start
+}
+
 // render draws the whole picker screen. The cursor is hidden by the caller's
 // alt-screen setup.
 func (p *picker) render() []byte {
 	var b strings.Builder
 	b.WriteString("\x1b[H")
-	lines := make([]string, 0, len(p.sessions)+4)
-	lines = append(lines, "term — choose a session", "")
-	for i, s := range p.sessions {
+	start := p.windowStart()
+	end := start + p.visibleRows()
+	title := "term — choose a session"
+	if end < len(p.sessions) || start > 0 {
+		title = fmt.Sprintf("term — choose a session (%d-%d of %d)", start+1, end, len(p.sessions))
+	}
+	lines := make([]string, 0, p.visibleRows()+pickerChrome)
+	lines = append(lines, title, "")
+	for i := start; i < end; i++ {
+		s := p.sessions[i]
 		marker := "  "
 		if i == p.index {
 			marker = "▶ "
@@ -81,11 +120,11 @@ func (p *picker) render() []byte {
 		if name == "" {
 			name = "-"
 		}
-		title, cwd := "", ""
+		stitle, cwd := "", ""
 		if m, ok := p.meta[s.ID]; ok {
-			title, cwd = m.Title, m.CWD
+			stitle, cwd = m.Title, m.CWD
 		}
-		line := fmt.Sprintf("%s#%-3d %-18s %-24s %-20s %s", marker, s.ID, name, title, cwd, p.status(s))
+		line := fmt.Sprintf("%s#%-3d %-18s %-24s %-20s %s", marker, s.ID, name, stitle, cwd, p.status(s))
 		lines = append(lines, line)
 	}
 	lines = append(lines, "", "↑/↓ or j/k move · Enter attach · n new session · q quit")
@@ -94,9 +133,7 @@ func (p *picker) render() []byte {
 			break
 		}
 		if p.cols > 0 {
-			if runes := []rune(line); len(runes) > p.cols {
-				line = string(runes[:p.cols])
-			}
+			line = truncateWidth(line, p.cols)
 		}
 		b.WriteString(line)
 		b.WriteString("\x1b[K\r\n")
@@ -104,6 +141,42 @@ func (p *picker) render() []byte {
 	// Clear whatever the previous list left below.
 	b.WriteString("\x1b[0J")
 	return []byte(b.String())
+}
+
+// cellWidth returns how many columns s occupies in a terminal.
+func cellWidth(s string) int {
+	n := 0
+	for _, r := range s {
+		n += runeCellWidth(r)
+	}
+	return n
+}
+
+func runeCellWidth(r rune) int {
+	switch {
+	case r == 0x200d, r == 0xfe0f, unicode.Is(unicode.Mn, r), unicode.Is(unicode.Me, r):
+		return 0
+	}
+	kind := width.LookupRune(r).Kind()
+	if kind == width.EastAsianWide || kind == width.EastAsianFullwidth {
+		return 2
+	}
+	return 1
+}
+
+// truncateWidth cuts s to at most limit columns, never splitting a wide glyph.
+func truncateWidth(s string, limit int) string {
+	var b strings.Builder
+	n := 0
+	for _, r := range s {
+		w := runeCellWidth(r)
+		if n+w > limit {
+			break
+		}
+		b.WriteRune(r)
+		n += w
+	}
+	return b.String()
 }
 
 // key applies one input item and reports the action when the picker is done.
@@ -148,11 +221,13 @@ var errPickerQuit = errors.New("picker quit")
 
 // runPicker shows the chooser until the user picks, asks for a new session or
 // quits. The alternate screen must already be active.
-func runPicker(p *picker, out *os.File, items <-chan []item, quit <-chan error, winch <-chan os.Signal) (protocol.SessionID, error) {
+func runPicker(p *picker, out *os.File, items <-chan []item, quit <-chan error, winch <-chan os.Signal, interrupt <-chan os.Signal) (protocol.SessionID, error) {
 	draw := func() { _, _ = out.Write(p.render()) }
 	draw()
 	for {
 		select {
+		case <-interrupt:
+			return 0, errPickerQuit
 		case batch := <-items:
 			for _, it := range batch {
 				act, sid, done := p.key(it)

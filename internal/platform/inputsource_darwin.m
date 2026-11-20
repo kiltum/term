@@ -1,7 +1,8 @@
 //go:build darwin
 
-// Tracks the active macOS keyboard input source (layout or input method) so
-// the UI can react to switches, for example with a per-layout cursor color.
+// Tracks the active macOS keyboard layout so the UI can react to switches,
+// for example with a per-layout cursor color. Input methods are not separate
+// sources here: TIS reports the layout they use.
 
 #import <Carbon/Carbon.h>
 #import <AppKit/AppKit.h>
@@ -54,6 +55,13 @@ char *term_copy_input_source_name(void) {
 	char *out = term_copy_cfstring((CFStringRef)TISGetInputSourceProperty(src, kTISPropertyLocalizedName));
 	CFRelease(src);
 	return out;
+}
+
+// term_run_input_source_loop runs the main run loop so main-queue TIS queries
+// can execute. It blocks until the loop is stopped; Ctrl+C ends the process.
+// Call it on the main thread only.
+void term_run_input_source_loop(void) {
+	CFRunLoopRun();
 }
 
 // term_query_input_source reads the active input source on the main queue and

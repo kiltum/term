@@ -46,6 +46,7 @@ code or host key when a terminal is available.
 func TUI(args []string) error {
 	fs := flag.NewFlagSet("tui", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
+	fs.Usage = func() { TUIUsage(fs.Output()) }
 	configPath := fs.String("config", "", "core config file")
 	sshHost := fs.String("ssh", "", "attach to a core on a remote host over SSH")
 	sshPort := fs.Int("ssh-port", 0, "remote SSH port (0 = ssh config)")

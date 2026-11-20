@@ -621,7 +621,7 @@ func (st *clientState) applyLayoutCursor() {
 	}
 	st.colors.BaseCursor = colors.BaseCursor
 	for _, p := range st.allPanes() {
-		p.mirror.SetColors(st.colors)
+		p.mirror.SetBaseColors(st.colors)
 		p.damage.Full = true
 	}
 	st.invalidate()
@@ -667,7 +667,7 @@ func (st *clientState) applyPresentation(opts presentation.Options) {
 	st.tabBar = tabBarCache{}
 	st.closeTabFace()
 	for _, p := range st.allPanes() {
-		p.mirror.SetColors(st.colors)
+		p.mirror.SetBaseColors(st.colors)
 		p.renderPx = 0
 		p.fontSet = false
 		p.fontData = nil

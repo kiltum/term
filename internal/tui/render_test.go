@@ -95,3 +95,31 @@ func TestRenderReverseSwap(t *testing.T) {
 		t.Fatalf("reverse attr not applied: %q", out)
 	}
 }
+
+func TestRenderReverseDefaultColors(t *testing.T) {
+	cells := []vt.Cell{{Rune: 'x', Width: 1, Attr: vt.AttrReverse}}
+	var r renderer
+	out := string(r.frame(mirrorWith(cells), "", 1, 1))
+	if !strings.Contains(out, "\x1b[0;7m") {
+		t.Fatalf("reverse on default colors not emitted: %q", out)
+	}
+}
+
+// TestRenderWideGlyphAtClip pins that a wide glyph whose second column is
+// outside the drawn width is skipped instead of wrapping the line.
+func TestRenderWideGlyphAtClip(t *testing.T) {
+	cells := []vt.Cell{
+		{Rune: 'a', Width: 1},
+		{Rune: '界', Width: 2},
+		{Width: 0},
+	}
+	m := mirrorWith(cells)
+	var r renderer
+	out := string(r.frame(m, "", 2, 1))
+	if !strings.Contains(out, "a") {
+		t.Fatalf("first cell missing: %q", out)
+	}
+	if strings.Contains(out, "界") {
+		t.Fatalf("clipped wide glyph was drawn: %q", out)
+	}
+}

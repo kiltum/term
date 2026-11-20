@@ -232,6 +232,13 @@ func (m *Mirror) Modes() vt.Modes { return m.modes }
 // SetColors replaces the client base plus session color overrides.
 func (m *Mirror) SetColors(colors Colors) { m.colors = colors }
 
+// SetBaseColors replaces the client base theme while keeping the
+// application-set overrides already recorded from the session.
+func (m *Mirror) SetBaseColors(colors Colors) {
+	colors.Overrides = m.colors.Overrides
+	m.colors = colors
+}
+
 // Colors returns the current base and overrides.
 func (m *Mirror) Colors() Colors { return m.colors }
 

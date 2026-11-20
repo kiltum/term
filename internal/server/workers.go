@@ -152,23 +152,46 @@ func (s *Server) readWorker(slot *workerSlot) {
 const workerGraceTimeout = time.Second
 
 func (s *Server) stopWorker(pane core.PaneID) {
+	s.stopWorkers([]core.PaneID{pane})
+}
+
+// stopWorkers shuts several panes down in parallel under one grace period, so
+// closing a tab with wedged workers waits workerGraceTimeout in total, not per
+// pane.
+func (s *Server) stopWorkers(panes []core.PaneID) {
 	s.mu.Lock()
-	slot := s.workers[pane]
+	slots := make([]*workerSlot, 0, len(panes))
+	for _, pane := range panes {
+		if slot := s.workers[pane]; slot != nil {
+			slots = append(slots, slot)
+		}
+	}
 	s.mu.Unlock()
-	if slot == nil {
+	if len(slots) == 0 {
 		return
 	}
-	s.removeWorker(pane)
-	slot.once.Do(func() { close(slot.stop) })
-	_ = slot.worker.Send(&protocol.WorkerShutdown{})
-	// Give the worker a moment to run its cleanup — the group kill that
+	for _, pane := range panes {
+		s.removeWorker(pane)
+	}
+	// Give each worker a moment to run its cleanup — the group kill that
 	// guarantees pane descendants do not survive only happens if the worker
 	// processes the shutdown before the SIGKILL in Close.
-	select {
-	case <-slot.worker.Done():
-	case <-time.After(workerGraceTimeout):
+	deadline := time.Now().Add(workerGraceTimeout)
+	for _, slot := range slots {
+		slot.once.Do(func() { close(slot.stop) })
+		_ = slot.worker.Send(&protocol.WorkerShutdown{})
 	}
-	_ = slot.worker.Close()
+	for _, slot := range slots {
+		if d := time.Until(deadline); d > 0 {
+			timer := time.NewTimer(d)
+			select {
+			case <-slot.worker.Done():
+				timer.Stop()
+			case <-timer.C:
+			}
+		}
+		_ = slot.worker.Close()
+	}
 }
 
 func (s *Server) removeWorker(pane core.PaneID) {

@@ -10,6 +10,7 @@ char *term_copy_input_source_id(void);
 char *term_copy_input_source_name(void);
 void term_query_input_source(void);
 void term_install_input_source_observer(void);
+void term_run_input_source_loop(void);
 */
 import "C"
 
@@ -43,8 +44,8 @@ var (
 
 // SetInputSourceChangeHandler registers fn for the active input source. It is
 // called once with the result of every QueryInputSource and whenever the user
-// switches keyboard layout. fn runs on its own goroutine and receives an empty
-// id when no source is available.
+// switches keyboard layout. fn runs on the AppKit main thread and receives an
+// empty id when no source is available.
 func SetInputSourceChangeHandler(fn func(id string)) {
 	inputSourceMu.Lock()
 	inputSourceFn = fn
@@ -59,6 +60,13 @@ func QueryInputSource() {
 	C.term_query_input_source()
 }
 
+// RunInputSourceLoop runs the main run loop so main-queue queries are
+// delivered. It blocks and is only for command-line tools: the GUI already
+// runs a loop. Call it on the main thread.
+func RunInputSourceLoop() {
+	C.term_run_input_source_loop()
+}
+
 //export termGoInputSourceDelivered
 func termGoInputSourceDelivered(p *C.char) {
 	id := copyInputString(p)
@@ -66,6 +74,6 @@ func termGoInputSourceDelivered(p *C.char) {
 	fn := inputSourceFn
 	inputSourceMu.Unlock()
 	if fn != nil {
-		go fn(id)
+		fn(id)
 	}
 }

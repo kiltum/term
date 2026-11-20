@@ -61,6 +61,13 @@ func TestPickerRenderAndKeys(t *testing.T) {
 	if act, _, done := p.key(item{kind: itemText, text: []byte("n")}); !done || act != pickNew {
 		t.Fatalf("n = act %d done %v", act, done)
 	}
+	p.index = 0
+	if _, _, done := p.key(item{kind: itemText, text: []byte("j")}); done || p.index != 1 {
+		t.Fatalf("j = index %d done %v", p.index, done)
+	}
+	if _, _, done := p.key(item{kind: itemText, text: []byte("k")}); done || p.index != 0 {
+		t.Fatalf("k = index %d done %v", p.index, done)
+	}
 	if act, _, done := p.key(item{kind: itemText, text: []byte("q")}); !done || act != pickQuit {
 		t.Fatalf("q = act %d done %v", act, done)
 	}
@@ -77,11 +84,44 @@ func TestPickerTruncatesToWidth(t *testing.T) {
 	for _, line := range strings.Split(string(p.render()), "\n") {
 		line = strings.TrimPrefix(line, "\x1b[H")
 		line = strings.TrimSuffix(strings.TrimSuffix(line, "\r"), "\x1b[K")
-		if n := len([]rune(line)); n > 20 {
-			t.Fatalf("line %q is %d runes, want <= 20", line, n)
+		if n := cellWidth(line); n > 20 {
+			t.Fatalf("line %q is %d columns, want <= 20", line, n)
 		}
 	}
 	if !strings.Contains(string(p.render()), "#1") {
 		t.Fatal("narrow render lost the session id")
+	}
+
+	// Wide runes take two columns each, so a rune-based cut would overflow.
+	wide := []protocol.SessionSummary{{ID: 1, Name: strings.Repeat("界", 20), Controllers: 0}}
+	p = newPicker(wide, nil, 10, 24)
+	for _, line := range strings.Split(string(p.render()), "\n") {
+		line = strings.TrimPrefix(line, "\x1b[H")
+		line = strings.TrimSuffix(strings.TrimSuffix(line, "\r"), "\x1b[K")
+		if n := cellWidth(line); n > 10 {
+			t.Fatalf("wide line %q is %d columns, want <= 10", line, n)
+		}
+	}
+}
+
+func TestPickerWindowsLongList(t *testing.T) {
+	sessions := make([]protocol.SessionSummary, 0, 30)
+	for i := 1; i <= 30; i++ {
+		sessions = append(sessions, protocol.SessionSummary{ID: protocol.SessionID(i)})
+	}
+	p := newPicker(sessions, nil, 80, 10) // five list rows
+	p.index = 20
+	out := string(p.render())
+	if !strings.Contains(out, "▶ #21") {
+		t.Fatalf("selected session not visible: %q", out)
+	}
+	if !strings.Contains(out, "17-21 of 30") {
+		t.Fatalf("window range missing: %q", out)
+	}
+	if strings.Contains(out, "#16") {
+		t.Fatalf("list did not scroll: %q", out)
+	}
+	if n := strings.Count(out, "\r\n"); n > 9 {
+		t.Fatalf("rendered %d rows, want at most 9", n)
 	}
 }

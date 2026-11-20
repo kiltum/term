@@ -687,8 +687,11 @@ func TestDumpForPath(t *testing.T) {
 	if !strings.Contains(lines[0], path) {
 		t.Fatalf("first line = %q, want the config path", lines[0])
 	}
-	if !strings.Contains(out, `> "`+path+`.new" && mv`) {
+	if !strings.Contains(out, "mkdir -p '/home/u/.config/term' && term -dump-config > '"+path+".new' && mv '"+path+".new' '"+path+"'") {
 		t.Fatalf("write-back hint missing or unsafe:\n%s", out)
+	}
+	if strings.Contains(out, "term -config") {
+		t.Fatalf("default-path hint must not require a config file:\n%s", out)
 	}
 	got, err := Parse([]byte(out))
 	if err != nil {
@@ -704,6 +707,41 @@ func TestDumpForPath(t *testing.T) {
 	}
 	if !strings.HasPrefix(plain, "# term configuration\n") {
 		t.Fatalf("path-free first line = %q", strings.SplitN(plain, "\n", 2)[0])
+	}
+}
+
+// TestDumpForExplicit pins that a -config path is repeated in the hint.
+func TestDumpForExplicit(t *testing.T) {
+	path := "/home/u/my config.toml"
+	out := DumpForExplicit(Default(), path)
+	if !strings.Contains(out, "term -config '"+path+"' -dump-config > '"+path+".new'") {
+		t.Fatalf("explicit hint missing the flag:\n%s", out)
+	}
+}
+
+// TestDumpPathCannotInjectConfig pins that control characters in the path
+// stay inside the header comment and the command stays shell-safe.
+func TestDumpPathCannotInjectConfig(t *testing.T) {
+	path := "/tmp/evil\nfont-size = 99/config.toml"
+	out := DumpForExplicit(Default(), path)
+	if strings.Contains(out, "\nfont-size = 99") {
+		t.Fatalf("path injected an active setting:\n%s", out)
+	}
+	if _, err := Parse([]byte(out)); err != nil {
+		t.Fatalf("dump with a control character does not parse: %v", err)
+	}
+	if !strings.Contains(out, `/tmp/evil?font-size = 99/config.toml`) {
+		t.Fatalf("header path not sanitized:\n%s", strings.SplitN(out, "\n", 2)[0])
+	}
+	if strings.Contains(out, "term -config") {
+		t.Fatalf("write-back hint printed for an unsplittable path:\n%s", out)
+	}
+
+	// $ and backticks must not be expanded by the shell that runs the hint.
+	dollar := "/tmp/a$HOME`id`/config.toml"
+	out = DumpForExplicit(Default(), dollar)
+	if !strings.Contains(out, "term -config '"+dollar+"'") {
+		t.Fatalf("metacharacters not single-quoted:\n%s", out)
 	}
 }
 

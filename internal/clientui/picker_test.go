@@ -60,6 +60,28 @@ func TestPickerNavigationAndAttachedError(t *testing.T) {
 	}
 }
 
+func TestPickerJumpKeys(t *testing.T) {
+	st := newClientState(&fakeConn{}, presentationOptions())
+	st.picker = &pickerState{sessions: pickerSessions(), index: 1}
+	last := len(st.picker.sessions) // the new-session row
+	st.handlePickerKey(key.Event{Name: key.Name("G"), State: key.Press, Modifiers: key.ModShift})
+	if st.picker.index != last {
+		t.Fatalf("shift+g index = %d, want %d", st.picker.index, last)
+	}
+	st.handlePickerKey(key.Event{Name: key.Name("g"), State: key.Press})
+	if st.picker.index != 0 {
+		t.Fatalf("g index = %d, want 0", st.picker.index)
+	}
+	st.handlePickerKey(key.Event{Name: key.Name("j"), State: key.Press})
+	if st.picker.index != 1 {
+		t.Fatalf("j index = %d, want 1", st.picker.index)
+	}
+	st.handlePickerKey(key.Event{Name: key.Name("k"), State: key.Press})
+	if st.picker.index != 0 {
+		t.Fatalf("k index = %d, want 0", st.picker.index)
+	}
+}
+
 func TestPickerRowsMatchSessionsAndNew(t *testing.T) {
 	p := &pickerState{sessions: pickerSessions(), index: 1}
 	size := image.Pt(900, 600)

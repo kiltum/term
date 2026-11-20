@@ -86,6 +86,24 @@ func TestMirrorColorsAndCursorOverrides(t *testing.T) {
 		t.Fatalf("palette override = %+v", got)
 	}
 
+	// A base-theme swap (layout cursor colour, config reload) keeps overrides.
+	reloaded := base
+	reloaded.BaseCursor = vt.RGBColor(50, 51, 52)
+	m.SetBaseColors(reloaded)
+	if _, _, cur := m.DefaultColors(); cur != over.Overrides.Cursor {
+		t.Fatalf("cursor override lost after base swap: %+v", cur)
+	}
+	if got, _, _ := m.DefaultColors(); got != over.Overrides.FG {
+		t.Fatalf("fg override lost after base swap: %+v", got)
+	}
+	if got := m.PaletteColor(1); got != over.Overrides.Palette[1] {
+		t.Fatalf("palette override lost after base swap: %+v", got)
+	}
+	m.SetColors(base)
+	if _, _, cur := m.DefaultColors(); cur != base.BaseCursor {
+		t.Fatalf("full colour replace kept a stale override: %+v", cur)
+	}
+
 	m.SetCursorDefaults(CursorDefaults{Style: vt.CursorBar, Blink: true})
 	m.SetCursor(CursorState{X: 1, Y: 0, Visible: true})
 	if got := m.Cursor(); got.Style != vt.CursorBar || !got.Blink || got.X != 1 {

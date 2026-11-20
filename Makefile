@@ -20,7 +20,8 @@ VERSION_LDFLAGS := -X github.com/kiltum/term/internal/version.Version=$(VERSION)
 
 # macOS packaging. The bundle is unsigned by default; sign/notarize need an
 # Apple Developer identity and keychain profile.
-APP := dist/term.app
+OUT_DIR ?= dist
+APP := $(OUT_DIR)/term.app
 BUNDLE_ID ?= dev.kiltum.term
 BUILD_NUMBER ?= 1
 MACOS_MIN ?= 13.0
@@ -93,7 +94,8 @@ linux:
 package:
 	VERSION="$(VERSION)" COMMIT="$(COMMIT)" BUILD_DATE="$(BUILD_DATE)" \
 	BUNDLE_ID="$(BUNDLE_ID)" BUILD_NUMBER="$(BUILD_NUMBER)" \
-	MACOS_MIN="$(MACOS_MIN)" ARCHS="$(ARCHS)" ./packaging/package-macos.sh
+	MACOS_MIN="$(MACOS_MIN)" ARCHS="$(ARCHS)" OUT_DIR="$(OUT_DIR)" GO="$(GO)" \
+	./packaging/package-macos.sh
 
 # Regenerate the app-icon assets on the macOS icon grid (needs ImageMagick).
 icons:
@@ -103,6 +105,7 @@ icons:
 # replacing a bundle under a live process leaves the old window on the old code.
 INSTALL_DIR ?= /Applications
 local: package
+	@mkdir -p "$(INSTALL_DIR)" || { echo "cannot create $(INSTALL_DIR); run with sudo or set INSTALL_DIR"; exit 1; }
 	@test -w "$(INSTALL_DIR)" || { echo "$(INSTALL_DIR) is not writable; run with sudo or set INSTALL_DIR"; exit 1; }
 	rm -rf "$(INSTALL_DIR)/term.app"
 	ditto "$(APP)" "$(INSTALL_DIR)/term.app"
@@ -110,15 +113,21 @@ local: package
 
 sign: package
 	@test -n "$(CODESIGN_IDENTITY)" || { echo "set CODESIGN_IDENTITY='Developer ID Application: ...' (or '-' for ad-hoc)"; exit 1; }
+	@for bin in "$(APP)/Contents/MacOS/term-gl" "$(APP)/Contents/MacOS/term-headless"; do \
+		codesign --force --options runtime $(if $(filter -,$(CODESIGN_IDENTITY)),,--timestamp) --sign "$(CODESIGN_IDENTITY)" "$$bin" || exit 1; \
+	done
 	codesign --force --options runtime $(if $(filter -,$(CODESIGN_IDENTITY)),,--timestamp) --sign "$(CODESIGN_IDENTITY)" "$(APP)"
 	codesign --verify --deep --strict --verbose=2 "$(APP)"
 
 notarize: sign
 	@test -n "$(NOTARY_PROFILE)" || { echo "set NOTARY_PROFILE to a notarytool keychain profile (xcrun notarytool store-credentials)"; exit 1; }
-	ditto -c -k --keepParent "$(APP)" dist/term-notarize.zip
-	xcrun notarytool submit dist/term-notarize.zip --keychain-profile "$(NOTARY_PROFILE)" --wait
+	ditto -c -k --keepParent "$(APP)" "$(OUT_DIR)/term-notarize.zip"
+	xcrun notarytool submit "$(OUT_DIR)/term-notarize.zip" --keychain-profile "$(NOTARY_PROFILE)" --wait
 	xcrun stapler staple "$(APP)"
 	xcrun stapler validate "$(APP)"
+	@# The zips made before stapling do not carry the ticket; replace the
+	@# distribution zip with the stapled bundle.
+	ditto -c -k --keepParent "$(APP)" "$(OUT_DIR)/term-$(VERSION)-macos.zip"
 
 run:
 	$(GO) run ./cmd/term

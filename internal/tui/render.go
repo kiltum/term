@@ -105,6 +105,9 @@ func renderRow(b *bytes.Buffer, m *client.Mirror, cells []vt.Cell, cols int, col
 		if c.Width == 0 {
 			continue // continuation of a wide cell already printed
 		}
+		if c.Width == 2 && i+1 >= cols {
+			continue // the right half is off-screen; do not wrap the line
+		}
 		if pen := cellSGR(c, colors, defaultFG, defaultBG, reverse); pen != *lastSGR {
 			b.WriteString(pen)
 			*lastSGR = pen
@@ -123,12 +126,18 @@ func renderRow(b *bytes.Buffer, m *client.Mirror, cells []vt.Cell, cols int, col
 // cellSGR builds the SGR sequence for a cell.
 func cellSGR(c vt.Cell, colors client.Colors, defaultFG, defaultBG vt.Color, reverse bool) string {
 	fgColor, bgColor := c.FG, c.BG
-	if (c.Attr&vt.AttrReverse != 0) != reverse {
+	rev := (c.Attr&vt.AttrReverse != 0) != reverse
+	if rev {
 		fgColor, bgColor = bgColor, fgColor
 	}
 	fg := resolveColor(fgColor, defaultFG, colors, true)
 	bg := resolveColor(bgColor, defaultBG, colors, false)
 	var parts []string
+	// With both sides on the terminal's own defaults, swapping resolves to
+	// nothing; SGR 7 is the only way to show inverse video.
+	if rev && fg == "" && bg == "" {
+		parts = append(parts, "7")
+	}
 	if c.Attr&vt.AttrBold != 0 {
 		parts = append(parts, "1")
 	}

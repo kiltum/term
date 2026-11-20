@@ -106,14 +106,11 @@ func cells(text string) []vt.Cell {
 	return out
 }
 
-func startControlCore(t *testing.T) (string, func() *fakeWorker) {
+// startCore starts a core on path with in-process fake workers. The server is
+// returned so a test can end an epoch explicitly; a cleanup closes it again
+// (Server.Close is idempotent).
+func startCore(t *testing.T, path string) (*server.Server, func() *fakeWorker) {
 	t.Helper()
-	dir, err := os.MkdirTemp("/tmp", "term-ctl-")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(dir) })
-	path := filepath.Join(dir, "core.sock")
 	var (
 		mu      sync.Mutex
 		workers []*fakeWorker
@@ -135,7 +132,7 @@ func startControlCore(t *testing.T) (string, func() *fakeWorker) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = srv.Close() })
-	return path, func() *fakeWorker {
+	return srv, func() *fakeWorker {
 		mu.Lock()
 		defer mu.Unlock()
 		if len(workers) == 0 {
@@ -143,6 +140,18 @@ func startControlCore(t *testing.T) (string, func() *fakeWorker) {
 		}
 		return workers[0]
 	}
+}
+
+func startControlCore(t *testing.T) (string, func() *fakeWorker) {
+	t.Helper()
+	dir, err := os.MkdirTemp("/tmp", "term-ctl-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	path := filepath.Join(dir, "core.sock")
+	_, worker := startCore(t, path)
+	return path, worker
 }
 
 func TestCreateSendCaptureAndObserve(t *testing.T) {
@@ -194,6 +203,12 @@ func TestCreateSendCaptureAndObserve(t *testing.T) {
 		t.Fatalf("SendKeys: %v", err)
 	}
 	waitFor(t, func() bool { return w.sentInput() == "abc\r\x03" }, "ctrl+c input")
+	// A bare Enter (the MCP enter=true with no text) sends just the carriage
+	// return.
+	if err := sess.SendText(panes[0].ID, "", true); err != nil {
+		t.Fatalf("SendText bare enter: %v", err)
+	}
+	waitFor(t, func() bool { return w.sentInput() == "abc\r\x03\r" }, "bare enter input")
 
 	// A second connection observes without taking the controller slot.
 	obs, err := mgr.Attach(ctx, sess.ID(), true)

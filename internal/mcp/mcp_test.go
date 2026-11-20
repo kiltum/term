@@ -100,3 +100,15 @@ func TestCreateWithoutCoreReportsError(t *testing.T) {
 		t.Fatalf("create error = %q", text)
 	}
 }
+
+func TestSendValidation(t *testing.T) {
+	if err := (sendArgs{}).validate(); err == nil {
+		t.Fatal("empty send accepted")
+	}
+	if err := (sendArgs{Enter: true}).validate(); err != nil {
+		t.Fatalf("bare enter rejected: %v", err)
+	}
+	if err := (sendArgs{Keys: []string{"enter"}}).validate(); err != nil {
+		t.Fatalf("keys rejected: %v", err)
+	}
+}

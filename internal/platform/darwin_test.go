@@ -414,3 +414,16 @@ func TestOpenURLUsesArgvAndSchemePolicy(t *testing.T) {
 		t.Fatalf("open ran for a rejected URL")
 	}
 }
+
+func TestSanitizeDialogTextKeepsLines(t *testing.T) {
+	got := sanitizeDialogText("linked term\n\nexport PATH=\"x:$PATH\"\n\x1b[2J", 1024)
+	if !strings.Contains(got, "linked term\n\nexport PATH=") {
+		t.Fatalf("line breaks lost: %q", got)
+	}
+	if strings.Contains(got, "\x1b") {
+		t.Fatalf("escape survived: %q", got)
+	}
+	if got := sanitizeDialogText("a\nb\nc", 3); strings.Count(got, "\n") > 1 {
+		t.Fatalf("rune budget not applied: %q", got)
+	}
+}

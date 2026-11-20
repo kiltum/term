@@ -25,21 +25,26 @@ func TestParseTextAndControl(t *testing.T) {
 
 func TestParseEscapeSequences(t *testing.T) {
 	cases := map[string]keyEvent{
-		"\x1b[A":    {key: keyUp},
-		"\x1b[B":    {key: keyDown},
-		"\x1b[C":    {key: keyRight},
-		"\x1b[D":    {key: keyLeft},
-		"\x1bOA":    {key: keyUp},
-		"\x1bOP":    {key: keyF1},
-		"\x1b[1;5A": {key: keyUp, mods: modCtrl},
-		"\x1b[3~":   {key: keyDelete},
-		"\x1b[5~":   {key: keyPageUp},
-		"\x1b[6~":   {key: keyPageDown},
-		"\x1b[15~":  {key: keyF5},
-		"\x1b[24~":  {key: keyF12},
-		"\x1b[Z":    {key: keyTab, mods: modShift},
-		"\x1b[1;3H": {key: keyHome, mods: modAlt},
-		"\x1bq":     {key: keyRune, rune: 'q', mods: modAlt},
+		"\x1b[A":        {key: keyUp},
+		"\x1b[B":        {key: keyDown},
+		"\x1b[C":        {key: keyRight},
+		"\x1b[D":        {key: keyLeft},
+		"\x1bOA":        {key: keyUp},
+		"\x1bOP":        {key: keyF1},
+		"\x1b[1;5A":     {key: keyUp, mods: modCtrl},
+		"\x1b[3~":       {key: keyDelete},
+		"\x1b[5~":       {key: keyPageUp},
+		"\x1b[6~":       {key: keyPageDown},
+		"\x1b[15~":      {key: keyF5},
+		"\x1b[24~":      {key: keyF12},
+		"\x1b[Z":        {key: keyTab, mods: modShift},
+		"\x1b[1;3H":     {key: keyHome, mods: modAlt},
+		"\x1b[1;2P":     {key: keyF1, mods: modShift},
+		"\x1b[1;2Q":     {key: keyF2, mods: modShift},
+		"\x1b[1;2R":     {key: keyF3, mods: modShift},
+		"\x1b[1;2S":     {key: keyF4, mods: modShift},
+		"\x1b[27;5;99~": {key: keyRune, rune: 'c', mods: modCtrl},
+		"\x1bq":         {key: keyRune, rune: 'q', mods: modAlt},
 	}
 	for seq, want := range cases {
 		items, _, incomplete := parse([]byte(seq), true)
@@ -76,6 +81,43 @@ func TestParseBracketedPaste(t *testing.T) {
 	}
 	if items[1].kind != itemPaste || string(items[1].paste) != "hello\nworld" {
 		t.Fatalf("paste = %+v", items[1])
+	}
+}
+
+// TestParseOpenPasteIsHeld pins that a paste split across reads is kept, not
+// dropped when the flush timer fires without a terminator.
+func TestParseOpenPasteIsHeld(t *testing.T) {
+	items, consumed, incomplete := parse([]byte("a\x1b[200~hel"), true)
+	if !incomplete || consumed != 1 {
+		t.Fatalf("open paste consumed=%d incomplete=%v", consumed, incomplete)
+	}
+	if len(items) != 1 || string(items[0].text) != "a" {
+		t.Fatalf("text before paste = %+v", items)
+	}
+	held := append([]byte(nil), []byte("a\x1b[200~hel")[consumed:]...)
+	items, _, incomplete = parse(append(held, "lo\x1b[201~"...), false)
+	if incomplete || len(items) != 1 || items[0].kind != itemPaste || string(items[0].paste) != "hello" {
+		t.Fatalf("finished paste = %+v incomplete=%v", items, incomplete)
+	}
+}
+
+// TestParsePasteRemainderKeepsWarning pins that bytes after an embedded
+// ESC[201~ in the same read cannot bypass the paste policy.
+func TestParsePasteRemainderKeepsWarning(t *testing.T) {
+	items, consumed, _ := parse([]byte("\x1b[200~one\x1b[201~\rrm -rf x\r"), true)
+	if consumed != len("\x1b[200~one\x1b[201~\rrm -rf x\r") {
+		t.Fatalf("consumed=%d", consumed)
+	}
+	if len(items) != 2 || items[0].kind != itemPaste || string(items[0].paste) != "one" {
+		t.Fatalf("first paste = %+v", items)
+	}
+	if items[1].kind != itemPaste || string(items[1].paste) != "\rrm -rf x\r" {
+		t.Fatalf("remainder not routed through paste = %+v", items[1])
+	}
+	// Plain text after the marker is still ordinary typing.
+	items, _, _ = parse([]byte("\x1b[200~one\x1b[201~plain"), true)
+	if len(items) != 2 || items[1].kind != itemText || string(items[1].text) != "plain" {
+		t.Fatalf("plain remainder = %+v", items)
 	}
 }
 

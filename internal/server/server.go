@@ -22,9 +22,6 @@ import (
 	"github.com/kiltum/term/internal/transport"
 )
 
-// crand is an alias so the mint above reads clearly.
-var crand = rand.Reader
-
 // Options configures the local core server.
 type Options struct {
 	// Path is the Unix socket path. Empty uses transport.SocketPath.
@@ -154,7 +151,7 @@ func coreFeatures() []protocol.Feature {
 // coreGeneration mints a non-zero random epoch identifier.
 func coreGeneration() (uint64, error) {
 	var b [8]byte
-	if _, err := crand.Read(b[:]); err != nil {
+	if _, err := rand.Reader.Read(b[:]); err != nil {
 		return 0, fmt.Errorf("server: core generation: %w", err)
 	}
 	gen := binary.LittleEndian.Uint64(b[:])
@@ -463,13 +460,20 @@ func (s *Server) dropConn(c *clientConn) {
 		// An explicit DETACH turns damage interest off; a dropped connection
 		// must do the same when it was the session's last client, or the
 		// worker keeps streaming rows for a session nobody is watching.
-		if info, ok := s.ws.Session(core.SessionID(sid)); ok && len(info.Clients) == 0 {
-			for _, pane := range panesOfSession(s, sid) {
-				_ = s.sendWorker(pane, &protocol.WorkerSetInterest{PaneID: protocol.PaneID(pane), WantDamage: false})
-			}
-		}
+		s.stopDamageIfLastClient(sid)
 	}
 	_ = c.nc.Close()
+}
+
+// stopDamageIfLastClient turns the pane damage streams off when the session
+// has no controller left. DETACH and a dropped connection both need it.
+func (s *Server) stopDamageIfLastClient(sid protocol.SessionID) {
+	if info, ok := s.ws.Session(core.SessionID(sid)); !ok || len(info.Clients) > 0 {
+		return
+	}
+	for _, pane := range panesOfSession(s, sid) {
+		_ = s.sendWorker(pane, &protocol.WorkerSetInterest{PaneID: protocol.PaneID(pane), WantDamage: false})
+	}
 }
 
 func (c *clientConn) handle(msg protocol.Message) error {
@@ -742,11 +746,7 @@ func (c *clientConn) detach() {
 		// Only stop the damage stream when this was the session's last client;
 		// dropConn has the same guard. Dropping it unconditionally freezes
 		// every remaining window on stale rows.
-		if info, ok := c.s.ws.Session(core.SessionID(sid)); ok && len(info.Clients) == 0 {
-			for _, pane := range panesOfSession(c.s, sid) {
-				_ = c.s.sendWorker(pane, &protocol.WorkerSetInterest{PaneID: protocol.PaneID(pane), WantDamage: false})
-			}
-		}
+		c.s.stopDamageIfLastClient(sid)
 	}
 	c.setAttachment(0, 0, c.hello.AttachMode)
 }
@@ -868,9 +868,7 @@ func (c *clientConn) closeTab(m *protocol.CloseTab) error {
 	}
 	sid := protocol.SessionID(info.SessionID)
 	cwd := c.s.sessionCWD(core.SessionID(sid))
-	for _, pid := range info.Root.Panes() {
-		c.s.stopWorker(pid)
-	}
+	c.s.stopWorkers(info.Root.Panes())
 	closed, err := c.s.ws.CloseTab(core.TabID(m.TabID))
 	if err != nil {
 		return err

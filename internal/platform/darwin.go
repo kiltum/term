@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/kiltum/term/internal/policy"
 )
@@ -247,12 +248,30 @@ func alertArgs(title, message string) []string {
 	return []string{"-e", alertScript, "--", title, message}
 }
 
+// sanitizeDialogText keeps the line breaks of a local dialog message while
+// sanitizing each line. Terminal output text must not carry newlines here, but
+// multi-line reports from term itself (the install-cli result) should stay
+// readable.
+func sanitizeDialogText(message string, maxRunes int) string {
+	lines := strings.Split(message, "\n")
+	for i, line := range lines {
+		if maxRunes <= 0 {
+			lines = lines[:i]
+			break
+		}
+		clean := policy.SanitizeText(line, maxRunes)
+		maxRunes -= utf8.RuneCountInString(clean) + 1
+		lines[i] = clean
+	}
+	return strings.Join(lines, "\n")
+}
+
 // Alert shows a one-button message dialog. Like PromptText it is a package
 // function, so adding it does not grow the System interface. Call it from a
 // goroutine: it blocks until the user dismisses the dialog.
 func Alert(title, message string) error {
 	title = normalizeTitle(title)
-	message = policy.SanitizeText(message, maxBodyRunes)
+	message = sanitizeDialogText(message, maxBodyRunes)
 	ctx, cancel := context.WithTimeout(context.Background(), confirmTimeout)
 	defer cancel()
 	if _, err := execRunner(ctx, osascriptPath, alertArgs(title, message)...); err != nil {

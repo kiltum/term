@@ -57,9 +57,10 @@ Use the user's OpenSSH client as the transport for option 2.
 
 `term-headless` (a pure-Go, CGO-disabled core/worker/proxy plus
 `ls`/`ctl`/`mcp` binary) is the deployment target for machines that should not
-install the Gio client. `make build-headless-linux` cross-builds a static
-binary that needs no Go toolchain or desktop libraries on the server. The
-local `term` binary also provides the hidden proxy mode for developer testing.
+install the Gio client. `make linux` cross-builds static binaries under
+`bin/linux-<arch>/` that need no Go toolchain or desktop libraries on the
+server. The local `term` binary also provides the hidden proxy mode for
+developer testing.
 
 ## Security
 

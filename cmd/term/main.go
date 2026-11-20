@@ -262,7 +262,12 @@ func main() {
 		os.Exit(1)
 	}
 	if *dumpConfig {
-		fmt.Print(config.DumpFor(cfg, config.ResolvePath(*configPath)))
+		path := config.ResolvePath(*configPath)
+		if *configPath != "" {
+			fmt.Print(config.DumpForExplicit(cfg, path))
+		} else {
+			fmt.Print(config.DumpFor(cfg, path))
+		}
 		return
 	}
 

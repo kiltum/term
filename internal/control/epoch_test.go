@@ -5,39 +5,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"testing"
-
-	"github.com/kiltum/term/internal/protocol"
-	"github.com/kiltum/term/internal/server"
 )
-
-// startEpochCore starts a core on path with in-process fake workers. Unlike
-// startControlCore the server handle is returned so a test can end the epoch
-// explicitly and start a fresh one.
-func startEpochCore(t *testing.T, path string) *server.Server {
-	t.Helper()
-	var (
-		mu      sync.Mutex
-		workers []*fakeWorker
-	)
-	srv, err := server.Start(server.Options{
-		Path:        path,
-		CoreVersion: "test",
-		Session:     protocol.WorkerSessionConfig{Name: "/bin/sh", Args: []string{"-l"}},
-		NewWorker: func(pane protocol.PaneID, _ protocol.GridSize, _ protocol.CellSize, _ protocol.WorkerSessionConfig) (server.Worker, error) {
-			w := newFakeWorker(pane)
-			mu.Lock()
-			workers = append(workers, w)
-			mu.Unlock()
-			return w, nil
-		},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	return srv
-}
 
 // TestEpochGuardRefusesStaleSessionID pins the core-epoch guard: session ids
 // are per-epoch counters, so after the core restarts (minting a new
@@ -53,7 +22,7 @@ func TestEpochGuardRefusesStaleSessionID(t *testing.T) {
 	ctx := context.Background()
 
 	// Epoch one: one session, id 1.
-	srv1 := startEpochCore(t, path)
+	srv1, _ := startCore(t, path)
 	mgr := NewManager(path)
 	sess, err := mgr.Create(ctx, CreateRequest{Name: "one", Command: "true"})
 	if err != nil {
@@ -67,7 +36,7 @@ func TestEpochGuardRefusesStaleSessionID(t *testing.T) {
 
 	// Epoch two: a fresh core mints a new generation and numbers its first
 	// session 1 again — a different session with the same id.
-	srv2 := startEpochCore(t, path)
+	srv2, _ := startCore(t, path)
 	t.Cleanup(func() { _ = srv2.Close() })
 	mgr2 := NewManager(path)
 	created, err := mgr2.Create(ctx, CreateRequest{Name: "reused", Command: "true"})

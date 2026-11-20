@@ -21,7 +21,7 @@ func TestExampleConfigMatchesDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read %s: %v", path, err)
 	}
-	want := DumpFor(Default(), "config.example.toml")
+	want := DumpForExplicit(Default(), "config.example.toml")
 	if string(got) == want {
 		return
 	}
@@ -31,11 +31,11 @@ func TestExampleConfigMatchesDefaults(t *testing.T) {
 	for i := 0; i < len(gotLines) && i < len(wantLines); i++ {
 		if gotLines[i] != wantLines[i] {
 			t.Fatalf("%s is out of date at line %d:\n got: %q\nwant: %q\n"+
-				"regenerate it with `go run ./cmd/term -config /tmp/empty.toml -dump-config > config.example.toml`",
+				"regenerate it with `go run ./cmd/term -config config.example.toml -dump-config > /tmp/term.example.toml && mv /tmp/term.example.toml config.example.toml`",
 				path, i+1, gotLines[i], wantLines[i])
 		}
 	}
 	t.Fatalf("%s is out of date: got %d lines, want %d\n"+
-		"regenerate it with `go run ./cmd/term -config /tmp/empty.toml -dump-config > config.example.toml`",
+		"regenerate it with `go run ./cmd/term -config config.example.toml -dump-config > /tmp/term.example.toml && mv /tmp/term.example.toml config.example.toml`",
 		path, len(gotLines), len(wantLines))
 }

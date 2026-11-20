@@ -24,6 +24,7 @@ go.work.sum
 # are not untracked by these patterns; remove them with `git rm --cached` if
 # they should no longer be in the repository.
 /config.user.toml
+/whats_next
 /*.html
 /*.xhtml
 /graphics-protocol.rst

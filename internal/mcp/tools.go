@@ -70,6 +70,15 @@ type sendArgs struct {
 	Keys      []string `json:"keys,omitempty" jsonschema:"named keys to send after the text, e.g. ctrl+c, escape, up, shift+tab, f5"`
 }
 
+// validate accepts a bare Enter: enter=true with no text is a useful press of
+// Return, not an empty request.
+func (a sendArgs) validate() error {
+	if a.Text == "" && len(a.Keys) == 0 && !a.Enter {
+		return fmt.Errorf("text, keys or enter is required")
+	}
+	return nil
+}
+
 type captureArgs struct {
 	SessionID   uint64 `json:"session_id" jsonschema:"session id"`
 	PaneID      uint64 `json:"pane_id" jsonschema:"pane id"`
@@ -255,8 +264,8 @@ func (s *Server) listPanes(ctx context.Context, _ *sdk.CallToolRequest, args ses
 }
 
 func (s *Server) send(ctx context.Context, _ *sdk.CallToolRequest, args sendArgs) (*sdk.CallToolResult, any, error) {
-	if args.Text == "" && len(args.Keys) == 0 && !args.Enter {
-		return nil, nil, fmt.Errorf("text, keys or enter is required")
+	if err := args.validate(); err != nil {
+		return nil, nil, err
 	}
 	sess, err := s.sessionFor(ctx, protocol.SessionID(args.SessionID), true)
 	if err != nil {

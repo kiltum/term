@@ -28,6 +28,32 @@ candidates tagged `-rc.N`.
 
 ### Fixed
 
+- TUI detach no longer deadlocks: Ctrl+Q, SIGTERM and SIGHUP close the core
+  connection before waiting for the reader goroutine, and the terminal (cursor
+  shape, title, alt screen, bracketed paste) is restored.
+- TUI input is copied out of the read buffer before the next read, so a paste
+  larger than one read no longer corrupts bytes. An open bracketed paste is
+  held across flush ticks instead of being dropped, and control-bearing bytes
+  after an embedded `ESC[201~` go through the paste confirmation instead of
+  becoming live key events.
+- TUI rendering: reverse video works with the terminal's default colours
+  (SGR 7), a wide glyph clipped at the last drawn column cannot wrap the line,
+  modified F1–F4 and `CSI 27;mods;code~` are decoded, the grid is clamped to
+  the protocol limits, and `term tui -h` prints the full help.
+- The session picker scrolls around the selection, truncates by display width
+  instead of rune count, and responds to SIGTERM/SIGHUP while open.
+- A layout switch or config reload keeps application-set colours (OSC
+  4/10/11/12): the client swaps only the base theme instead of replacing the
+  mirror's overrides. `term input-source --watch` now delivers updates (the
+  CLI runs the main run loop) and layout ids apply in order.
+- The `term -dump-config` write-back hint no longer needs the config file to
+  exist: the default path is read without `-config`, the directory is created,
+  paths are single-quoted, and control characters cannot inject settings into
+  the header. Dialog alerts keep their line breaks.
+- Release tooling: `make sign` signs the universal `term-gl` and
+  `term-headless` helpers so `codesign --verify --deep --strict` passes;
+  `make notarize` rebuilds the distribution zip after stapling; `make local`
+  creates a missing `INSTALL_DIR`; packaging honours `OUT_DIR` and `GO`.
 - Picker rename cancellation no longer blanks the selected session name.
 - The picker snapshots presentation options before starting attach/rename
   goroutines, removing a reload race.

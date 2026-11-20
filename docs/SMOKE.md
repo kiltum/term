@@ -73,8 +73,9 @@ in `vt`, `internal/*` and esctest2; this file is the interactive layer.
 - [ ] `file dist/term.app/Contents/MacOS/term` reports a universal binary with
       `x86_64` and `arm64`; `plutil -lint dist/term.app/Contents/Info.plist`
       passes and the icon appears both in the Dock and the app switcher.
-- [ ] `open dist/term.app` starts a working terminal; `-version` from inside the
-      bundle matches `./bin/term -version`.
+- [ ] `open dist/term.app` starts a working terminal; the bundle's `-version`
+      reports the same version tag and commit as `./bin/term -version` (the
+      build date differs between the two builds).
 - [ ] Launching the bundle from Finder (not from a terminal) starts in the home
       directory, uses the account shell, prints no `setlocale` warnings and has
       a non-empty UTF-8 `LANG`; `[shell] working-directory` overrides the home

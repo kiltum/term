@@ -52,6 +52,9 @@ func SetInputSourceChangeHandler(func(string)) {}
 // QueryInputSource is a no-op where there is no input-source API.
 func QueryInputSource() {}
 
+// RunInputSourceLoop is a no-op where there is no input-source API.
+func RunInputSourceLoop() {}
+
 // SetReopenHandler is a no-op where the window system has no reopen
 // notification.
 func SetReopenHandler(func()) {}

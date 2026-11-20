@@ -11,6 +11,8 @@ import (
 	"strconv"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/kiltum/term/internal/policy"
 )
 
 // item is one decoded input step: a key event, a literal text run or a
@@ -139,17 +141,23 @@ func parse(p []byte, final bool) (items []item, consumed int, incomplete bool) {
 						}
 					}
 					if stop < 0 {
-						if !final {
-							flush()
-							return items, i, true
-						}
+						// The outer terminal always ends a paste, so hold an
+						// open one across flush ticks instead of dropping it.
 						flush()
-						i = len(p)
-						continue
+						return items, i, true
 					}
 					flush()
 					items = append(items, item{kind: itemPaste, paste: append([]byte(nil), p[start:stop]...)})
 					i = stop + 6
+					// A clipboard containing ESC[201~ ends the paste early.
+					// Control-bearing bytes that follow in the same read are
+					// routed through the paste warning instead of becoming
+					// live key events. The protocol itself cannot tell the
+					// remaining bytes apart across reads.
+					if rest := p[i:]; len(rest) > 0 && policy.PasteNeedsWarningBytes(rest) {
+						items = append(items, item{kind: itemPaste, paste: append([]byte(nil), rest...)})
+						i = len(p)
+					}
 					continue
 				}
 				if ev, ok := parseCSI(body, finalByte); ok {
@@ -249,8 +257,20 @@ func parseCSI(body string, final byte) (keyEvent, bool) {
 	if len(parts) > 1 {
 		m = decodeMods(num(parts[1], 1))
 	}
+	// xterm modifyOtherKeys: CSI 27;mods;code~
+	if final == '~' && len(parts) == 3 && parts[0] == "27" {
+		return parseXtermKey(num(parts[2], 0), m)
+	}
 	first := num(parts[0], 1)
 	switch final {
+	case 'P':
+		return keyEvent{key: keyF1, mods: m}, true
+	case 'Q':
+		return keyEvent{key: keyF2, mods: m}, true
+	case 'R':
+		return keyEvent{key: keyF3, mods: m}, true
+	case 'S':
+		return keyEvent{key: keyF4, mods: m}, true
 	case 'A':
 		return keyEvent{key: keyUp, mods: m}, true
 	case 'B':
@@ -288,6 +308,24 @@ func parseCSI(body string, final byte) (keyEvent, bool) {
 		case 23, 24:
 			return keyEvent{key: keyF11 + keyID(first-23), mods: m}, true
 		}
+	}
+	return keyEvent{}, false
+}
+
+// parseXtermKey maps the code of CSI 27;mods;code~ (modifyOtherKeys).
+func parseXtermKey(code int, m mods) (keyEvent, bool) {
+	switch code {
+	case 27:
+		return keyEvent{key: keyEscape, mods: m}, true
+	case 13:
+		return keyEvent{key: keyEnter, mods: m}, true
+	case 9:
+		return keyEvent{key: keyTab, mods: m}, true
+	case 8, 127:
+		return keyEvent{key: keyBackspace, mods: m}, true
+	}
+	if code >= 32 && code <= 0x10ffff {
+		return keyEvent{key: keyRune, rune: rune(code), mods: m}, true
 	}
 	return keyEvent{}, false
 }

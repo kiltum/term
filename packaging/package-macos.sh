@@ -25,6 +25,7 @@ build_number=${BUILD_NUMBER:-1}
 min_macos=${MACOS_MIN:-13.0}
 out=${OUT_DIR:-dist}
 archs=${ARCHS:-"arm64 amd64"}
+go_cmd=${GO:-go}
 
 # CFBundleShortVersionString must be numeric: v1.0.0-rc.1 -> 1.0.0.
 plist_version=${version#v}
@@ -46,15 +47,15 @@ headlessbinaries=''
 for arch in $archs; do
 	printf 'building darwin/%s\n' "$arch" >&2
 	CGO_ENABLED=1 GOOS=darwin GOARCH="$arch" \
-		go build -trimpath -ldflags "$ldflags" -o "$tmp/term-$arch" ./cmd/term
+		"$go_cmd" build -trimpath -ldflags "$ldflags" -o "$tmp/term-$arch" ./cmd/term
 	binaries="$binaries $tmp/term-$arch"
 	# OpenGL fallback for VMs without Metal; term execs it on demand.
 	CGO_ENABLED=1 GOOS=darwin GOARCH="$arch" \
-		go build -trimpath -tags nometal -ldflags "$ldflags" -o "$tmp/term-gl-$arch" ./cmd/term
+		"$go_cmd" build -trimpath -tags nometal -ldflags "$ldflags" -o "$tmp/term-gl-$arch" ./cmd/term
 	glbinaries="$glbinaries $tmp/term-gl-$arch"
 	# CLI companion linked into PATH by `term install-cli`.
 	CGO_ENABLED=0 GOOS=darwin GOARCH="$arch" \
-		go build -trimpath -ldflags "$ldflags" -o "$tmp/term-headless-$arch" ./cmd/term-headless
+		"$go_cmd" build -trimpath -ldflags "$ldflags" -o "$tmp/term-headless-$arch" ./cmd/term-headless
 	headlessbinaries="$headlessbinaries $tmp/term-headless-$arch"
 done
 # shellcheck disable=SC2086
