@@ -2,6 +2,8 @@
 /bin/
 /dist/
 /term
+/term-gl
+/term-headless
 
 # Test and coverage artifacts
 *.test

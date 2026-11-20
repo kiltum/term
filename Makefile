@@ -1,8 +1,12 @@
 SHELL := /bin/bash
 
-BINARY := bin/term
-GL_BINARY := bin/term-gl
-HEADLESS_BINARY := bin/term-headless
+# Host builds stay in bin/ (every script and doc uses bin/term); cross builds
+# live in bin/<goos>-<goarch>/ so a host build cannot overwrite a binary meant
+# for another machine.
+BIN_DIR := bin
+BINARY := $(BIN_DIR)/term
+GL_BINARY := $(BIN_DIR)/term-gl
+HEADLESS_BINARY := $(BIN_DIR)/term-headless
 PKG := ./...
 GO ?= go
 
@@ -54,25 +58,30 @@ build: build-gui build-headless
 build-gui: build-gui-metal build-gui-gl
 
 build-gui-metal:
+	@mkdir -p $(@D)
 	$(GO) build -trimpath -ldflags "$(VERSION_LDFLAGS)" -o $(BINARY) ./cmd/term
 
 # OpenGL build of the UI for macOS VMs without Metal. The main binary execs it
 # next to itself when MTLCreateSystemDefaultDevice fails, or with -opengl.
 build-gui-gl:
 	@if [ "$$(uname -s)" = Darwin ]; then \
+		mkdir -p $(BIN_DIR) && \
 		$(GO) build -trimpath -tags nometal -ldflags "$(VERSION_LDFLAGS)" -o $(GL_BINARY) ./cmd/term; \
 	fi
 
 # Pure Go, CGO disabled: the core, worker and SSH proxy only. Use this on a
 # remote Linux host with no X11/Wayland or desktop libraries.
 build-headless:
+	@mkdir -p $(@D)
 	CGO_ENABLED=0 $(GO) build -trimpath -ldflags "$(VERSION_LDFLAGS)" -o $(HEADLESS_BINARY) ./cmd/term-headless
 
-# Cross-compile the headless companion for a Linux server. Override LINUX_ARCH
-# for arm64.
+# Cross-compile the headless companion for a Linux server to
+# bin/linux-<arch>/term-headless. Override LINUX_ARCH for arm64.
 LINUX_ARCH ?= amd64
+LINUX_HEADLESS := $(BIN_DIR)/linux-$(LINUX_ARCH)/term-headless
 build-headless-linux:
-	CGO_ENABLED=0 GOOS=linux GOARCH=$(LINUX_ARCH) $(GO) build -trimpath -ldflags "$(VERSION_LDFLAGS)" -o $(HEADLESS_BINARY)-linux-$(LINUX_ARCH) ./cmd/term-headless
+	@mkdir -p $(dir $(LINUX_HEADLESS))
+	CGO_ENABLED=0 GOOS=linux GOARCH=$(LINUX_ARCH) $(GO) build -trimpath -ldflags "$(VERSION_LDFLAGS)" -o $(LINUX_HEADLESS) ./cmd/term-headless
 
 # Universal .app bundle plus dist/term-<version>-macos.zip. Unsigned; use sign
 # and notarize when a Developer ID identity and notary profile are configured.
@@ -198,3 +207,5 @@ tools:
 
 clean:
 	rm -rf bin dist
+	# Binaries from an ad-hoc `go build ./cmd/...` land in the repository root.
+	rm -f term term-gl term-headless

@@ -67,7 +67,7 @@ make run                # login shell
 ./bin/term ctl send 2 1 'make test' --enter
 ./bin/term ctl capture 2 1    # print the pane's visible text
 ./bin/term mcp                # stdio MCP server for local agents
-make build-headless-linux     # static Linux term-headless for a remote host
+make build-headless-linux     # static Linux term-headless (bin/linux-amd64/) for a remote host
 TERM_DEBUG=1 make run        # event-loop debug logging
 ```
 
