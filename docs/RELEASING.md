@@ -69,7 +69,10 @@ make notarize NOTARY_PROFILE=term-notary
 with `lipo`, copies `icon/platform/terminal.icns` to `AppIcon.icns` and fills
 `packaging/Info.plist` with the bundle id, numeric version and build number.
 The result is `dist/term.app` and `dist/term-<version>-macos.zip`; no Apple key
-is needed for this step.
+is needed for this step. Builds set `MACOSX_DEPLOYMENT_TARGET` from `MACOS_MIN`
+(13.0), so a bundle made on a newer macOS still starts on the advertised
+minimum; check with
+`otool -l dist/term.app/Contents/MacOS/term | grep -A3 LC_BUILD_VERSION`.
 
 `make local` is the developer install path: package, remove the previous
 `/Applications/term.app`, and copy the new bundle with `ditto`. Quit the running

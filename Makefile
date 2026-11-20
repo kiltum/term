@@ -25,6 +25,10 @@ APP := $(OUT_DIR)/term.app
 BUNDLE_ID ?= dev.kiltum.term
 BUILD_NUMBER ?= 1
 MACOS_MIN ?= 13.0
+# cgo builds otherwise take the build machine's macOS version as their
+# deployment target (a Tahoe-built bundle refused to start on Sonoma). Keep the
+# GUI binaries compatible with LSMinimumSystemVersion.
+export MACOSX_DEPLOYMENT_TARGET ?= $(MACOS_MIN)
 ARCHS ?= arm64 amd64
 CODESIGN_IDENTITY ?=
 NOTARY_PROFILE ?=

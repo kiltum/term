@@ -22,10 +22,15 @@ if [ -z "${BUILD_DATE:-}" ]; then
 fi
 bundle_id=${BUNDLE_ID:-dev.kiltum.term}
 build_number=${BUILD_NUMBER:-1}
-min_macos=${MACOS_MIN:-13.0}
+min_macos=${MACOS_MIN:-${MACOSX_DEPLOYMENT_TARGET:-13.0}}
 out=${OUT_DIR:-dist}
 archs=${ARCHS:-"arm64 amd64"}
 go_cmd=${GO:-go}
+
+# The cgo link step takes the host macOS version as its deployment target when
+# this is unset, which makes the bundle refuse to start on older systems. Keep
+# the binaries and LSMinimumSystemVersion on the same version.
+export MACOSX_DEPLOYMENT_TARGET=$min_macos
 
 # CFBundleShortVersionString must be numeric: v1.0.0-rc.1 -> 1.0.0.
 plist_version=${version#v}

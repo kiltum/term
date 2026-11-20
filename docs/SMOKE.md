@@ -73,6 +73,9 @@ in `vt`, `internal/*` and esctest2; this file is the interactive layer.
 - [ ] `file dist/term.app/Contents/MacOS/term` reports a universal binary with
       `x86_64` and `arm64`; `plutil -lint dist/term.app/Contents/Info.plist`
       passes and the icon appears both in the Dock and the app switcher.
+- [ ] `otool -l dist/term.app/Contents/MacOS/term | grep -A3 LC_BUILD_VERSION`
+      prints `minos 13.0` (matching `LSMinimumSystemVersion`), not the build
+      machine's version.
 - [ ] `open dist/term.app` starts a working terminal; the bundle's `-version`
       reports the same version tag and commit as `./bin/term -version` (the
       build date differs between the two builds).
