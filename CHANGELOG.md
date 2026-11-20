@@ -28,6 +28,10 @@ candidates tagged `-rc.N`.
 
 ### Fixed
 
+- macOS layout changes no longer deadlock the UI. Input-source notifications are
+  queued to one dispatcher goroutine (latest id wins) instead of calling
+  `Window.Invalidate` on the AppKit main thread, where Gio's `Invalidate`
+  takes `invMu` and `FlushEvents`/`nextEvent` re-locks it.
 - macOS builds set `MACOSX_DEPLOYMENT_TARGET` from `MACOS_MIN` (13.0). A bundle
   built on Tahoe used to carry `minos 26.0` in its cgo binaries and refused to
   start on Sonoma; the GUI binaries now advertise the same minimum as

@@ -38,19 +38,62 @@ func CurrentInputSource() (id, name string, ok bool) {
 }
 
 var (
-	inputSourceMu sync.Mutex
-	inputSourceFn func(id string)
+	inputSourceMu     sync.Mutex
+	inputSourceFn     func(id, name string)
+	inputSourceCh     = make(chan inputSource, 1)
+	inputSourceLaunch sync.Once
 )
 
+type inputSource struct {
+	id, name string
+}
+
 // SetInputSourceChangeHandler registers fn for the active input source. It is
-// called once with the result of every QueryInputSource and whenever the user
-// switches keyboard layout. fn runs on the AppKit main thread and receives an
-// empty id when no source is available.
-func SetInputSourceChangeHandler(fn func(id string)) {
+// called with the result of every QueryInputSource and whenever the user
+// switches keyboard layout, and receives an empty id when no source is
+// available. fn runs on one dispatcher goroutine, never on the AppKit main
+// thread: calling back into the UI there deadlocks Gio (Window.Invalidate takes
+// invMu and then FlushEvents/nextEvent re-locks it on the main thread).
+func SetInputSourceChangeHandler(fn func(id, name string)) {
+	setInputSourceHandler(fn)
+	C.term_install_input_source_observer()
+}
+
+func setInputSourceHandler(fn func(id, name string)) {
 	inputSourceMu.Lock()
 	inputSourceFn = fn
 	inputSourceMu.Unlock()
-	C.term_install_input_source_observer()
+	inputSourceLaunch.Do(func() {
+		go func() {
+			for src := range inputSourceCh {
+				inputSourceMu.Lock()
+				fn := inputSourceFn
+				inputSourceMu.Unlock()
+				if fn != nil {
+					fn(src.id, src.name)
+				}
+			}
+		}()
+	})
+}
+
+// deliverInputSource queues the newest source without ever blocking the AppKit
+// main thread. Only the latest pending value matters; the dispatcher applies
+// it in order.
+func deliverInputSource(id, name string) {
+	src := inputSource{id: id, name: name}
+	select {
+	case inputSourceCh <- src:
+	default:
+		select {
+		case <-inputSourceCh:
+		default:
+		}
+		select {
+		case inputSourceCh <- src:
+		default:
+		}
+	}
 }
 
 // QueryInputSource asks for the active input source. The read happens on the
@@ -68,12 +111,6 @@ func RunInputSourceLoop() {
 }
 
 //export termGoInputSourceDelivered
-func termGoInputSourceDelivered(p *C.char) {
-	id := copyInputString(p)
-	inputSourceMu.Lock()
-	fn := inputSourceFn
-	inputSourceMu.Unlock()
-	if fn != nil {
-		fn(id)
-	}
+func termGoInputSourceDelivered(idp, namep *C.char) {
+	deliverInputSource(copyInputString(idp), copyInputString(namep))
 }

@@ -81,9 +81,10 @@ func Run(opts Options) error {
 
 	m := &windowManager{connect: connect, ui: uio, done: make(chan struct{}), reloadConfig: opts.ReloadConfig}
 	// Keyboard layout switches update the configured per-layout cursor color.
-	// The platform reads the source on the AppKit main thread and calls back;
-	// no Gio call is involved, so an idle window cannot stall it.
-	platform.SetInputSourceChangeHandler(m.layoutChanged)
+	// The platform reads the source on the AppKit main thread and delivers it
+	// on a dispatcher goroutine: calling Window.Invalidate on the main thread
+	// would take Gio's invMu and then FlushEvents re-locks it, deadlocking.
+	platform.SetInputSourceChangeHandler(func(id, _ string) { m.layoutChanged(id) })
 	platform.QueryInputSource()
 	// Cmd+N is "new window" in the terminal sense: a window with a new shell,
 	// not a reattach to a detached session. Launching term still attaches to

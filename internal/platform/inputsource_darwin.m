@@ -9,7 +9,7 @@
 
 // Implemented in Go; see inputsource_darwin.go.
 extern void termGoInputSourceChanged(void);
-extern void termGoInputSourceDelivered(char *id);
+extern void termGoInputSourceDelivered(char *id, char *name);
 
 static char *term_copy_cfstring(CFStringRef s) {
 	if (s == NULL) {
@@ -70,7 +70,7 @@ void term_run_input_source_loop(void) {
 // which may be idle (no receiver, no wakeup).
 void term_query_input_source(void) {
 	dispatch_async(dispatch_get_main_queue(), ^{
-		termGoInputSourceDelivered(term_copy_input_source_id());
+		termGoInputSourceDelivered(term_copy_input_source_id(), term_copy_input_source_name());
 	});
 }
 

@@ -47,7 +47,7 @@ func InstallCLIMenu() {}
 func CurrentInputSource() (id, name string, ok bool) { return "", "", false }
 
 // SetInputSourceChangeHandler is a no-op where there is no input-source API.
-func SetInputSourceChangeHandler(func(string)) {}
+func SetInputSourceChangeHandler(func(string, string)) {}
 
 // QueryInputSource is a no-op where there is no input-source API.
 func QueryInputSource() {}

@@ -35,12 +35,13 @@ func runInputSource(args []string) error {
 	if !*watch {
 		return nil
 	}
-	platform.SetInputSourceChangeHandler(func(id string) {
+	platform.SetInputSourceChangeHandler(func(id, name string) {
 		if id == "" {
 			return
 		}
-		fmt.Println()
-		printCurrent()
+		// The handler runs off the main thread, so print the delivered name
+		// instead of querying TIS again.
+		fmt.Printf("\nid:   %s\nname: %s\n", id, name)
 	})
 	fmt.Println("waiting for layout changes (Ctrl+C to stop)")
 	platform.RunInputSourceLoop()

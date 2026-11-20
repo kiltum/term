@@ -279,8 +279,10 @@ Run flags: `-e <command>`, `-config <path>`, `-font-size <sp>`;
   `dispatch_async(dispatch_get_main_queue())` (never `Window.Run`, which
   queues into a frame loop that may be idle and deadlock), and the
   `input-source` CLI locks its main goroutine and runs `CFRunLoopRun` in watch
-  mode. Deliveries call the Go handler synchronously so layout ids cannot
-  apply out of order.
+  mode. Deliveries are queued to one dispatcher goroutine (latest id wins);
+  **never** call the handler on the AppKit main thread: `Window.Invalidate`
+  there takes Gio's `invMu` and then `FlushEvents`/`nextEvent` re-locks it,
+  deadlocking the UI (a caught hang showed exactly that stack).
 - The macOS application menu is built once by Gio in `gio_main` (Hide, Quit);
   the "Install Command Line Tool…" item is inserted from the first window's
   `w.Run` main-thread hop (`platform.InstallCLIMenu`), never from `FrameEvent`.
