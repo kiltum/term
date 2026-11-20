@@ -37,8 +37,8 @@ make build
 Cross-build the server companion from any machine:
 
 ```sh
-make build-headless-linux                 # static bin/linux-amd64/term-headless
-make build-headless-linux LINUX_ARCH=arm64  # bin/linux-arm64/term-headless
+make linux                                # bin/linux-amd64/ and bin/linux-arm64/
+make linux LINUX_ARCHS=arm64              # just bin/linux-arm64/term-headless
 ```
 
 Copy that file to the server as `term-headless`; no Go toolchain or desktop

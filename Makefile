@@ -49,7 +49,7 @@ BENCHSTAT_VERSION ?= v0.0.0-20261009192801-be2c69fb417e
 # vendored tuitest checkout under tests/ is not reformatted or linted here.
 PKGDIRS := $(shell $(GO) list -f '{{.Dir}}' ./...)
 
-.PHONY: all build build-gui build-headless build-headless-linux run test test-race bench bench-record bench-compare vet lint fmt fmt-check fuzz-short fuzz-all conformance esctest2 vtdiff vtdiff-random hyperlink-demo package local sign notarize icons tools clean
+.PHONY: all build build-gui build-headless linux run test test-race bench bench-record bench-compare vet lint fmt fmt-check fuzz-short fuzz-all conformance esctest2 vtdiff vtdiff-random hyperlink-demo package local sign notarize icons tools clean
 
 all: fmt-check vet test build
 
@@ -75,13 +75,18 @@ build-headless:
 	@mkdir -p $(@D)
 	CGO_ENABLED=0 $(GO) build -trimpath -ldflags "$(VERSION_LDFLAGS)" -o $(HEADLESS_BINARY) ./cmd/term-headless
 
-# Cross-compile the headless companion for a Linux server to
-# bin/linux-<arch>/term-headless. Override LINUX_ARCH for arm64.
-LINUX_ARCH ?= amd64
-LINUX_HEADLESS := $(BIN_DIR)/linux-$(LINUX_ARCH)/term-headless
-build-headless-linux:
-	@mkdir -p $(dir $(LINUX_HEADLESS))
-	CGO_ENABLED=0 GOOS=linux GOARCH=$(LINUX_ARCH) $(GO) build -trimpath -ldflags "$(VERSION_LDFLAGS)" -o $(LINUX_HEADLESS) ./cmd/term-headless
+# Cross-compile the headless companion for Linux servers:
+# bin/linux-<arch>/term-headless. Both common architectures by default; pass
+# LINUX_ARCHS=arm64 to build a single one.
+LINUX_ARCHS ?= amd64 arm64
+linux:
+	@for arch in $(LINUX_ARCHS); do \
+		mkdir -p $(BIN_DIR)/linux-$$arch && \
+		CGO_ENABLED=0 GOOS=linux GOARCH=$$arch \
+			$(GO) build -trimpath -ldflags "$(VERSION_LDFLAGS)" \
+			-o $(BIN_DIR)/linux-$$arch/term-headless ./cmd/term-headless || exit 1; \
+	done
+	@echo built: $(foreach arch,$(LINUX_ARCHS),$(BIN_DIR)/linux-$(arch)/term-headless)
 
 # Universal .app bundle plus dist/term-<version>-macos.zip. Unsigned; use sign
 # and notarize when a Developer ID identity and notary profile are configured.

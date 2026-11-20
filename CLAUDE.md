@@ -43,7 +43,7 @@ background/keybindings/policy and render session content themselves.
 | Command | Purpose |
 |---|---|
 | `make build` | build `bin/term`, the macOS OpenGL fallback `bin/term-gl`, and the pure-Go `bin/term-headless` |
-| `make build-headless-linux` | cross-build static `bin/linux-<arch>/term-headless` (`LINUX_ARCH=arm64` for arm64) |
+| `make linux` | cross-build static `bin/linux-<arch>/term-headless` for amd64 and arm64 (`LINUX_ARCHS=arm64` for one) |
 | `make run` | run from source |
 | `make test` | unit + golden tests |
 | `make test-race` | suite under the race detector |
