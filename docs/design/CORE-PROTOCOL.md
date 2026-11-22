@@ -2,8 +2,8 @@
 
 Status: **implemented (M6) for the local client/core/worker path**. The v1
 in-process implementation has been removed.
-`CREATE_SESSION_EX`, `observer-client`, `session-config`, `session-metadata`
-and `program-status` are implemented; the registry below marks planned
+`CREATE_SESSION_EX`, `observer-client`, `session-config`, `session-metadata`,
+`program-status` and `session-delete` are implemented; the registry below marks planned
 features explicitly.
 
 This document defines the local protocol between the headless core, UI clients
@@ -161,6 +161,7 @@ change gets a new name or a new major.
 | `inline-images` | core → client | 1.0 (implemented) | `EVENT` kind image: inline put/delete/move/frame/animate/virtual payloads |
 | `session-metadata` | both | 1.1 (implemented) | `LIST_SESSION_META`/`SESSION_META_LIST`, `RENAME_SESSION`/`SESSION_RENAMED`; active-pane title, working directory and bounded preview. Feature version 2 appends a trailing `u64 core_generation` to `SESSION_META_LIST` so control clients can detect ids from a previous core epoch (session ids are per-epoch counters); a v1 payload carries none and v1 decoders reject trailing bytes, so the core gates the field on the negotiated feature version |
 | `program-status` | both | 1.2 (implemented) | OSC 7501 `PANE_PROGRAM`/`SESSION_PROGRAM_LIST` full-state messages and aggregates |
+| `session-delete` | both | 1.3 (implemented) | `DELETE_SESSION` force-removes a session and kills every pane process, regardless of controller/observer attachments. The requester receives `SESSION_CLOSED`; attached clients are detached and close. Picker recovery path for a wedged session; destructive and never reachable from terminal output |
 | `agent-status` | core → client | reserved | unused placeholder from the 1.0 baseline; superseded by `program-status`, kept so the baseline event kind stays stable |
 | `file-transfer` | both | 1.2 (planned) | transfer commands and data frames |
 | `remote-attach` | client → core | future major/minor | authenticated remote handshake |
@@ -236,6 +237,7 @@ Client → core:
 | `LIST_SESSION_PROGRAM` | — | feature `program-status`: OSC 7501 aggregate per session (most urgent state, kind, app, title, msg and counts per state). |
 | `LIST_SESSION_META` | preview cols/rows | feature `session-metadata`: the baseline `SESSION_LIST` summary is frozen, so richer identification data uses its own request. Non-zero cols/rows also ask for a bounded preview of each session's active pane. |
 | `RENAME_SESSION` | session_id, name | feature `session-metadata`: change a session's display name. Metadata only; panes, PTYs and terminal state are untouched. Accepted from the session's controller or while the session is free; a disconnected renamer briefly attaches as controller. |
+| `DELETE_SESSION` | session_id | feature `session-delete`: force-destroys a session and every pane process, even when another client controls it. Unlike `CLOSE_TAB` it does not require the controller role. The core acks the requester with `SESSION_CLOSED` and broadcasts the same message to attached clients. |
 | `ATTACH` | session_id, attach_mode, grid/cell size, query_baseline? | reply `ATTACHED` + snapshots |
 | `DETACH` | — | closes this client's attachment; no PTY impact |
 | `CREATE_TAB` | session_id | core creates a tab with one pane |
@@ -269,7 +271,7 @@ Core → client:
 | `PANE_HISTORY` | pane_id, rows | response to scroll request |
 | `EVENT` | pane_id, kind, payload | title/bell/notify/clipboard/OSC50/OSC22/image/cwd (program status uses `PANE_PROGRAM`) |
 | `POLICY_REQUEST` | request_id, kind, payload | to controller; timeout enforced |
-| `SESSION_CLOSED` | session_id, reason | client closes window or shows empty state |
+| `SESSION_CLOSED` | session_id, reason | client closes window or shows empty state; also the acknowledgement to a `DELETE_SESSION` requester |
 | `SESSION_META_LIST` | entries (+ trailing `core_generation` u64 at `session-metadata` v2) | feature `session-metadata`: reply to `LIST_SESSION_META`; each entry carries the summary plus active pane id, sanitized title, display directory and optional preview. The trailing generation (omitted at v1) identifies the core epoch; a zero means unknown and the epoch guard is disabled |
 | `SESSION_RENAMED` | session_id, name | feature `session-metadata`: broadcast to every client that negotiated the feature, so open pickers and listings update |
 | `SESSION_PROGRAM_LIST` | entries | feature `program-status`: reply to `LIST_SESSION_PROGRAM`; each entry carries a session id, whether any record exists, the most urgent state/kind/app/title/msg and counts by state |

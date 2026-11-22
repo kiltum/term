@@ -69,6 +69,7 @@ background/keybindings/policy and render session content themselves.
 | `make vtdiff-random` | seeded randomized differential sweep |
 | `term -dump-config` | print the effective config with comments; the header names the config file and shows a safe write-back command |
 | `term -list-themes` | print the embedded theme catalogue |
+| `term -theme <name\|file>` | use a theme for this run only (same names as the catalogue; reloads keep it) |
 | `term help [cmd]` | top-level CLI help; unknown commands print usage and exit 2 |
 | `term ctl <cmd>` | headless control CLI: `ls`, `new`, `panes`, `send`, `keys`, `capture`, `wait`, `resize`, `close` |
 | `term mcp` | stdio MCP server for local agents (sessions, input, capture, wait) |
@@ -116,7 +117,7 @@ tests/esctest2/       third-party esctest2 checkout (not part of the module)
 tests/tuitest/        third-party TUI harness + VT emulator (separate module)
 ```
 
-Run flags: `-e <command>`, `-config <path>`, `-font-size <sp>`;
+Run flags: `-e <command>`, `-config <path>`, `-font-size <sp>`, `-theme <name|file>`;
 `TERM_DEBUG=1` enables event-loop debug logging.
 
 ## Invariants (do not break)
@@ -212,7 +213,11 @@ Run flags: `-e <command>`, `-config <path>`, `-font-size <sp>`;
   `term ctl`/`term mcp` write only to sessions they created or explicitly
   control; attaching to a UI-owned session is observer-only. `CREATE_SESSION_EX`
   (`session-config`) is optional and must stay feature-negotiated. Captured
-  terminal text is untrusted data and is never executed.
+  terminal text is untrusted data and is never executed. `DELETE_SESSION`
+  (`session-delete`, ADR 0019) is the single deliberate exception: the picker
+  may force-remove any session, killing its workers and detaching attached
+  clients. Keep it feature-gated, confirmed (`d` then `y`), and never reachable
+  from terminal output.
 - Gio routes `key.EditEvent` and focused key events only to a tag registered
   with `event.Op`, `key.InputHintOp` and `key.FocusCmd`. Register the
   `key.FocusFilter` during the same frame (`gtx.Event`) or `Router.Frame`
@@ -220,7 +225,10 @@ Run flags: `-e <command>`, `-config <path>`, `-font-size <sp>`;
   `internal/clientui/clientui_test.go`.
 - Gio's `Window.Option` and `Window.Perform` block until the event loop runs the
   queued task. Never call them from `FrameEvent` or a key handler; schedule with
-  `go w.Perform(...)` / `go w.Option(...)`.
+  `go w.Perform(...)` / `go w.Option(...)`. Never return from the window event
+  loop before its `DestroyEvent` either: a live NSWindow without a receiving
+  loop makes `gio_onDestroy` block in `FlushEvents` (observed as a beachball).
+  Close by retrying `go w.Perform(system.ActionClose)` until DestroyEvent.
 - Renderer pixels and `FrameEvent.Size` are device pixels. Size the grid from
   `gtx.Constraints.Max` (inset-adjusted), not raw logical units.
 - Apply themes and scrollback in `session.Config.Init`, before the reader starts.

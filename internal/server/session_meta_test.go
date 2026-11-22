@@ -213,3 +213,68 @@ func containsBidi(s string) bool {
 	}
 	return false
 }
+
+func dialTestDelete(t *testing.T, path string) *client.Conn {
+	t.Helper()
+	c, err := client.Dial(path, protocol.Hello{
+		ClientName: "delete-test",
+		AttachMode: protocol.AttachController,
+		Grid:       protocol.GridSize{Cols: 80, Rows: 24},
+		CellPx:     protocol.CellSize{W: 8, H: 16},
+		Features:   []protocol.Feature{{Name: protocol.FeatureSessionDelete, Version: 1}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = c.Close() })
+	return c
+}
+
+func TestDeleteSessionForce(t *testing.T) {
+	_, path := startTestServer(t)
+	owner := dialTestMeta(t, path)
+	if err := owner.Send(&protocol.CreateSession{Name: "stuck"}); err != nil {
+		t.Fatal(err)
+	}
+	att := readUntil[*protocol.Attached](t, owner)
+
+	killer := dialTestDelete(t, path)
+	if err := killer.Send(&protocol.DeleteSession{SessionID: att.SessionID}); err != nil {
+		t.Fatal(err)
+	}
+	// The owner is attached and must be told to close its window.
+	closed := readUntil[*protocol.SessionClosed](t, owner)
+	if closed.SessionID != att.SessionID {
+		t.Fatalf("owner closed = %+v", closed)
+	}
+	// The requester is not attached; SESSION_CLOSED is its acknowledgement.
+	ack := readUntil[*protocol.SessionClosed](t, killer)
+	if ack.SessionID != att.SessionID {
+		t.Fatalf("ack = %+v", ack)
+	}
+
+	if err := killer.Send(&protocol.ListSessions{}); err != nil {
+		t.Fatal(err)
+	}
+	if list := readUntil[*protocol.SessionList](t, killer); len(list.Sessions) != 0 {
+		t.Fatalf("sessions after delete = %+v", list.Sessions)
+	}
+}
+
+func TestDeleteSessionRequiresFeature(t *testing.T) {
+	_, path := startTestServer(t)
+	owner := dialTestMeta(t, path)
+	if err := owner.Send(&protocol.CreateSession{Name: "term"}); err != nil {
+		t.Fatal(err)
+	}
+	att := readUntil[*protocol.Attached](t, owner)
+
+	plain := dialTest(t, path)
+	if err := plain.Send(&protocol.DeleteSession{SessionID: att.SessionID}); err != nil {
+		t.Fatal(err)
+	}
+	perr := readUntil[*protocol.Error](t, plain)
+	if perr.Code != protocol.CodeUnsupportedFeature {
+		t.Fatalf("reply = %+v, want unsupported_feature", perr)
+	}
+}

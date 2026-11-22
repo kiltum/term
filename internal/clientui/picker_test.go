@@ -302,3 +302,45 @@ func TestApplyProgramStateUsesSequence(t *testing.T) {
 		t.Fatalf("newer clear ignored: %v", got)
 	}
 }
+
+func TestPickerDeleteConfirmation(t *testing.T) {
+	st := newClientState(&fakeConn{}, presentationOptions())
+	st.picker = &pickerState{sessions: pickerSessions(), index: 1, deleteCh: make(chan pickerDeleteResult, 1)}
+	st.handlePickerKey(key.Event{Name: key.Name("d"), State: key.Press})
+	if !st.picker.deleteAsk {
+		t.Fatal("d did not ask for confirmation")
+	}
+	st.handlePickerKey(key.Event{Name: key.Name("n"), State: key.Press})
+	if st.picker.deleteAsk {
+		t.Fatal("n did not cancel")
+	}
+	// The new-session row is not deletable.
+	st.picker.index = len(st.picker.sessions)
+	st.handlePickerKey(key.Event{Name: key.Name("d"), State: key.Press})
+	if st.picker.deleteAsk {
+		t.Fatal("new-session row offered a delete")
+	}
+}
+
+func TestRemovePickerSession(t *testing.T) {
+	st := newClientState(&fakeConn{}, presentationOptions())
+	st.picker = &pickerState{
+		sessions: pickerSessions(),
+		meta:     map[protocol.SessionID]protocol.SessionMeta{1: {Title: "one"}},
+		programs: map[protocol.SessionID]protocol.SessionProgram{1: {SessionID: 1}},
+		index:    1,
+	}
+	st.removePickerSession(1)
+	if len(st.picker.sessions) != len(pickerSessions())-1 || st.picker.sessions[0].ID == 1 {
+		t.Fatalf("sessions after delete = %+v", st.picker.sessions)
+	}
+	if _, ok := st.picker.meta[1]; ok {
+		t.Fatal("deleted session metadata survived")
+	}
+	if _, ok := st.picker.programs[1]; ok {
+		t.Fatal("deleted session program state survived")
+	}
+	if st.picker.index != 1 {
+		t.Fatalf("index = %d, want 1", st.picker.index)
+	}
+}

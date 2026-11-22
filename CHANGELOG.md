@@ -28,6 +28,10 @@ candidates tagged `-rc.N`.
 
 ### Fixed
 
+- Window close no longer strands Gio. The event loop keeps running until the
+  DestroyEvent instead of returning on a 1.5 s timer, and the session-end
+  close is scheduled off the frame loop; returning early left a window whose
+  `gio_onDestroy` then blocked the main thread in `FlushEvents`.
 - Holding a character key now auto-repeats into the terminal instead of opening
   macOS's accented-variants picker. The app disables
   `ApplePressAndHoldEnabled` in its own preferences before the input context
@@ -93,6 +97,16 @@ candidates tagged `-rc.N`.
 
 ### Added
 
+- Session picker: `d` force-deletes the selected session after a `y`/`N`
+  confirmation, even when another window controls it. A wedged program no
+  longer forces a manual `ps ax` + kill + reattach dance. New
+  `session-delete` feature and `DELETE_SESSION` message (protocol minor 1.3);
+  the core kills the pane processes, detaches attached windows and acks the
+  picker.
+- `term -theme <name-or-file>` runs one copy of term with a theme override
+  without editing the config. It accepts every `-list-themes` name, a theme
+  found in the theme directories, or a theme file, and a live config reload
+  keeps the override (config color overrides still apply on top).
 - Hang diagnostics: diagnostic builds (`make local`, or `make package DIAG=1`)
   register `SIGUSR1` and write all goroutine stacks with version and args to
   `$TMPDIR/term-stack-<pid>.txt` without exiting; `-version` names them `diag`.

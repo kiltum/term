@@ -19,6 +19,7 @@ after they were created.
 | [CONFIG.md](CONFIG.md) | session config vs client config vs session state | draft for review |
 | [../adr/0015-process-architecture.md](../adr/0015-process-architecture.md) | decision record for the split | proposed |
 | [../adr/0018-program-status-and-attention.md](../adr/0018-program-status-and-attention.md) | OSC 7501 program status and the visual bell | accepted |
+| [../adr/0019-force-session-delete.md](../adr/0019-force-session-delete.md) | force-delete a session from the picker | accepted |
 | [../ROADMAP.md](../ROADMAP.md) | M6 milestones and parity gates | updated |
 
 ## Review checklist

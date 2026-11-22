@@ -12,7 +12,7 @@ const (
 	// the major version to connect.
 	MajorVersion uint16 = 1
 	// MinorVersion is the newest additive version implemented here.
-	MinorVersion uint16 = 2
+	MinorVersion uint16 = 3
 )
 
 // Feature names from the baseline registry in docs/design/CORE-PROTOCOL.md. An
@@ -30,6 +30,10 @@ const (
 	FeatureSessionMetadata = "session-metadata"
 	// FeatureProgramStatus marks OSC 7501 program-status events and listings.
 	FeatureProgramStatus = "program-status"
+	// FeatureSessionDelete gates DELETE_SESSION, the force-kill used by the
+	// session picker. It removes a session and its processes even when another
+	// client controls it.
+	FeatureSessionDelete = "session-delete"
 	// FeatureAgentStatus marks support for agent status fields and events.
 	FeatureAgentStatus = "agent-status"
 	// FeatureFileTransfer marks support for transfer commands and data frames.

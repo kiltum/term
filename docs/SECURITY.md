@@ -165,6 +165,13 @@ clients. Design: [ARCHITECTURE.md](ARCHITECTURE.md),
   grants input, resize, close, topology or history access to another session.
   `PANE_SCROLL_REQUEST` requires an attachment; `POLICY_REPLY` must come from
   the controller that received the request; `SHUTDOWN` requires a controller.
+  The one deliberate exception is the picker's `DELETE_SESSION` (feature
+  `session-delete`): any same-UID client that negotiated the feature may
+  force-remove a session, including one controlled elsewhere, so a wedged
+  program can be killed without entering the session. This does not cross an
+  OS boundary (pane programs run as the user and can signal processes), and
+  terminal output can never invoke it. Every other command keeps the
+  controller check.
 - Client presentation configuration (fonts, opacity, padding, background,
   keybindings, clipboard policy) never crosses to the core. A remote client's
   config stays local; the core uses its own session config.

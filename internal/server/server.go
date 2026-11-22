@@ -145,6 +145,7 @@ func coreFeatures() []protocol.Feature {
 		// lets control clients detect an id from a previous core epoch.
 		{Name: protocol.FeatureSessionMetadata, Version: 2},
 		{Name: protocol.FeatureProgramStatus, Version: 1},
+		{Name: protocol.FeatureSessionDelete, Version: 1},
 	}
 }
 
@@ -489,6 +490,8 @@ func (c *clientConn) handle(msg protocol.Message) error {
 		return c.listSessionMeta(m)
 	case *protocol.RenameSession:
 		return c.renameSession(m)
+	case *protocol.DeleteSession:
+		return c.deleteSession(m)
 	case *protocol.ListSessionProgram:
 		return c.listSessionProgram()
 	case *protocol.Attach:
@@ -861,6 +864,34 @@ func (c *clientConn) closePane(m *protocol.ClosePane) error {
 	return c.broadcastTopology(sid)
 }
 
+// deleteSession is the picker's destructive escape hatch: remove a session and
+// kill every pane process even when another client controls it. The feature is
+// negotiated because the one-controller rule otherwise forbids cross-session
+// action; same-UID clients could kill the worker processes directly anyway.
+func (c *clientConn) deleteSession(m *protocol.DeleteSession) error {
+	if !c.allows(protocol.FeatureSessionDelete) {
+		return &protocol.Error{Code: protocol.CodeUnsupportedFeature, Message: "session-delete was not negotiated"}
+	}
+	sid := m.SessionID
+	if sid == 0 {
+		return &protocol.Error{Code: protocol.CodeBadRequest, Message: "session id is required"}
+	}
+	if _, ok := c.s.ws.Session(core.SessionID(sid)); !ok {
+		return core.ErrSessionNotFound
+	}
+	cwd := c.s.sessionCWD(core.SessionID(sid))
+	c.s.stopWorkers(panesOfSession(c.s, sid))
+	if err := c.s.ws.CloseSession(core.SessionID(sid)); err != nil {
+		return err
+	}
+	c.s.forgetSessionConfig(core.SessionID(sid))
+	c.s.reportSessionDir(cwd)
+	// Attached windows close; the requester (usually an unattached picker) gets
+	// the same message as its acknowledgement.
+	c.sessionClosedReason(sid, "session deleted")
+	return c.send(&protocol.SessionClosed{SessionID: sid, Reason: "session deleted"})
+}
+
 func (c *clientConn) closeTab(m *protocol.CloseTab) error {
 	info, err := c.ensureControllerTab(m.TabID)
 	if err != nil {
@@ -965,7 +996,13 @@ func (c *clientConn) maybeExit() {
 }
 
 func (c *clientConn) sessionClosed(sid protocol.SessionID) {
-	msg := &protocol.SessionClosed{SessionID: sid, Reason: "session ended"}
+	c.sessionClosedReason(sid, "session ended")
+}
+
+// sessionClosedReason notifies every client attached to sid and detaches
+// them, so a forced delete can name its cause.
+func (c *clientConn) sessionClosedReason(sid protocol.SessionID, reason string) {
+	msg := &protocol.SessionClosed{SessionID: sid, Reason: reason}
 	c.s.mu.Lock()
 	conns := make([]*clientConn, 0, len(c.s.conns))
 	for _, other := range c.s.conns {

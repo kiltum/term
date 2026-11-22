@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/kiltum/term/internal/themes"
 	"github.com/kiltum/term/vt"
 )
 
@@ -55,7 +56,7 @@ opacity = 0.85
 image = "wallpaper.png"
 fit = "contain"
 opacity = 0.5
-`), dir)
+`), dir, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -69,7 +70,7 @@ opacity = 0.5
 		t.Fatal(err)
 	}
 
-	if _, err := parse([]byte("[background]\nfit = \"zoom\"\n"), ""); err == nil {
+	if _, err := parse([]byte("[background]\nfit = \"zoom\"\n"), "", ""); err == nil {
 		t.Fatal("an unknown background fit was accepted")
 	}
 }
@@ -292,6 +293,84 @@ func TestLoadMissingFileNamesPath(t *testing.T) {
 	}
 	if msg := err.Error(); !strings.Contains(msg, "config "+path+": no such file") {
 		t.Fatalf("missing-file error = %q", msg)
+	}
+}
+
+func TestLoadWithThemeOverride(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.toml")
+	if err := os.WriteFile(path, []byte("[theme]\nname = \"apprentice\"\nforeground = \"#010203\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := LoadWithTheme(path, "default")
+	if err != nil {
+		t.Fatal(err)
+	}
+	def, err := themes.LoadBuiltin(DefaultThemeName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Theme.Name != def.Name {
+		t.Fatalf("theme name = %q, want %q", cfg.Theme.Name, def.Name)
+	}
+	if cfg.Theme.Background != def.Background {
+		t.Fatalf("background = %q, want the base theme %q", cfg.Theme.Background, def.Background)
+	}
+	if cfg.Theme.Foreground != "#010203" {
+		t.Fatalf("foreground override = %q, want the config override", cfg.Theme.Foreground)
+	}
+}
+
+func TestLoadWithThemeFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.toml")
+	if err := os.WriteFile(path, []byte("[theme]\nname = \"default\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	spec := filepath.Join("..", "themes", "testdata", "kitty", "apprentice.conf")
+	cfg, err := LoadWithTheme(path, spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err := themes.LoadFile(spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Theme.File != spec || cfg.Theme.Name != "" {
+		t.Fatalf("theme file = %q name = %q", cfg.Theme.File, cfg.Theme.Name)
+	}
+	if cfg.Theme.Background != want.Background || cfg.Theme.Foreground != want.Foreground {
+		t.Fatalf("theme colors = %q/%q, want %q/%q", cfg.Theme.Foreground, cfg.Theme.Background, want.Foreground, want.Background)
+	}
+}
+
+func TestLoadWithThemeWithoutConfig(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+	cfg, err := LoadWithTheme("", "apprentice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	apprentice, err := themes.LoadBuiltin("apprentice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Theme.Name != apprentice.Name || cfg.Theme.Background != apprentice.Background {
+		t.Fatalf("theme = %q/%q, want apprentice", cfg.Theme.Name, cfg.Theme.Background)
+	}
+}
+
+func TestLoadWithUnknownTheme(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.toml")
+	if err := os.WriteFile(path, []byte(""), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, err := LoadWithTheme(path, "no-such-theme")
+	if err == nil {
+		t.Fatal("expected an error")
+	}
+	msg := err.Error()
+	if !strings.Contains(msg, "-theme") || !strings.Contains(msg, "-list-themes") {
+		t.Fatalf("error = %q", msg)
 	}
 }
 

@@ -374,29 +374,37 @@ func ResolvePath(path string) string {
 // Application Support location when the new config does not exist yet), and a
 // missing default file yields the built-in defaults. An explicit missing path
 // is an error.
-func Load(path string) (Config, error) {
+func Load(path string) (Config, error) { return load(path, "") }
+
+// LoadWithTheme is Load with a command-line theme override: a built-in or
+// theme-directory name, or a theme file path. It replaces theme.name and
+// theme.file for this process; explicit color overrides in the file still
+// apply. An empty theme is identical to Load.
+func LoadWithTheme(path, theme string) (Config, error) { return load(path, theme) }
+
+func load(path, theme string) (Config, error) {
 	if path == "" {
 		path = DefaultPath()
 		if path == "" {
-			return Default(), nil
+			return defaultWithTheme(theme)
 		}
 		data, err := os.ReadFile(path)
 		if errors.Is(err, os.ErrNotExist) {
 			if legacy := legacyDefaultPath(); legacy != "" {
 				if legacyData, legacyErr := os.ReadFile(legacy); legacyErr == nil {
-					cfg, perr := parse(legacyData, filepath.Dir(legacy))
+					cfg, perr := parse(legacyData, filepath.Dir(legacy), theme)
 					if perr != nil {
 						return Config{}, withPath(legacy, perr)
 					}
 					return cfg, nil
 				}
 			}
-			return Default(), nil
+			return defaultWithTheme(theme)
 		}
 		if err != nil {
 			return Config{}, withPath(path, err)
 		}
-		cfg, err := parse(data, filepath.Dir(path))
+		cfg, err := parse(data, filepath.Dir(path), theme)
 		if err != nil {
 			return Config{}, withPath(path, err)
 		}
@@ -407,9 +415,22 @@ func Load(path string) (Config, error) {
 	if err != nil {
 		return Config{}, withPath(path, err)
 	}
-	cfg, err := parse(data, filepath.Dir(path))
+	cfg, err := parse(data, filepath.Dir(path), theme)
 	if err != nil {
 		return Config{}, withPath(path, err)
+	}
+	return cfg, nil
+}
+
+// defaultWithTheme returns the built-in defaults with a command-line theme
+// override applied. A machine with no config file must still honour -theme.
+func defaultWithTheme(theme string) (Config, error) {
+	cfg := Default()
+	if theme == "" {
+		return cfg, nil
+	}
+	if err := applyTheme(&cfg, nil, "", theme); err != nil {
+		return Config{}, err
 	}
 	return cfg, nil
 }
@@ -419,6 +440,10 @@ func Load(path string) (Config, error) {
 // repeating both.
 func withPath(path string, err error) error {
 	if path == "" {
+		return err
+	}
+	if strings.HasPrefix(err.Error(), "-theme") {
+		// A command-line theme error is not a problem with the config file.
 		return err
 	}
 	var pe *os.PathError
@@ -434,9 +459,9 @@ func withPath(path string, err error) error {
 // Parse decodes TOML over the built-in defaults. Relative theme paths are
 // resolved against the current directory; Load resolves them against the
 // config file's directory instead.
-func Parse(data []byte) (Config, error) { return parse(data, "") }
+func Parse(data []byte) (Config, error) { return parse(data, "", "") }
 
-func parse(data []byte, baseDir string) (Config, error) {
+func parse(data []byte, baseDir, theme string) (Config, error) {
 	cfg := Default()
 	dec := toml.NewDecoder(bytes.NewReader(data))
 	dec.DisallowUnknownFields()
@@ -449,7 +474,7 @@ func parse(data []byte, baseDir string) (Config, error) {
 	if cfg.Background.Image != "" && !filepath.IsAbs(cfg.Background.Image) && baseDir != "" {
 		cfg.Background.Image = filepath.Join(baseDir, cfg.Background.Image)
 	}
-	if err := applyTheme(&cfg, data, baseDir); err != nil {
+	if err := applyTheme(&cfg, data, baseDir, theme); err != nil {
 		return Config{}, err
 	}
 	if err := cfg.Validate(); err != nil {
@@ -490,6 +515,31 @@ func describeTOMLError(err error) error {
 		return fmt.Errorf("line %d, column %d: %s", line, column, msg)
 	}
 	return err
+}
+
+// resolveThemeOverride turns a -theme value into a base theme. A name matches
+// the embedded catalogue first, then theme directories; otherwise the value is
+// tried as a theme file path.
+func resolveThemeOverride(spec, baseDir string) (themes.Theme, string, string, error) {
+	if clean, err := themes.CleanName(spec); err == nil {
+		if t, err := themes.LoadBuiltin(clean); err == nil {
+			return t, t.Name, "", nil
+		} else if !errors.Is(err, themes.ErrUnknownTheme) {
+			return themes.Theme{}, "", "", fmt.Errorf("-theme %q: %w", spec, err)
+		}
+		if path, found, err := findThemeFile(clean, baseDir); err == nil && found {
+			t, loadErr := themes.LoadFile(path)
+			if loadErr != nil {
+				return themes.Theme{}, "", "", fmt.Errorf("-theme %q: %w", path, loadErr)
+			}
+			return t, "", path, nil
+		}
+	}
+	if t, err := themes.LoadFile(spec); err == nil {
+		return t, "", spec, nil
+	}
+	return themes.Theme{}, "", "", fmt.Errorf(
+		"-theme %q is not a known theme (run `term -list-themes`; names are also searched in theme directories, and the value may be a theme file path)", spec)
 }
 
 // defaultKeybindings converts the keybind package defaults into the resolved
@@ -678,7 +728,7 @@ func findThemeFile(name, baseDir string) (string, bool, error) {
 
 // applyTheme selects the named built-in theme or loads the theme file, then
 // overlays the color keys the user wrote explicitly.
-func applyTheme(cfg *Config, data []byte, baseDir string) error {
+func applyTheme(cfg *Config, data []byte, baseDir, override string) error {
 	var tree map[string]any
 	if err := toml.Unmarshal(data, &tree); err != nil {
 		// The strict decode above already reported the useful parse error.
@@ -704,62 +754,72 @@ func applyTheme(cfg *Config, data []byte, baseDir string) error {
 	}
 
 	var base themes.Theme
-	switch {
-	case fileSet:
-		path := decoded.File
-		if !filepath.IsAbs(path) && baseDir != "" {
-			path = filepath.Join(baseDir, path)
-		}
-		t, err := themes.LoadFile(path)
+	if override != "" {
+		t, name, file, err := resolveThemeOverride(override, baseDir)
 		if err != nil {
-			return fmt.Errorf("config: theme.file %q: %w", path, err)
+			return err
 		}
 		base = t
-		decoded.File = path
-		decoded.Name = ""
-	case nameSet || decoded.Name != "":
-		name := decoded.Name
-		if name == "" {
-			name = DefaultThemeName
-		}
-		clean, err := themes.CleanName(name)
-		if err != nil {
-			return fmt.Errorf("config: theme.name %q: %w", name, err)
-		}
-		name = clean
-		t, err := themes.LoadBuiltin(name)
-		if err != nil {
-			// Only an unknown name may fall back to a theme file; a corrupt
-			// embedded theme is a real error and must not be masked by a
-			// directory search.
-			if !errors.Is(err, themes.ErrUnknownTheme) {
+		decoded.Name = name
+		decoded.File = file
+	} else {
+		switch {
+		case fileSet:
+			path := decoded.File
+			if !filepath.IsAbs(path) && baseDir != "" {
+				path = filepath.Join(baseDir, path)
+			}
+			t, err := themes.LoadFile(path)
+			if err != nil {
+				return fmt.Errorf("config: theme.file %q: %w", path, err)
+			}
+			base = t
+			decoded.File = path
+			decoded.Name = ""
+		case nameSet || decoded.Name != "":
+			name := decoded.Name
+			if name == "" {
+				name = DefaultThemeName
+			}
+			clean, err := themes.CleanName(name)
+			if err != nil {
 				return fmt.Errorf("config: theme.name %q: %w", name, err)
 			}
-			path, found, findErr := findThemeFile(name, baseDir)
-			if findErr != nil {
-				return fmt.Errorf("config: theme.name %q: %w", name, findErr)
-			}
-			if !found {
-				return fmt.Errorf("config: unknown theme.name %q (run `term -list-themes` for the embedded catalogue; also searched theme directories)", name)
-			}
-			loaded, err := themes.LoadFile(path)
+			name = clean
+			t, err := themes.LoadBuiltin(name)
 			if err != nil {
-				return fmt.Errorf("config: theme %q: %w", path, err)
+				// Only an unknown name may fall back to a theme file; a corrupt
+				// embedded theme is a real error and must not be masked by a
+				// directory search.
+				if !errors.Is(err, themes.ErrUnknownTheme) {
+					return fmt.Errorf("config: theme.name %q: %w", name, err)
+				}
+				path, found, findErr := findThemeFile(name, baseDir)
+				if findErr != nil {
+					return fmt.Errorf("config: theme.name %q: %w", name, findErr)
+				}
+				if !found {
+					return fmt.Errorf("config: unknown theme.name %q (run `term -list-themes` for the embedded catalogue; also searched theme directories)", name)
+				}
+				loaded, err := themes.LoadFile(path)
+				if err != nil {
+					return fmt.Errorf("config: theme %q: %w", path, err)
+				}
+				base = loaded
+				decoded.Name = ""
+				decoded.File = path
+				break
 			}
-			base = loaded
-			decoded.Name = ""
-			decoded.File = path
-			break
+			base = t
+			decoded.Name = t.Name
+		default:
+			t, err := themes.LoadBuiltin(DefaultThemeName)
+			if err != nil {
+				return fmt.Errorf("config: built-in theme %q: %w", DefaultThemeName, err)
+			}
+			base = t
+			decoded.Name = DefaultThemeName
 		}
-		base = t
-		decoded.Name = t.Name
-	default:
-		t, err := themes.LoadBuiltin(DefaultThemeName)
-		if err != nil {
-			return fmt.Errorf("config: built-in theme %q: %w", DefaultThemeName, err)
-		}
-		base = t
-		decoded.Name = DefaultThemeName
 	}
 
 	if present("foreground") {

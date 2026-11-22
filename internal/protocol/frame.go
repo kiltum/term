@@ -95,6 +95,9 @@ const (
 	// TypeListSessionProgram requests program-status aggregates. The core
 	// advertises "program-status" before a client uses it.
 	TypeListSessionProgram MessageType = 26
+	// TypeDeleteSession force-removes a session and kills its panes. The core
+	// advertises "session-delete" before a client uses it.
+	TypeDeleteSession MessageType = 27
 
 	// TypeSessionList is the SESSION_LIST reply.
 	TypeSessionList MessageType = 30
@@ -204,6 +207,7 @@ var messageTypeNames = map[MessageType]string{
 	TypeListSessionMeta:       "LIST_SESSION_META",
 	TypeRenameSession:         "RENAME_SESSION",
 	TypeListSessionProgram:    "LIST_SESSION_PROGRAM",
+	TypeDeleteSession:         "DELETE_SESSION",
 	TypeSetController:         "SET_CONTROLLER",
 	TypeSetPaneSize:           "SET_PANE_SIZE",
 	TypePaneInput:             "PANE_INPUT",

@@ -59,6 +59,7 @@ make build               # needs only Go and the C toolchain
 make run                # login shell
 ./bin/term -e 'vim'     # arbitrary command
 ./bin/term -font-size 16
+./bin/term -theme 'Rose Pine Moon'   # this run only; see -list-themes
 ./bin/term -config ./config.example.toml
 ./bin/term icat picture.png   # inline image viewer
 ./bin/term ls                 # list live sessions with their ids
@@ -93,6 +94,11 @@ application. Use `term ls` to see which sessions are attached, then
 `term attach` join the newest session that has no controller, or create a new
 session when every one is already attached. `Cmd+N` is a new terminal: it
 always creates a fresh session rather than reattaching to a detached one.
+When several sessions are available, the launch window shows a picker:
+arrows or `j`/`k` choose, Enter attaches, `r` renames, `d` deletes the selected
+session after a `y`/`N` confirmation (this works even for a session another
+window controls, so a wedged program can be removed without entering it),
+`n` creates a session and `q` quits.
 
 `term ctl` is the headless control CLI (`ls`, `new`, `panes`, `send`, `keys`,
 `capture`, `wait`, `resize`, `close`); a session it creates keeps running after
@@ -222,7 +228,8 @@ Settings cover:
   `"default"`; `./bin/term -list-themes` prints every name. `file = "..."` loads
   a kitty `.conf`, Ghostty `.toml`, YAML, iTerm2 `.itermcolors` or Apple
   Terminal `.terminal` theme instead. Inline color keys override the selected
-  theme; `selection` sets the highlight accent.
+  theme; `selection` sets the highlight accent. `term -theme <name-or-file>`
+  uses a theme for that run only, without editing the config.
 - **Window, tabs and shell** — `[window] title/width/height/quit-on-last-close`,
   `[tabbar] font-family/font-file/font-index/font-size`,
   `[tabbar.colors] foreground/background/active-background/accent`,
@@ -256,7 +263,7 @@ Settings cover:
   and `cmd+alt+w` closes the whole window. Drag a divider to resize splits; the tab strip scrolls with the wheel
   when there are more tabs than fit.
 
-`-font-size` and `-config` override file values.
+`-font-size`, `-theme` and `-config` override file values.
 
 ### Per-layout cursor colors (macOS)
 

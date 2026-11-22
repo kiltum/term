@@ -41,6 +41,16 @@ type pickerState struct {
 
 	renameCh   chan pickerRenameResult
 	renameBusy bool
+
+	deleteCh   chan pickerDeleteResult
+	deleteAsk  bool
+	deleteBusy bool
+}
+
+// pickerDeleteResult is the outcome of a picker-initiated force delete.
+type pickerDeleteResult struct {
+	sid protocol.SessionID
+	err error
 }
 
 // pickerRenameResult is the outcome of a picker-initiated rename.
@@ -71,6 +81,7 @@ func (m *windowManager) openPicker(sessions []protocol.SessionSummary, meta map[
 		programs: programs,
 		index:    firstPickIndex(sessions),
 		renameCh: make(chan pickerRenameResult, 1),
+		deleteCh: make(chan pickerDeleteResult, 1),
 	}
 	st.quitAll = m.closeAll
 	st.reloadConfig = m.requestReload
@@ -155,10 +166,23 @@ func (st *clientState) pollAttach() {
 	}
 }
 
-// pollPicker applies a completed rename on the event loop.
+// pollPicker applies a completed rename or force delete on the event loop.
 func (st *clientState) pollPicker() {
 	if st.picker == nil {
 		return
+	}
+	select {
+	case res := <-st.picker.deleteCh:
+		st.picker.deleteBusy = false
+		if res.err != nil {
+			st.picker.err = res.err.Error()
+			st.invalidate()
+			return
+		}
+		st.removePickerSession(res.sid)
+		st.invalidate()
+		return
+	default:
 	}
 	select {
 	case res := <-st.picker.renameCh:
@@ -186,6 +210,78 @@ func (st *clientState) pollPicker() {
 		st.invalidate()
 	default:
 	}
+}
+
+// removePickerSession drops a deleted session from the local chooser state.
+func (st *clientState) removePickerSession(sid protocol.SessionID) {
+	p := st.picker
+	for i := range p.sessions {
+		if p.sessions[i].ID == sid {
+			p.sessions = append(p.sessions[:i], p.sessions[i+1:]...)
+			break
+		}
+	}
+	delete(p.meta, sid)
+	delete(p.programs, sid)
+	if p.index >= len(p.sessions) {
+		p.index = len(p.sessions)
+	}
+	p.err = ""
+}
+
+// requestPickerDelete force-deletes the selected session after confirmation.
+// The request and the connection run off the event loop.
+func (st *clientState) requestPickerDelete() {
+	p := st.picker
+	if p == nil || p.loading || p.renameBusy || p.deleteBusy || st.connect == nil || p.deleteCh == nil {
+		return
+	}
+	if p.index >= len(p.sessions) {
+		return
+	}
+	sum := p.sessions[p.index]
+	p.deleteAsk = false
+	p.deleteBusy = true
+	p.err = ""
+	st.invalidate()
+	opts := st.opts
+	go func() {
+		err := deleteSessionOver(st.connect, opts, sum.ID)
+		select {
+		case p.deleteCh <- pickerDeleteResult{sid: sum.ID, err: err}:
+		case <-st.done:
+		}
+		st.frameInvalidate()
+	}()
+}
+
+// deleteSessionOver removes a session on a short-lived connection with the
+// manager's transport, so it works locally and over SSH.
+func deleteSessionOver(connect connectFunc, uio presentation.Options, sid protocol.SessionID) error {
+	conn, err := connect(clientHello(uio))
+	if err != nil {
+		return err
+	}
+	defer func() { _ = conn.Close() }()
+	if err := conn.Send(&protocol.DeleteSession{SessionID: sid}); err != nil {
+		return err
+	}
+	for i := 0; i < 8; i++ {
+		msg, err := conn.Read()
+		if err != nil {
+			return err
+		}
+		switch m := msg.(type) {
+		case *protocol.SessionClosed:
+			if m.SessionID != sid {
+				return fmt.Errorf("core closed session %d instead of %d", m.SessionID, sid)
+			}
+			return nil
+		case *protocol.Error:
+			return m
+		}
+	}
+	return fmt.Errorf("core did not confirm the session deletion")
 }
 
 // requestPickerRename prompts for a new session name and applies it. The prompt
@@ -312,14 +408,34 @@ func (st *clientState) handlePickerKey(e key.Event) {
 	if e.State != key.Press || st.picker == nil {
 		return
 	}
+	p := st.picker
+	plain := !e.Modifiers.Contain(key.ModCommand) && !e.Modifiers.Contain(key.ModCtrl) && !e.Modifiers.Contain(key.ModAlt)
+	if p.deleteAsk {
+		if e.Name == key.NameEscape {
+			p.deleteAsk = false
+			st.invalidate()
+			return
+		}
+		if plain {
+			switch strings.ToLower(string(e.Name)) {
+			case "y":
+				st.requestPickerDelete()
+				return
+			case "n":
+				p.deleteAsk = false
+				st.invalidate()
+				return
+			}
+		}
+		return
+	}
 	if e.Name == key.NameEscape {
 		st.requestWindowClose()
 		return
 	}
-	if st.picker.loading || st.picker.renameBusy {
+	if p.loading || p.renameBusy || p.deleteBusy {
 		return
 	}
-	p := st.picker
 	n := len(p.sessions) + 1
 	switch e.Name {
 	case key.NameUpArrow:
@@ -361,6 +477,13 @@ func (st *clientState) handlePickerKey(e key.Event) {
 			}
 		case "r":
 			st.requestPickerRename()
+			return
+		case "d":
+			if plain && p.index < len(p.sessions) {
+				p.deleteAsk = true
+				p.err = ""
+				st.invalidate()
+			}
 			return
 		default:
 			return
@@ -583,6 +706,9 @@ func renderPicker(width, height int, picker *pickerState, style tabStyle, face, 
 		if selected && picker.renameBusy {
 			text = "renaming…"
 		}
+		if selected && picker.deleteBusy {
+			text = "deleting…"
+		}
 		statusX := list.Max.X - pickerPadding/2
 		if i < len(picker.sessions) {
 			statusW := font.MeasureString(face, status).Ceil()
@@ -600,13 +726,21 @@ func renderPicker(width, height int, picker *pickerState, style tabStyle, face, 
 		}
 	}
 
-	footer := "↑/↓ choose   Enter attach   r rename   Esc cancel"
+	footer := "↑/↓ choose   Enter attach   r rename   d delete   Esc cancel"
+	footerColor := blend(style.fg, style.bg, 0.25)
+	if picker.deleteAsk && picker.index < len(picker.sessions) {
+		footer = fmt.Sprintf("Delete session #%d?   y delete   n cancel", picker.sessions[picker.index].ID)
+		footerColor = color.NRGBA{R: 0xff, G: 0x8a, B: 0x80, A: 0xff}
+	}
+	if picker.deleteBusy {
+		footer = "deleting session…"
+	}
 	footerY := panel.Max.Y - pickerPadding - descent
 	if picker.err != "" {
 		drawText(truncateText(face, picker.err, panel.Dx()-2*pickerPadding), panel.Min.X+pickerPadding,
 			footerY-ascent-descent, color.NRGBA{R: 0xff, G: 0x8a, B: 0x80, A: 0xff})
 	}
-	drawText(footer, panel.Min.X+pickerPadding, footerY, blend(style.fg, style.bg, 0.25))
+	drawText(footer, panel.Min.X+pickerPadding, footerY, footerColor)
 	return img
 }
 

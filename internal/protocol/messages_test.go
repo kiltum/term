@@ -95,6 +95,7 @@ func TestMessageRoundTrip(t *testing.T) {
 		}},
 		&SessionMetaList{},
 		&RenameSession{SessionID: 3, Name: "auth-refactor"},
+		&DeleteSession{SessionID: 3},
 		&SessionRenamed{SessionID: 3, Name: "auth-refactor"},
 		&SessionProgramList{Sessions: []SessionProgram{
 			{
@@ -578,6 +579,7 @@ func TestClientMessageTypeNumbers(t *testing.T) {
 		{TypeListSessionMeta, 24, "LIST_SESSION_META"},
 		{TypeRenameSession, 25, "RENAME_SESSION"},
 		{TypeListSessionProgram, 26, "LIST_SESSION_PROGRAM"},
+		{TypeDeleteSession, 27, "DELETE_SESSION"},
 		{TypePaneFull, 34, "PANE_FULL"},
 		{TypePaneDamage, 35, "PANE_DAMAGE"},
 		{TypePaneRows, 36, "PANE_ROWS"},
@@ -653,6 +655,7 @@ func FuzzDecodeMessage(f *testing.F) {
 		TypeListSessionMeta,
 		TypeRenameSession,
 		TypeListSessionProgram,
+		TypeDeleteSession,
 		TypeSetController,
 		TypeSetPaneSize,
 		TypePaneInput,

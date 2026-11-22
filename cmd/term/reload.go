@@ -11,8 +11,8 @@ import (
 
 // buildPresentation resolves the presentation half of the configuration for a
 // live reload. Session/worker settings are not applied here.
-func buildPresentation(configPath string, cliFontSize int) (presentation.Options, error) {
-	cfg, err := config.Load(configPath)
+func buildPresentation(configPath string, cliFontSize int, theme string) (presentation.Options, error) {
+	cfg, err := config.LoadWithTheme(configPath, theme)
 	if err != nil {
 		return presentation.Options{}, err
 	}
@@ -25,7 +25,7 @@ func buildPresentation(configPath string, cliFontSize int) (presentation.Options
 // watchPresentation polls the config file and sends settled presentation
 // changes. A parse or validation failure leaves the previous settings live and
 // is not retried until the file changes again.
-func watchPresentation(configPath string, cliFontSize int, out chan presentation.Options) {
+func watchPresentation(configPath string, cliFontSize int, theme string, out chan presentation.Options) {
 	path := configPath
 	if path == "" {
 		path = config.DefaultPath()
@@ -56,7 +56,7 @@ func watchPresentation(configPath string, cliFontSize int, out chan presentation
 			continue
 		}
 		lastMod, lastSize = mod, size
-		cfg, err := config.Load(configPath)
+		cfg, err := config.LoadWithTheme(configPath, theme)
 		if err != nil {
 			slog.Warn("reload config", "err", err)
 			continue

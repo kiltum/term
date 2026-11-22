@@ -160,6 +160,7 @@ func main() {
 	execCmd := flag.String("e", "", "command to run instead of the login shell (remaining args are argv; use -- before flag-like args)")
 	configPath := flag.String("config", "", "config file (default: $XDG_CONFIG_HOME/term/config.toml or ~/.config/term/config.toml)")
 	fontSize := flag.Int("font-size", 0, "font size in sp (overrides config)")
+	theme := flag.String("theme", "", "theme name or file for this run only (see -list-themes)")
 	dumpConfig := flag.Bool("dump-config", false, "print the effective configuration and exit")
 	listThemes := flag.Bool("list-themes", false, "list the embedded theme names and exit")
 	sshHost := flag.String("ssh", "", "attach to a core on a remote host over SSH")
@@ -252,7 +253,7 @@ func main() {
 		}
 	}
 
-	cfg, err := config.Load(*configPath)
+	cfg, err := config.LoadWithTheme(*configPath, *theme)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "term: %v\n", err)
 		os.Exit(1)
@@ -299,7 +300,7 @@ func main() {
 
 	reloadCh := make(chan presentation.Options, 1)
 	reloadRequests := make(chan struct{}, 1)
-	go watchPresentation(*configPath, *fontSize, reloadCh)
+	go watchPresentation(*configPath, *fontSize, *theme, reloadCh)
 	// A hangup asks for a manual reload even when watching is disabled.
 	go func() {
 		signals := make(chan os.Signal, 1)
@@ -320,7 +321,7 @@ func main() {
 			Reload:         reloadCh,
 			ReloadRequests: reloadRequests,
 			ReloadConfig: func() (presentation.Options, error) {
-				return buildPresentation(*configPath, *fontSize)
+				return buildPresentation(*configPath, *fontSize, *theme)
 			},
 		}
 		if remoteMode {

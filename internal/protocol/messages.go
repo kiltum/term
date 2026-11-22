@@ -660,6 +660,37 @@ func DecodePolicyReply(payload []byte) (*PolicyReply, error) {
 	return m, nil
 }
 
+// DeleteSession force-removes a session and kills all its pane processes,
+// regardless of which client controls it. It is gated by the "session-delete"
+// feature and is meant for the session picker's destructive escape hatch.
+type DeleteSession struct {
+	// SessionID is the session to remove.
+	SessionID SessionID
+}
+
+// Type implements [Message].
+func (*DeleteSession) Type() MessageType { return TypeDeleteSession }
+
+// Encode implements [Message].
+func (m *DeleteSession) Encode() ([]byte, error) {
+	enc := &encBuf{}
+	enc.u64(uint64(m.SessionID))
+	return enc.b, nil
+}
+
+// DecodeDeleteSession decodes a DELETE_SESSION payload.
+func DecodeDeleteSession(payload []byte) (*DeleteSession, error) {
+	dec := newDecBuf(payload)
+	m := &DeleteSession{SessionID: SessionID(dec.u64())}
+	if dec.err != nil {
+		return nil, dec.err
+	}
+	if err := dec.finish(); err != nil {
+		return nil, err
+	}
+	return m, nil
+}
+
 // Shutdown asks the core to end sessions deliberately.
 type Shutdown struct {
 	// Mode selects what to end.
@@ -1239,6 +1270,8 @@ func DecodeMessage(messageType MessageType, payload []byte) (Message, error) {
 		return DecodeRenameSession(payload)
 	case TypeListSessionProgram:
 		return DecodeListSessionProgram(payload)
+	case TypeDeleteSession:
+		return DecodeDeleteSession(payload)
 	case TypeAttach:
 		return DecodeAttach(payload)
 	case TypeDetach:

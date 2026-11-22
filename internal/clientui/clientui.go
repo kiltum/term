@@ -420,6 +420,7 @@ func clientFeatures() []protocol.Feature {
 		{Name: protocol.FeatureSessionMetadata, Version: 1},
 		{Name: protocol.FeatureInlineImages, Version: 1},
 		{Name: protocol.FeatureProgramStatus, Version: 1},
+		{Name: protocol.FeatureSessionDelete, Version: 1},
 	}
 }
 
@@ -545,7 +546,6 @@ func (st *clientState) eventLoop(w *app.Window) error {
 		opacityDone    = st.opts.Opacity >= 1
 		iconDone       = len(st.opts.AppIcon) == 0
 		closingWindow  bool
-		closingSince   time.Time
 		chordInstalled bool
 		menuInstalled  bool
 	)
@@ -567,12 +567,11 @@ func (st *clientState) eventLoop(w *app.Window) error {
 		case app.FrameEvent:
 			gtx := app.NewContext(&ops, e)
 			if closingWindow {
-				// performClose can be a no-op while the window is not yet
-				// on screen. Retry briefly, then drop the window from this
-				// process so a session that ended immediately still exits.
-				if gtx.Now.Sub(closingSince) > 1500*time.Millisecond {
-					return nil
-				}
+				// performClose can be a no-op while the window is not yet on
+				// screen. Keep retrying until Gio delivers DestroyEvent; do not
+				// return here. A Gio window without a receiving event loop makes
+				// gio_onDestroy block in FlushEvents when it is finally destroyed,
+				// which strands the whole application on the beachball.
 				go w.Perform(system.ActionClose)
 				gtx.Execute(op.InvalidateCmd{At: gtx.Now.Add(250 * time.Millisecond)})
 			}
@@ -630,12 +629,12 @@ func (st *clientState) eventLoop(w *app.Window) error {
 
 			if closeNow := st.processMessages(); closeNow && !closingWindow {
 				closingWindow = true
-				closingSince = gtx.Now
 				slog.Debug("clientui: closing window after session end")
-				// Perform blocks until the AppKit main thread runs the close.
-				// The confirmed ClosingEvent closes the window; the retry loop
-				// above covers a close requested before the window is visible.
-				w.Perform(system.ActionClose)
+				// Perform blocks until the window loop services the action, and
+				// this is that loop, so schedule it instead of calling it inline.
+				// The retry above covers a close requested before the window is
+				// visible; the DestroyEvent ends the event loop.
+				go w.Perform(system.ActionClose)
 				gtx.Execute(op.InvalidateCmd{At: gtx.Now.Add(250 * time.Millisecond)})
 			}
 			if err := st.layout(gtx); err != nil {
