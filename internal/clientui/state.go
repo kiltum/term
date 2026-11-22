@@ -22,6 +22,7 @@ import (
 	"github.com/kiltum/term/internal/render"
 	"github.com/kiltum/term/internal/search"
 	"github.com/kiltum/term/internal/selection"
+	"github.com/kiltum/term/internal/themes"
 	"github.com/kiltum/term/vt"
 )
 
@@ -543,6 +544,10 @@ type clientState struct {
 
 	// bellFlashStart marks an active visual-bell flash. Zero means idle.
 	bellFlashStart time.Time
+
+	// themeName is the theme confirmed from the Cmd+I overlay; reloads keep it.
+	themeName string
+	themeMenu *themeMenuState
 }
 
 func newClientState(conn coreConn, opts presentation.Options) *clientState {
@@ -646,6 +651,14 @@ func (st *clientState) currentLayoutID() string {
 // a session's shell and scrollback belong to the core and do not reload here.
 func (st *clientState) applyPresentation(opts presentation.Options) {
 	opts = normalizeOptions(opts)
+	// A reload rebuilds client settings; an open preview closes. A confirmed
+	// theme from the overlay survives the reload.
+	st.themeMenu = nil
+	if st.themeName != "" {
+		if t, err := themes.LoadBuiltin(st.themeName); err == nil {
+			opts = themeOptions(opts, t)
+		}
+	}
 	st.opts = opts
 	st.bindings = opts.Keybindings
 	if len(st.bindings) == 0 {

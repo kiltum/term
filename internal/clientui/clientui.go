@@ -650,9 +650,12 @@ func (st *clientState) eventLoop(w *app.Window) error {
 				})
 				st.clipboardWrite = ""
 			}
-			if st.picker != nil {
+			switch {
+			case st.picker != nil:
 				st.processPickerEvents(gtx, filters)
-			} else {
+			case st.themeMenu != nil:
+				st.processThemeMenuEvents(gtx, filters)
+			default:
 				st.processEvents(gtx, filters)
 			}
 			st.pollKeyChords(gtx)

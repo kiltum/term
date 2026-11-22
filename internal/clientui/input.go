@@ -779,6 +779,8 @@ func (st *clientState) runAction(gtx layout.Context, action keybind.Action) {
 		if st.opts.NewWindow != nil {
 			st.opts.NewWindow("")
 		}
+	case keybind.ActionThemeMenu:
+		st.toggleThemeMenu()
 	case keybind.ActionReload:
 		if st.reloadConfig != nil {
 			st.reloadConfig()

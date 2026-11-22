@@ -1,8 +1,10 @@
 package control
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"image/png"
 	"os"
 	"path/filepath"
 	"strings"
@@ -274,5 +276,34 @@ func TestCreateGridClampedAndDefaulted(t *testing.T) {
 	w.mu.Unlock()
 	if grid.Cols != 1000 || grid.Rows != 24 {
 		t.Fatalf("grid = %dx%d, want 1000x24 (clamped cols, default rows)", grid.Cols, grid.Rows)
+	}
+}
+
+func TestScreenshot(t *testing.T) {
+	path, _ := startControlCore(t)
+	ctx := context.Background()
+	mgr := NewManager(path)
+	sess, err := mgr.Create(ctx, CreateRequest{Name: "shot", Command: "echo hi"})
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	defer func() { _ = sess.Close() }()
+	panes := sess.Panes()
+	if len(panes) == 0 {
+		t.Fatal("no panes")
+	}
+	img, err := sess.Screenshot(panes[0].ID, 0)
+	if err != nil {
+		t.Fatalf("Screenshot: %v", err)
+	}
+	if img.Bounds().Dx() <= 0 || img.Bounds().Dy() <= 0 {
+		t.Fatalf("empty screenshot %v", img.Bounds())
+	}
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil || buf.Len() == 0 {
+		t.Fatalf("encode: %v (%d bytes)", err, buf.Len())
+	}
+	if _, err := sess.Screenshot(9999, 0); !errors.Is(err, ErrNoPane) {
+		t.Fatalf("unknown pane = %v, want ErrNoPane", err)
 	}
 }

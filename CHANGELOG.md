@@ -97,6 +97,15 @@ candidates tagged `-rc.N`.
 
 ### Added
 
+- MCP/control screenshot: `term_screenshot` renders a pane's visible screen to
+  PNG using the headless software renderer and the embedded font. It reads the
+  client-side mirror (cells, colors, cursor), so it needs no display server and
+  no macOS screen-recording permission; attached sessions are read-only.
+- `cmd+i` opens a live theme preview at the right of the window. ↑/↓ (or j/k)
+  applies each embedded theme immediately to that window only; Enter keeps it
+  (and survives a config reload), Esc restores the previous theme. It is the
+  `theme-menu` keybinding action and complements `-theme` for comparing colors
+  instead of names.
 - Session picker: `d` force-deletes the selected session after a `y`/`N`
   confirmation, even when another window controls it. A wedged program no
   longer forces a manual `ps ax` + kill + reattach dance. New

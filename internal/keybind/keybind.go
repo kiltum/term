@@ -68,6 +68,7 @@ const (
 	ActionFontDecrease   Action = "font-decrease"
 	ActionFontReset      Action = "font-reset"
 	ActionReload         Action = "reload-config"
+	ActionThemeMenu      Action = "theme-menu"
 )
 
 // Binding maps one key and modifier combination to an action.
@@ -115,6 +116,7 @@ var actionByName = map[string]Action{
 	string(ActionFontDecrease):   ActionFontDecrease,
 	string(ActionFontReset):      ActionFontReset,
 	string(ActionReload):         ActionReload,
+	string(ActionThemeMenu):      ActionThemeMenu,
 }
 
 // actionNames holds every valid action name in sorted order.
@@ -397,6 +399,7 @@ func Defaults() map[string]string {
 		"cmd+minus":       "font-decrease",
 		"cmd+0":           "font-reset",
 		"cmd+alt+r":       "reload-config",
+		"cmd+i":           "theme-menu",
 	}
 }
 

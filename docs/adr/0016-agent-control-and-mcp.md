@@ -33,7 +33,9 @@ Add a headless control client, a CLI and an MCP adapter:
 1. **`internal/control`** — a pure-Go TERM-IPC/1 client with no Gio dependency.
    It owns one connection per session, mirrors pane state with
    `internal/client.Mirror`, and exposes list, create, attach (controller or
-   observer), send text/keys, capture (visible + scrollback), wait, resize,
+   observer), send text/keys, capture (visible + scrollback), screenshot
+   (software-rendered PNG of the visible grid, no display permission), wait,
+   resize,
    close and detach.
 2. **`term ctl`** — a CLI over the same package:
    `ls`, `new`, `panes`, `send`, `keys`, `capture`, `wait`, `resize`, `close`.
@@ -41,6 +43,7 @@ Add a headless control client, a CLI and an MCP adapter:
    window closing.
 3. **`term mcp`** — an stdio MCP server over `internal/control`, built on the
    official Go MCP SDK. Tools: list sessions/panes, create, send, capture,
+   screenshot,
    wait, resize, close, rename, observe and detach. Listing includes the
    session-metadata title and directory when the core supports them. It is a
    thin adapter; no terminal parsing or policy lives in it.

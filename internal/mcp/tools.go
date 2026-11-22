@@ -1,8 +1,11 @@
 package mcp
 
 import (
+	"bytes"
 	"context"
+	"encoding/base64"
 	"fmt"
+	"image/png"
 	"log/slog"
 	"os"
 	"time"
@@ -87,6 +90,12 @@ type captureArgs struct {
 	MaxBytes    int    `json:"max_bytes,omitempty" jsonschema:"maximum returned text bytes"`
 }
 
+type screenshotArgs struct {
+	SessionID uint64 `json:"session_id" jsonschema:"session id"`
+	PaneID    uint64 `json:"pane_id,omitempty" jsonschema:"pane id; 0 uses the first pane"`
+	FontSize  int    `json:"font_size,omitempty" jsonschema:"font size in pixels; 0 uses 14"`
+}
+
 type waitArgs struct {
 	SessionID   uint64 `json:"session_id" jsonschema:"session id"`
 	PaneID      uint64 `json:"pane_id" jsonschema:"pane id"`
@@ -133,6 +142,13 @@ func (s *Server) register(srv *sdk.Server) {
 		Description: "Read a pane's text and metadata. scrollback includes up to that many retained rows above the visible screen. " +
 			"The result is JSON with text, cursor and modes.",
 	}, s.capture)
+
+	sdk.AddTool(srv, &sdk.Tool{
+		Name: "term_screenshot",
+		Description: "Render a pane's visible screen to a PNG image. It uses the headless software renderer, " +
+			"so no display server or macOS screen-recording permission is needed. Attaches read-only. " +
+			"Returns MCP image content. Cursor is included; tab bar, padding, selection and scrollback are not.",
+	}, s.screenshot)
 
 	sdk.AddTool(srv, &sdk.Tool{
 		Name: "term_wait",
@@ -297,6 +313,35 @@ func (s *Server) capture(ctx context.Context, _ *sdk.CallToolRequest, args captu
 		return nil, nil, err
 	}
 	return jsonResult(snap)
+}
+
+func (s *Server) screenshot(ctx context.Context, _ *sdk.CallToolRequest, args screenshotArgs) (*sdk.CallToolResult, any, error) {
+	sess, err := s.sessionFor(ctx, protocol.SessionID(args.SessionID), false)
+	if err != nil {
+		return nil, nil, err
+	}
+	pane := protocol.PaneID(args.PaneID)
+	if pane == 0 {
+		panes := sess.Panes()
+		if len(panes) == 0 {
+			return nil, nil, control.ErrNoPane
+		}
+		pane = panes[0].ID
+	}
+	img, err := sess.Screenshot(pane, args.FontSize)
+	if err != nil {
+		return nil, nil, err
+	}
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil {
+		return nil, nil, fmt.Errorf("mcp: encode screenshot: %w", err)
+	}
+	info, _ := sess.Pane(pane)
+	result := &sdk.CallToolResult{Content: []sdk.Content{
+		&sdk.TextContent{Text: fmt.Sprintf("pane %d: %dx%d cells", pane, info.Cols, info.Rows)},
+		&sdk.ImageContent{MIMEType: "image/png", Data: []byte(base64.StdEncoding.EncodeToString(buf.Bytes()))},
+	}}
+	return result, nil, nil
 }
 
 func (s *Server) wait(ctx context.Context, _ *sdk.CallToolRequest, args waitArgs) (*sdk.CallToolResult, any, error) {

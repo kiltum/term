@@ -302,6 +302,12 @@ Run flags: `-e <command>`, `-config <path>`, `-font-size <sp>`, `-theme <name|fi
   bundle's `Contents/MacOS`; it refuses to clobber foreign links or files, and
   never escalates privileges (an unwritable `/usr/local/bin` falls back to
   `~/.local/bin`).
+- `cmd+i` opens the per-window theme overlay (`ActionThemeMenu`). It previews
+  by updating only `st.opts` theme fields, `st.colors`, selection color, tab
+  bar and the query baseline; fonts/padding are untouched. Confirm keeps
+  `st.themeName` across `applyPresentation` reloads; Esc restores the captured
+  options. The choice is per window and never written to config. See
+  `internal/clientui/thememenu.go`.
 - Font zoom is per pane (`paneState.fontZoom`); the configured `font-size` is
   the shared base. The zoom actions and `Cmd+0` change only the focused pane,
   new tabs/splits inherit its delta, and a config reload keeps each pane's

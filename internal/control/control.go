@@ -755,9 +755,18 @@ func (s *Session) ensurePane(id protocol.PaneID) *pane {
 	if p := s.panes[id]; p != nil {
 		return p
 	}
+	mirror := client.NewMirror(int(defaultGrid.Cols), int(defaultGrid.Rows))
+	// A control client has no window theme. Give screenshots readable defaults
+	// while application OSC colors still override them.
+	mirror.SetColors(client.Colors{
+		BaseFG:      vt.RGBColor(0xe5, 0xe5, 0xe5),
+		BaseBG:      vt.RGBColor(0x1a, 0x1a, 0x1a),
+		BaseCursor:  vt.RGBColor(0xe5, 0xe5, 0xe5),
+		BasePalette: vt.DefaultPalette(),
+	})
 	p := &pane{
 		id:      id,
-		mirror:  client.NewMirror(int(defaultGrid.Cols), int(defaultGrid.Rows)),
+		mirror:  mirror,
 		alive:   true,
 		history: make(map[int]bool),
 	}

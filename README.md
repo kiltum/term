@@ -104,7 +104,10 @@ window controls, so a wedged program can be removed without entering it),
 `capture`, `wait`, `resize`, `close`); a session it creates keeps running after
 the command exits. `term mcp` exposes the same control plane to local agents
 over stdio using the Model Context Protocol. A session created through MCP is
-controlled by that server; attaching to a UI-owned session is read-only. An
+controlled by that server; attaching to a UI-owned session is read-only. The
+tools include `term_screenshot`, which renders a pane's visible grid to PNG with
+the headless software renderer, so an agent can look at the screen without a
+display server or macOS screen-recording permission. An
 example MCP client configuration:
 
 ```json
@@ -229,7 +232,9 @@ Settings cover:
   a kitty `.conf`, Ghostty `.toml`, YAML, iTerm2 `.itermcolors` or Apple
   Terminal `.terminal` theme instead. Inline color keys override the selected
   theme; `selection` sets the highlight accent. `term -theme <name-or-file>`
-  uses a theme for that run only, without editing the config.
+  uses a theme for that run only, without editing the config. Inside a window,
+  `cmd+i` opens a live theme list: ↑/↓ (or j/k) previews on that window only,
+  Enter keeps it and Esc restores the previous theme.
 - **Window, tabs and shell** — `[window] title/width/height/quit-on-last-close`,
   `[tabbar] font-family/font-file/font-index/font-size`,
   `[tabbar.colors] foreground/background/active-background/accent`,
@@ -255,7 +260,8 @@ Settings cover:
 - **Keybindings** — `[keybindings]` is written action first, for example
   `paste = "cmd+v"`, `new-tab = "cmd+t"`, `split-right = "cmd+d"` or
   `font-increase = ["cmd+equal", "cmd+shift+plus"]`; `"none"` unbinds an
-  action. Unknown keys or actions fail startup.
+  action. Unknown keys or actions fail startup. The live theme preview is the
+  `theme-menu` action (default `cmd+i`).
 - **Tabs and splits** — `cmd+t` opens a tab, `cmd+shift+left/right` cycle tabs,
   `cmd+d` / `cmd+shift+d` split right/down, `cmd+[` / `cmd+]` cycle panes,
   `cmd+w` closes the focused pane (and the window when it was the last),

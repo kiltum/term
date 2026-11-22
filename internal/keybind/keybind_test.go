@@ -220,6 +220,8 @@ func TestParseAction(t *testing.T) {
 		"font-decrease":    ActionFontDecrease,
 		"font-reset":       ActionFontReset,
 		"reload-config":    ActionReload,
+		"theme-menu":       ActionThemeMenu,
+		"Theme_Menu":       ActionThemeMenu,
 	}
 	for name, want := range valid {
 		got, err := ParseAction(name)
@@ -304,6 +306,7 @@ func TestActions(t *testing.T) {
 		"search-prev",
 		"split-down",
 		"split-right",
+		"theme-menu",
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("Actions() = %v, want %v", got, want)
@@ -500,6 +503,7 @@ func TestDefaults(t *testing.T) {
 		"cmd+minus":       "font-decrease",
 		"cmd+0":           "font-reset",
 		"cmd+alt+r":       "reload-config",
+		"cmd+i":           "theme-menu",
 	}
 	got := Defaults()
 	if !reflect.DeepEqual(got, want) {

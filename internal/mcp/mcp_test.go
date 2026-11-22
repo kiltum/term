@@ -47,7 +47,7 @@ func TestToolsAreListed(t *testing.T) {
 	}
 	for _, want := range []string{
 		"term_list_sessions", "term_create_session", "term_list_panes", "term_send",
-		"term_capture", "term_wait", "term_resize", "term_close_session",
+		"term_capture", "term_screenshot", "term_wait", "term_resize", "term_close_session",
 		"term_rename_session", "term_observe_session", "term_detach_session",
 	} {
 		if !names[want] {
