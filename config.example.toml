@@ -202,7 +202,7 @@
 # Two actions cannot claim the same key. Unknown keys or actions fail
 # startup.
 #
-# Actions: clear-search, close-pane, close-tab, close-window, copy, focus-down, focus-left, focus-right, focus-up, font-decrease, font-increase, font-reset, new-tab, new-window, next-pane, next-tab, paste, prev-pane, prev-tab, quit, reload-config, scroll-bottom, scroll-down, scroll-page-down, scroll-page-up, scroll-top, scroll-up, search, search-next, search-prev, split-down, split-right, theme-menu
+# Actions: clear-search, close-pane, close-tab, close-window, copy, focus-down, focus-left, focus-right, focus-up, font-decrease, font-increase, font-reset, new-tab, new-window, next-pane, next-tab, paste, prev-pane, prev-tab, quit, reload-config, scroll-bottom, scroll-down, scroll-page-down, scroll-page-up, scroll-top, scroll-up, search, search-next, search-prev, select-tab-1, select-tab-2, select-tab-3, select-tab-4, select-tab-5, select-tab-6, select-tab-7, select-tab-8, select-tab-9, split-down, split-right, theme-menu
 # close-pane = "cmd+w"
 # close-tab = "cmd+shift+w"
 # close-window = "cmd+alt+w"
@@ -230,6 +230,15 @@
 # search = "cmd+f"
 # search-next = "cmd+g"
 # search-prev = "cmd+shift+g"
+# select-tab-1 = "cmd+1"
+# select-tab-2 = "cmd+2"
+# select-tab-3 = "cmd+3"
+# select-tab-4 = "cmd+4"
+# select-tab-5 = "cmd+5"
+# select-tab-6 = "cmd+6"
+# select-tab-7 = "cmd+7"
+# select-tab-8 = "cmd+8"
+# select-tab-9 = "cmd+9"
 # split-down = "cmd+shift+d"
 # split-right = "cmd+d"
 # theme-menu = "cmd+i"

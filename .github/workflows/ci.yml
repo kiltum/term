@@ -110,7 +110,8 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
-      - uses: golangci/golangci-lint-action@v6
+      # golangci-lint-action v7 runs golangci-lint v2; v6 refuses it.
+      - uses: golangci/golangci-lint-action@v7
         with:
           version: ${{ env.GOLANGCI_LINT_VERSION }}
 
@@ -133,6 +134,14 @@ jobs:
             target: FuzzAPC
           - pkg: ./vt
             target: FuzzSixel
+          - pkg: ./vt
+            target: FuzzProgramStatus
+          - pkg: ./internal/protocol
+            target: FuzzDecodeMessage
+          - pkg: ./internal/protocol
+            target: FuzzDecodeClientMessage
+          - pkg: ./internal/protocol
+            target: FuzzDecodeWorkerMessage
           - pkg: ./internal/themes
             target: FuzzSniffContent
           - pkg: ./internal/themes

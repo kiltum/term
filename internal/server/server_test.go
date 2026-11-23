@@ -4,6 +4,8 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -383,4 +385,59 @@ func TestWorkerConfigWithCWD(t *testing.T) {
 	if got := workerConfigWithCWD(base, ""); got.Dir != "/base" {
 		t.Fatalf("empty cwd = %q, want /base", got.Dir)
 	}
+}
+
+// TestDeleteSessionRacesSplit pins the topology serialization: a split that is
+// mid-spawn when a delete arrives must not leave a worker slot (or process)
+// behind after the session is gone.
+func TestDeleteSessionRacesSplit(t *testing.T) {
+	path := shortSocket(t)
+	var calls atomic.Int32
+	var startedOnce sync.Once
+	started := make(chan struct{})
+	release := make(chan struct{})
+	s, err := Start(Options{
+		Path:        path,
+		CoreVersion: "test",
+		NewWorker: func(protocol.PaneID, protocol.GridSize, protocol.CellSize, protocol.WorkerSessionConfig) (Worker, error) {
+			if calls.Add(1) > 1 {
+				startedOnce.Do(func() { close(started) })
+				<-release
+			}
+			return newScriptedWorker(), nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+
+	owner := dialTest(t, path)
+	if err := owner.Send(&protocol.CreateSession{Name: "race", Grid: protocol.GridSize{Cols: 80, Rows: 24}}); err != nil {
+		t.Fatal(err)
+	}
+	att := readUntil[*protocol.Attached](t, owner)
+
+	// Start the split; its worker spawn blocks, holding the topology lock.
+	if err := owner.Send(&protocol.SplitPane{PaneID: att.PaneIDs[0], Direction: protocol.SplitRight}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("split never reached the worker factory")
+	}
+
+	killer := dialTestDelete(t, path)
+	if err := killer.Send(&protocol.DeleteSession{SessionID: att.SessionID}); err != nil {
+		t.Fatal(err)
+	}
+	// Give the delete time to queue behind the split's topology lock.
+	time.Sleep(100 * time.Millisecond)
+	close(release)
+
+	readUntil[*protocol.SessionClosed](t, killer)
+	waitFor(t, 5*time.Second, func() bool {
+		return s.workerCount() == 0 && s.Workspace().SessionCount() == 0
+	})
 }

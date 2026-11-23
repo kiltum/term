@@ -182,7 +182,7 @@ func Open(ctx context.Context, target Target) (io.ReadWriteCloser, error) {
 		}
 		return nil, fmt.Errorf("remote: %w", err)
 	}
-	return &stream{r: reader, w: stdin, cmd: cmd, stderr: &stderr}, nil
+	return &stream{r: reader, w: stdin, stdout: stdout, cmd: cmd, stderr: &stderr}, nil
 }
 
 // waitPreamble discards remote shell startup noise until Magic appears.
@@ -220,28 +220,65 @@ func waitPreamble(r *bufio.Reader, timeout time.Duration) error {
 type stream struct {
 	r      *bufio.Reader
 	w      io.WriteCloser
+	stdout io.ReadCloser
 	cmd    *exec.Cmd
 	stderr *tailBuffer
 
 	once sync.Once
 }
 
-const writeTimeout = 5 * time.Second
+const (
+	writeTimeout = 5 * time.Second
+	// writeChunk bounds one pipe write so a large frame makes progress on a
+	// slow link. Each chunk gets its own stall timer; a truly wedged chunk
+	// still kills the tunnel.
+	writeChunk = 32 << 10
+)
 
 func (s *stream) Read(p []byte) (int, error) { return s.r.Read(p) }
 
-// Write bounds a stalled SSH write so a dead or very slow link cannot block
-// the UI event loop forever. Losing the write closes the tunnel; sessions stay
-// alive in the remote core and can be reattached.
+// SetDeadline applies a read deadline to ssh stdout and a write deadline to
+// ssh stdin, so a control client's bounded attach cannot hang on a wedged
+// remote core. Both pipes are os.Files, which support deadlines.
+func (s *stream) SetDeadline(t time.Time) error {
+	var errs []error
+	if d, ok := s.stdout.(interface{ SetReadDeadline(time.Time) error }); ok {
+		errs = append(errs, d.SetReadDeadline(t))
+	}
+	if d, ok := s.w.(interface{ SetWriteDeadline(time.Time) error }); ok {
+		errs = append(errs, d.SetWriteDeadline(t))
+	}
+	return errors.Join(errs...)
+}
+
+// Write bounds each stalled chunk so a dead or very slow link cannot block the
+// UI event loop forever. Losing a chunk closes the tunnel; sessions stay alive
+// in the remote core and can be reattached.
 func (s *stream) Write(p []byte) (int, error) {
-	timer := time.AfterFunc(writeTimeout, func() {
-		_ = s.w.Close()
-		if s.cmd != nil && s.cmd.Process != nil {
-			_ = s.cmd.Process.Kill()
+	written := 0
+	for len(p) > 0 {
+		n := len(p)
+		if n > writeChunk {
+			n = writeChunk
 		}
-	})
-	defer timer.Stop()
-	return s.w.Write(p)
+		timer := time.AfterFunc(writeTimeout, func() {
+			_ = s.w.Close()
+			if s.cmd != nil && s.cmd.Process != nil {
+				_ = s.cmd.Process.Kill()
+			}
+		})
+		got, err := s.w.Write(p[:n])
+		timer.Stop()
+		written += got
+		p = p[n:]
+		if err != nil {
+			return written, err
+		}
+		if got != n {
+			return written, io.ErrShortWrite
+		}
+	}
+	return written, nil
 }
 
 // Close ends the ssh child and reaps it. The remote core and its sessions are

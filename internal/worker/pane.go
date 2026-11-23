@@ -6,7 +6,10 @@ package worker
 
 import (
 	"errors"
+	"path/filepath"
+	"time"
 
+	"github.com/kiltum/term/internal/proccwd"
 	"github.com/kiltum/term/internal/session"
 	"github.com/kiltum/term/vt"
 )
@@ -29,6 +32,31 @@ type Pane struct {
 	id           uint64
 	sess         *session.Session
 	cellW, cellH int
+
+	// processCWD is cached so a normal frame does not call proc_pidinfo.
+	cwdAt    time.Time
+	cwdValue string
+}
+
+// cwdRefresh bounds how often a frame asks the OS for the shell's directory.
+const cwdRefresh = 250 * time.Millisecond
+
+// shellCWD returns the child process's current directory when the platform can
+// report it. OSC 7 is only a fallback because most shells do not emit it.
+func (p *Pane) shellCWD() string {
+	pid := p.PID()
+	if pid <= 0 {
+		return ""
+	}
+	now := time.Now()
+	if !p.cwdAt.IsZero() && now.Sub(p.cwdAt) < cwdRefresh {
+		return p.cwdValue
+	}
+	p.cwdAt = now
+	if dir, err := proccwd.Get(pid); err == nil && filepath.IsAbs(dir) {
+		p.cwdValue = dir
+	}
+	return p.cwdValue
 }
 
 // Start starts the pane's PTY and reader loop.
@@ -53,16 +81,25 @@ func (p *Pane) Write(b []byte) error { return p.sess.Write(b) }
 // Resize changes the VT grid and the PTY window size.
 func (p *Pane) Resize(cols, rows int) error { return p.sess.Resize(cols, rows) }
 
-// ResizePixels updates the TIOCSWINSZ pixel dimensions.
+// ResizePixels updates the TIOCSWINSZ pixel dimensions and the cell metrics used
+// by pixel reports (XTWINOPS 14/16, image sizing). The metrics and the screen's
+// cell size are updated under the session lock that TakeFrame holds while
+// reading them.
 func (p *Pane) ResizePixels(cols, rows, pxW, pxH int) error {
-	if cols > 0 && rows > 0 {
-		p.cellW, p.cellH = pxW/cols, pxH/rows
+	if cols > 0 && rows > 0 && pxW > 0 && pxH > 0 {
+		p.sess.WithScreen(func(sc *vt.Screen) {
+			p.cellW, p.cellH = pxW/cols, pxH/rows
+			sc.SetCellSize(p.cellW, p.cellH)
+		})
 	}
 	return p.sess.ResizePixels(cols, rows, pxW, pxH)
 }
 
 // CellSize returns the last known cell metrics in device pixels.
-func (p *Pane) CellSize() (w, h int) { return p.cellW, p.cellH }
+func (p *Pane) CellSize() (w, h int) {
+	p.sess.WithScreen(func(*vt.Screen) { w, h = p.cellW, p.cellH })
+	return w, h
+}
 
 // Size returns the current PTY grid.
 func (p *Pane) Size() (cols, rows int) { return p.sess.Size() }
@@ -146,6 +183,7 @@ type Frame struct {
 // full damage, rows is forced full even when full was false.
 func (p *Pane) TakeFrame(full bool) *Frame {
 	f := &Frame{PaneID: p.id, Clusters: make(map[uint32]string), Links: make(map[uint32]vt.Hyperlink)}
+	cwd := p.shellCWD()
 	p.sess.WithScreen(func(sc *vt.Screen) {
 		cols, rows := sc.Size()
 		d := sc.TakeDamage()
@@ -167,6 +205,9 @@ func (p *Pane) TakeFrame(full bool) *Frame {
 		f.Reverse = sc.ReverseVideo()
 		f.Title = sc.Title()
 		f.CWD = sc.CWD()
+		if cwd != "" {
+			f.CWD = cwd
+		}
 		f.Events = sc.DrainEvents()
 		if programs, changed := sc.TakeProgramStatus(); changed {
 			f.Programs = programs

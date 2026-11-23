@@ -1,13 +1,17 @@
 package server
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 	"unicode/utf8"
 
 	"github.com/kiltum/term/internal/client"
 	"github.com/kiltum/term/internal/core"
+	"github.com/kiltum/term/internal/proccwd"
 	"github.com/kiltum/term/internal/protocol"
 )
 
@@ -48,6 +52,137 @@ func readUntil[T protocol.Message](t *testing.T, c *client.Conn) T {
 	return zero
 }
 
+func TestNewTabPrefersShellProcessCWD(t *testing.T) {
+	if _, err := proccwd.Get(os.Getpid()); err != nil {
+		t.Skipf("process cwd unavailable: %v", err)
+	}
+	wd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err := filepath.EvalSymlinks(wd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := shortSocket(t)
+	var mu sync.Mutex
+	var dirs []string
+	s, err := Start(Options{
+		Path:        path,
+		CoreVersion: "test",
+		NewWorker: func(pid protocol.PaneID, _ protocol.GridSize, _ protocol.CellSize, cfg protocol.WorkerSessionConfig) (Worker, error) {
+			mu.Lock()
+			dirs = append(dirs, cfg.Dir)
+			mu.Unlock()
+			w := newScriptedWorker()
+			w.recv <- &protocol.WorkerReady{PaneID: pid, PID: int32(os.Getpid())}
+			// A lying OSC 7 value must not beat the shell process's real cwd.
+			w.recv <- &protocol.WorkerEvent{
+				PaneID: pid,
+				Event:  protocol.PaneEvent{Kind: protocol.EventCWD, Text: "file://localhost/definitely/not/here"},
+			}
+			return w, nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+
+	c := dialTestMeta(t, path)
+	if err := c.Send(&protocol.CreateSession{Name: "term", Grid: protocol.GridSize{Cols: 40, Rows: 10}, CellPx: protocol.CellSize{W: 8, H: 16}}); err != nil {
+		t.Fatal(err)
+	}
+	att := readUntil[*protocol.Attached](t, c)
+
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		info, ok := s.Workspace().Pane(core.PaneID(att.PaneIDs[0]))
+		if ok && info.CWD == "/definitely/not/here" {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("OSC 7 state did not arrive: %+v", info)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	if err := c.Send(&protocol.CreateTab{SessionID: att.SessionID}); err != nil {
+		t.Fatal(err)
+	}
+	readUntil[*protocol.Topology](t, c)
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(dirs) < 2 || dirs[1] != want {
+		t.Fatalf("new tab dirs = %v, want %q", dirs, want)
+	}
+}
+
+func TestNewTabInheritsHostnameOSC7CWD(t *testing.T) {
+	host, err := os.Hostname()
+	if err != nil || host == "" {
+		t.Skip("no hostname available")
+	}
+	path := shortSocket(t)
+	var mu sync.Mutex
+	var dirs []string
+	s, err := Start(Options{
+		Path:        path,
+		CoreVersion: "test",
+		NewWorker: func(pid protocol.PaneID, _ protocol.GridSize, _ protocol.CellSize, cfg protocol.WorkerSessionConfig) (Worker, error) {
+			mu.Lock()
+			dirs = append(dirs, cfg.Dir)
+			mu.Unlock()
+			w := newScriptedWorker()
+			// The shell reports its cwd with a hostname-qualified OSC 7 URI,
+			// the form that used to leave the core with no usable path.
+			w.recv <- &protocol.WorkerEvent{
+				PaneID: pid,
+				Event:  protocol.PaneEvent{Kind: protocol.EventCWD, Text: "file://" + host + "/tmp"},
+			}
+			return w, nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+
+	c := dialTestMeta(t, path)
+	if err := c.Send(&protocol.CreateSession{Name: "term", Grid: protocol.GridSize{Cols: 40, Rows: 10}, CellPx: protocol.CellSize{W: 8, H: 16}}); err != nil {
+		t.Fatal(err)
+	}
+	att := readUntil[*protocol.Attached](t, c)
+	pane := core.PaneID(att.PaneIDs[0])
+
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		info, ok := s.Workspace().Pane(pane)
+		if ok && info.CWD == "/tmp" {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("hostname OSC 7 was not normalized: %+v", info)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	if err := c.Send(&protocol.CreateTab{SessionID: att.SessionID}); err != nil {
+		t.Fatal(err)
+	}
+	readUntil[*protocol.Topology](t, c)
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(dirs) < 2 {
+		t.Fatalf("worker configs = %v, want the new tab", dirs)
+	}
+	if dirs[1] != "/tmp" {
+		t.Fatalf("new tab dir = %q, want /tmp (all=%v)", dirs[1], dirs)
+	}
+}
+
 func TestSessionMetadataTitleCWDAndPreview(t *testing.T) {
 	path := shortSocket(t)
 	s, err := Start(Options{
@@ -55,7 +190,7 @@ func TestSessionMetadataTitleCWDAndPreview(t *testing.T) {
 		CoreVersion: "test",
 		Session: protocol.WorkerSessionConfig{
 			Name: "/bin/sh",
-			Args: []string{"-c", "printf '\\033]2;vim ~/src\\033\\\\\\033]7;file://localhost/tmp\\033\\\\hello\\n'; sleep 10"},
+			Args: []string{"-c", "cd /tmp && printf '\\033]2;vim ~/src\\033\\\\\\033]7;file://localhost/tmp\\033\\\\hello\\n'; sleep 10"},
 		},
 		NewWorker: NewProcessWorker,
 	})
@@ -97,8 +232,9 @@ func TestSessionMetadataTitleCWDAndPreview(t *testing.T) {
 	if meta.Title != "vim ~/src" {
 		t.Fatalf("title = %q", meta.Title)
 	}
-	if meta.CWD != "/tmp" {
-		t.Fatalf("cwd = %q, want /tmp", meta.CWD)
+	wantCWD, _ := filepath.EvalSymlinks("/tmp")
+	if meta.CWD != wantCWD {
+		t.Fatalf("cwd = %q, want %s", meta.CWD, wantCWD)
 	}
 	if meta.Preview == nil || len(meta.Preview.Lines) == 0 {
 		t.Fatalf("preview = %+v", meta.Preview)
@@ -212,6 +348,108 @@ func containsBidi(s string) bool {
 		}
 	}
 	return false
+}
+
+// TestNormalizeCWD pins OSC 7 ingestion: only a local file URI or an absolute
+// path may become a filesystem root.
+func TestNormalizeCWD(t *testing.T) {
+	cases := map[string]string{
+		"file://localhost/tmp/src": "/tmp/src",
+		"file:///tmp/src":          "/tmp/src",
+		"file://remote/tmp/src":    "",
+		"relative/path":            "",
+		"https://example.com/x":    "",
+		"/absolute":                "/absolute",
+		"":                         "",
+	}
+	for raw, want := range cases {
+		if got := normalizeCWD(raw); got != want {
+			t.Fatalf("normalizeCWD(%q) = %q, want %q", raw, got, want)
+		}
+	}
+	// Unescaping must not reintroduce controls.
+	if got := normalizeCWD("file://localhost/%1b%5b31m"); strings.ContainsRune(got, 0x1b) {
+		t.Fatalf("control rune survived normalization: %q", got)
+	}
+}
+
+// TestTransferRootPrefersSessionDir pins the trusted root: a live OSC 7 cwd
+// cannot redirect a relative transfer when the session was configured with a
+// directory, and a URI cwd is never a root.
+func TestTransferRootPrefersSessionDir(t *testing.T) {
+	root := t.TempDir()
+	s := &Server{opts: Options{Session: protocol.WorkerSessionConfig{Dir: root}}}
+	if got := s.transferRoot(1); got != root {
+		t.Fatalf("transfer root = %q, want %q", got, root)
+	}
+
+	// With no configured dir, only an absolute live cwd is trusted.
+	s2 := &Server{opts: Options{}}
+	ws := core.NewWorkspace()
+	s2.ws = ws
+	_, pid, err := ws.CreateSession("t")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ws.SetPaneCWD(pid, "/"); err != nil {
+		t.Fatal(err)
+	}
+	if got := s2.transferRoot(1); got != "/" {
+		t.Fatalf("absolute cwd root = %q, want /", got)
+	}
+	if err := ws.SetPaneCWD(pid, "file://localhost/tmp"); err != nil {
+		t.Fatal(err)
+	}
+	if got := s2.transferRoot(1); got != "" {
+		t.Fatalf("URI cwd became a transfer root: %q", got)
+	}
+}
+
+// TestResolveTransferPathUsesNormalizedCWD pins the resolved path: a relative
+// transfer under a normalized URI cwd lands in the real directory.
+func TestResolveTransferPathUsesNormalizedCWD(t *testing.T) {
+	dir := t.TempDir()
+	s := &Server{opts: Options{}}
+	ws := core.NewWorkspace()
+	s.ws = ws
+	_, pid, err := ws.CreateSession("t")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ws.SetPaneCWD(pid, normalizeCWD("file://localhost"+dir)); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.resolveTransferPath(1, "file.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resolvedDir, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != filepath.Join(resolvedDir, "file.txt") {
+		t.Fatalf("resolved = %q, want %q", got, filepath.Join(resolvedDir, "file.txt"))
+	}
+
+	// A relative cwd that is not absolute is not a trusted root either.
+	if err := ws.SetPaneCWD(pid, "relative/dir"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.resolveTransferPath(1, "file.txt"); err == nil {
+		t.Fatal("relative target resolved without a trusted root")
+	}
+}
+
+// TestWorkerConfigWithCWDNormalized pins that a new pane inherits a real path,
+// never an OSC 7 URI.
+func TestWorkerConfigWithCWDNormalized(t *testing.T) {
+	cfg := workerConfigWithCWD(protocol.WorkerSessionConfig{Dir: "/base"}, normalizeCWD("file://localhost/tmp/next"))
+	if cfg.Dir != "/tmp/next" {
+		t.Fatalf("new-pane dir = %q, want /tmp/next", cfg.Dir)
+	}
+	if cfg = workerConfigWithCWD(protocol.WorkerSessionConfig{Dir: "/base"}, normalizeCWD("file://remote/tmp")); cfg.Dir != "/base" {
+		t.Fatalf("remote URI changed the new-pane dir: %q", cfg.Dir)
+	}
 }
 
 func dialTestDelete(t *testing.T, path string) *client.Conn {

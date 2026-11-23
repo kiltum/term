@@ -214,6 +214,10 @@ func (s *Screen) feedGround(b byte) {
 
 	switch {
 	case b == 0x1b:
+		// ESC ends a Unicode placeholder's diacritic run, exactly as CSI, OSC
+		// and a printable byte do. Without this the deferred image id lands in
+		// the old cell when a later escape moves the cursor.
+		s.finalizePlaceholder()
 		s.parser.state = stEscape
 		s.parser.inter = s.parser.inter[:0]
 		s.pending.valid = false

@@ -28,6 +28,17 @@ const (
 	MaxProgramRecords = 256
 )
 
+// Minimum encoded sizes used to bound a declared program list count by the
+// bytes that remain before allocating a slice for it.
+const (
+	// minSessionProgramBytes is a session id, state fields, four empty strings
+	// and five counters.
+	minSessionProgramBytes = 8 + 1 + 1 + 4 + 4 + 4 + 4 + 5*4
+	// minProgramStatusBytes is the state, cleared flag, progress and five
+	// empty strings.
+	minProgramStatusBytes = 1 + 1 + 4 + 5*4
+)
+
 // ProgramStatus is one wire program-status change. It mirrors vt.ProgramStatus
 // but validates its own bounds, so a decoder never trusts a peer's field.
 type ProgramStatus struct {
@@ -195,6 +206,9 @@ func DecodeSessionProgramList(payload []byte) (*SessionProgramList, error) {
 	}
 	if n > MaxSessions {
 		return nil, fmt.Errorf("%w: session count %d exceeds %d", ErrInvalidPayload, n, MaxSessions)
+	}
+	if n > (len(dec.b)-dec.off)/minSessionProgramBytes {
+		return nil, fmt.Errorf("%w: session count %d exceeds remaining bytes", ErrInvalidPayload, n)
 	}
 	m := &SessionProgramList{}
 	if n > 0 {
@@ -366,6 +380,9 @@ func decodeProgramState(payload []byte) (PaneID, uint64, []ProgramStatus, error)
 	}
 	if count > MaxProgramRecords {
 		return 0, 0, nil, fmt.Errorf("%w: program record count %d exceeds %d", ErrInvalidPayload, count, MaxProgramRecords)
+	}
+	if count > (len(dec.b)-dec.off)/minProgramStatusBytes {
+		return 0, 0, nil, fmt.Errorf("%w: program record count %d exceeds remaining bytes", ErrInvalidPayload, count)
 	}
 	var records []ProgramStatus
 	if count > 0 {

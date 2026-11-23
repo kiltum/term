@@ -308,6 +308,32 @@ func TestAltScreen1049(t *testing.T) {
 	}
 }
 
+// TestClearAltScreenReusesGrid pins the in-place clear: repeated 1047/1049
+// cycles must not reallocate the alternate grid, and every cell must be blank.
+func TestClearAltScreenReusesGrid(t *testing.T) {
+	tm := newTerm(6, 3)
+	tm.write("\x1b[?1049h")
+	tm.write("hello")
+	grid := &tm.s.alt.lines[0].Cells[0]
+	for i := 0; i < 3; i++ {
+		tm.write("\x1b[?1047l") // clear on exit
+		if got := &tm.s.alt.lines[0].Cells[0]; got != grid {
+			t.Fatalf("cycle %d: alt grid reallocated", i)
+		}
+		for y := 0; y < 3; y++ {
+			for x, c := range tm.s.alt.lines[y].Cells {
+				if !isReflowBlank(c) {
+					t.Fatalf("cycle %d: cell %d,%d = %+v, want blank", i, x, y, c)
+				}
+			}
+		}
+		tm.write("\x1b[?1049hY")
+		if got := &tm.s.alt.lines[0].Cells[0]; got != grid {
+			t.Fatalf("cycle %d: alt grid reallocated on enter", i)
+		}
+	}
+}
+
 func TestResizePreservesContent(t *testing.T) {
 	tm := newTerm(5, 2)
 	tm.write("ab")
@@ -911,6 +937,24 @@ func TestLeftRightMargins(t *testing.T) {
 	tm.write("\x1b[?6h\x1b[1;9H") // origin mode clamps to the right margin
 	if c := tm.s.Cursor(); c.X != 4 {
 		t.Fatalf("origin CUP cursor = %+v, want x=4", c)
+	}
+}
+
+// TestWideClusterStopsAtRightMargin pins tryExtendCluster's right-margin check:
+// a combining mark that would widen the cluster must not write a continuation
+// cell outside the DECSLRM right margin.
+func TestWideClusterStopsAtRightMargin(t *testing.T) {
+	tm := newTerm(10, 2)
+	tm.write("\x1b[?69h\x1b[3;5s") // left=2, right=4
+	tm.write("\x1b[1;5H")          // column 4, the right margin
+	tm.write("❤")                  // narrow heart, width 1
+	tm.write("️")                  // emoji presentation would widen it to 2
+	c := tm.s.CellAt(4, 0)
+	if c.Width != 1 || c.Rune != '❤' {
+		t.Fatalf("margin cell = %+v, want width-1 heart", c)
+	}
+	if got := tm.s.CellAt(5, 0); !isReflowBlank(got) {
+		t.Fatalf("cell past the margin was touched: %+v", got)
 	}
 }
 

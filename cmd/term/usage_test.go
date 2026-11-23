@@ -36,6 +36,10 @@ func TestCommandUsage(t *testing.T) {
 	if !commandUsage("rename", &rename) || !strings.Contains(rename.String(), "term rename") {
 		t.Fatalf("rename usage = %s", rename.String())
 	}
+	var cp bytes.Buffer
+	if !commandUsage("cp", &cp) || !strings.Contains(cp.String(), "term cp") || !strings.Contains(cp.String(), ":path") {
+		t.Fatalf("cp usage = %s", cp.String())
+	}
 	var buf bytes.Buffer
 	if commandUsage("nope", &buf) {
 		t.Fatal("commandUsage accepted an unknown command")

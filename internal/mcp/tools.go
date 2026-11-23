@@ -3,7 +3,6 @@ package mcp
 import (
 	"bytes"
 	"context"
-	"encoding/base64"
 	"fmt"
 	"image/png"
 	"log/slog"
@@ -301,7 +300,7 @@ func (s *Server) send(ctx context.Context, _ *sdk.CallToolRequest, args sendArgs
 	if err := args.validate(); err != nil {
 		return nil, nil, err
 	}
-	sess, err := s.sessionFor(ctx, protocol.SessionID(args.SessionID), true)
+	sess, err := s.sessionForMode(ctx, protocol.SessionID(args.SessionID), protocol.AttachInput)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -355,11 +354,18 @@ func (s *Server) screenshot(ctx context.Context, _ *sdk.CallToolRequest, args sc
 		return nil, nil, fmt.Errorf("mcp: encode screenshot: %w", err)
 	}
 	info, _ := sess.Pane(pane)
-	result := &sdk.CallToolResult{Content: []sdk.Content{
-		&sdk.TextContent{Text: fmt.Sprintf("pane %d: %dx%d cells", pane, info.Cols, info.Rows)},
-		&sdk.ImageContent{MIMEType: "image/png", Data: []byte(base64.StdEncoding.EncodeToString(buf.Bytes()))},
+	return screenshotResult(pane, info.Cols, info.Rows, buf.Bytes()), nil, nil
+}
+
+// screenshotResult builds the MCP content for a rendered pane. ImageContent
+// data is raw PNG bytes; the SDK base64-encodes it when marshaling (the data
+// field is documented as base64-encoded, but passing pre-encoded text would
+// encode it twice).
+func screenshotResult(pane protocol.PaneID, cols, rows int, pngData []byte) *sdk.CallToolResult {
+	return &sdk.CallToolResult{Content: []sdk.Content{
+		&sdk.TextContent{Text: fmt.Sprintf("pane %d: %dx%d cells", pane, cols, rows)},
+		&sdk.ImageContent{MIMEType: "image/png", Data: pngData},
 	}}
-	return result, nil, nil
 }
 
 func (s *Server) wait(ctx context.Context, _ *sdk.CallToolRequest, args waitArgs) (*sdk.CallToolResult, any, error) {
@@ -388,7 +394,7 @@ func (s *Server) wait(ctx context.Context, _ *sdk.CallToolRequest, args waitArgs
 }
 
 func (s *Server) resize(ctx context.Context, _ *sdk.CallToolRequest, args resizeArgs) (*sdk.CallToolResult, any, error) {
-	sess, err := s.sessionFor(ctx, protocol.SessionID(args.SessionID), true)
+	sess, err := s.sessionForMode(ctx, protocol.SessionID(args.SessionID), protocol.AttachInteractive)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -400,7 +406,7 @@ func (s *Server) resize(ctx context.Context, _ *sdk.CallToolRequest, args resize
 }
 
 func (s *Server) closeSession(ctx context.Context, _ *sdk.CallToolRequest, args sessionArgs) (*sdk.CallToolResult, any, error) {
-	sess, err := s.sessionFor(ctx, protocol.SessionID(args.SessionID), true)
+	sess, err := s.sessionForMode(ctx, protocol.SessionID(args.SessionID), protocol.AttachInteractive)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -408,7 +414,9 @@ func (s *Server) closeSession(ctx context.Context, _ *sdk.CallToolRequest, args 
 	if err := sess.CloseSession(); err != nil {
 		return nil, nil, err
 	}
-	sess.WaitClosed(ctx, 2*time.Second)
+	if err := sess.WaitClosedErr(ctx, 2*time.Second); err != nil {
+		return nil, nil, err
+	}
 	return textResult(fmt.Sprintf("closing session %d", args.SessionID))
 }
 

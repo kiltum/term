@@ -128,8 +128,9 @@ linux-ui:
 		-o $(BIN_DIR)/linux-$$($(GO) env GOARCH)/term ./cmd/term
 
 # Build .deb and .rpm packages with nfpm (pin: make tools). The headless
-# packages cross-build anywhere; the UI package is included when its Linux
-# binary exists (linux-ui runs automatically on a Linux host unless UI=0).
+# packages cross-build anywhere; the UI package is included only with UI=1 and
+# only when its Linux binary exists (linux-ui runs automatically on a Linux host
+# unless UI=0).
 #   make linux-packages              both formats, headless + host UI on Linux
 #   make deb / make rpm              one format
 #   UI=0 make linux-packages         headless only (works from macOS)
@@ -141,7 +142,7 @@ linux-packages: linux
 	@if [ "$(UI)" = 1 ]; then $(MAKE) linux-ui; fi
 	$(call require_tool,$(NFPM))
 	VERSION="$(VERSION)" COMMIT="$(COMMIT)" BUILD_DATE="$(BUILD_DATE)" \
-		BIN_DIR="$(BIN_DIR)" OUT_DIR="$(LINUX_OUT_DIR)" \
+		BIN_DIR="$(BIN_DIR)" OUT_DIR="$(LINUX_OUT_DIR)" UI="$(UI)" \
 		FORMATS="$(FORMATS)" LINUX_ARCHS="$(LINUX_ARCHS)" \
 		NFPM="$(NFPM)" ./packaging/package-linux.sh
 
@@ -275,6 +276,10 @@ fuzz-all:
 	$(GO) test ./vt/... -run '^$$' -fuzz FuzzDCS -fuzztime $(FUZZTIME)
 	$(GO) test ./vt/... -run '^$$' -fuzz FuzzAPC -fuzztime $(FUZZTIME)
 	$(GO) test ./vt/... -run '^$$' -fuzz FuzzSixel -fuzztime $(FUZZTIME)
+	$(GO) test ./vt/... -run '^$$' -fuzz FuzzProgramStatus -fuzztime $(FUZZTIME)
+	$(GO) test ./internal/protocol -run '^$$' -fuzz FuzzDecodeMessage -fuzztime $(FUZZTIME)
+	$(GO) test ./internal/protocol -run '^$$' -fuzz FuzzDecodeClientMessage -fuzztime $(FUZZTIME)
+	$(GO) test ./internal/protocol -run '^$$' -fuzz FuzzDecodeWorkerMessage -fuzztime $(FUZZTIME)
 	$(GO) test ./internal/themes -run '^$$' -fuzz FuzzSniffContent -fuzztime $(FUZZTIME)
 	$(GO) test ./internal/themes -run '^$$' -fuzz FuzzParseContent -fuzztime $(FUZZTIME)
 	$(GO) test ./internal/themes -run '^$$' -fuzz FuzzParseBplist -fuzztime $(FUZZTIME)

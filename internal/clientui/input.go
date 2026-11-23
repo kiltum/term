@@ -13,6 +13,7 @@ import (
 	"gioui.org/io/transfer"
 	"gioui.org/layout"
 
+	"github.com/kiltum/term/internal/cwd"
 	"github.com/kiltum/term/internal/input"
 	"github.com/kiltum/term/internal/keybind"
 	"github.com/kiltum/term/internal/protocol"
@@ -391,6 +392,14 @@ func (st *clientState) handleKey(gtx layout.Context, e key.Event, held **key.Edi
 		st.clearSearch()
 		return
 	}
+	// Windows delivers AltGr as Ctrl+Alt plus an EditEvent carrying the
+	// composed character. Send that text only: the encoded control chord would
+	// be a stray sequence for the same keystroke.
+	if *held != nil && (*held).Text != "" &&
+		e.Modifiers.Contain(key.ModCtrl) && e.Modifiers.Contain(key.ModAlt) {
+		st.flushHeld(held)
+		return
+	}
 	if action, ok := st.lookupBinding(e); ok {
 		if action == keybind.ActionNone {
 			ok = false
@@ -476,6 +485,11 @@ func (st *clientState) handlePointer(gtx layout.Context, ev pointer.Event) {
 	cols, rows := p.mirror.Size()
 	cellX = min(max(cellX, 0), cols-1)
 	cellY = min(max(cellY, 0), rows-1)
+	// The viewport maps row y to live row y-scrollOffset when scrolled back;
+	// applications report mouse cells in live-screen coordinates.
+	if p.scrollOffset > 0 {
+		cellY = min(max(cellY-p.scrollOffset, 0), rows-1)
+	}
 
 	// An active selection owns drag/release/move until it ends.
 	if p := st.selPane; p != nil && p.selSelecting {
@@ -694,6 +708,24 @@ func (st *clientState) runAction(gtx layout.Context, action keybind.Action) {
 		st.switchTab(1)
 	case keybind.ActionPrevTab:
 		st.switchTab(-1)
+	case keybind.ActionSelectTab1:
+		st.activateTab(0)
+	case keybind.ActionSelectTab2:
+		st.activateTab(1)
+	case keybind.ActionSelectTab3:
+		st.activateTab(2)
+	case keybind.ActionSelectTab4:
+		st.activateTab(3)
+	case keybind.ActionSelectTab5:
+		st.activateTab(4)
+	case keybind.ActionSelectTab6:
+		st.activateTab(5)
+	case keybind.ActionSelectTab7:
+		st.activateTab(6)
+	case keybind.ActionSelectTab8:
+		st.activateTab(7)
+	case keybind.ActionSelectTab9:
+		st.activateTab(8)
 	case keybind.ActionSplitRight:
 		if p != nil {
 			st.send(&protocol.SplitPane{PaneID: p.id, Direction: protocol.SplitRight})
@@ -769,7 +801,15 @@ func (st *clientState) runAction(gtx layout.Context, action keybind.Action) {
 		st.clearSearch()
 	case keybind.ActionNewWindow:
 		if st.opts.NewWindow != nil {
-			st.opts.NewWindow("")
+			dir := ""
+			if p := st.activePane(); p != nil {
+				if st.remoteCore {
+					dir = cwd.PathAnyHost(p.mirror.CWD())
+				} else {
+					dir = cwd.Path(p.mirror.CWD())
+				}
+			}
+			st.opts.NewWindow(dir)
 		}
 	case keybind.ActionThemeMenu:
 		st.toggleThemeMenu()
@@ -804,6 +844,7 @@ func (st *clientState) activateTab(idx int) {
 	if st.attachMode.Resize() {
 		st.send(&protocol.SetActiveTab{TabID: st.tabs[idx].id})
 	}
+	st.syncFocus()
 	st.invalidate()
 }
 
@@ -823,6 +864,7 @@ func (st *clientState) activatePane(p *paneState) {
 	if st.attachMode.Resize() {
 		st.send(&protocol.SetActivePane{PaneID: p.id})
 	}
+	st.syncFocus()
 	st.invalidate()
 }
 

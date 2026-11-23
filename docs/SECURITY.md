@@ -15,7 +15,7 @@ untrusted input.
 | OSC 9 / 777 notifications | Spam, spoofed system notices | Rate-limited, sanitized, labeled with the session name |
 | OSC 1337 / kitty / sixel graphics | Memory exhaustion, decompression bombs, local file reads | Dimension and byte caps; inline transfers only; file/shared-memory transfers refused; rejected images discarded; decode budget checked before decoding; sixel cannot reference files |
 | OSC 50 font change | UI spoofing / font bugs | On by default; `font-osc50 = false` disables it. Accepts installed family names only and is rate-limited |
-| OSC 7 cwd | Misleading shell integration | Accepted for display only; sanitized and capped; never used for privileged actions |
+| OSC 7 cwd | Misleading shell integration | Display/fallback only; sanitized and capped. New panes and relative transfers prefer the shell process's kernel-reported cwd or the configured session dir, never raw OSC 7 |
 | DCS DECUDK | Keystroke injection | **Disabled** |
 | PM (`ESC ^`) | Smuggling | Consumed and discarded |
 | Paste | Accidental command execution | Bracketed paste; multiline/control-char paste warns; an oversized paste is truncated only after an explicit confirmation |
@@ -294,9 +294,9 @@ the old core.
 only the last working directory. It never contains window geometry,
 environment variables, command lines, clipboard contents or shell history. The
 directory is created `0700`, the file is written atomically with mode `0600`,
-and malformed state is ignored. A directory reported through OSC 7 is accepted
-only as a fallback, only when it is an absolute existing directory, and never
-used for privileged actions.
+and malformed state is ignored. The saved directory comes from the shell
+process's cwd when available, with an absolute OSC 7 path as fallback; neither
+is used for privileged actions.
 
 ## Debug logging
 

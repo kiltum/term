@@ -2,6 +2,15 @@ package protocol
 
 import "fmt"
 
+// Minimum encoded sizes that bound a declared list count by the bytes left in
+// the payload, so a decoder never sizes a slice from an untrusted count alone.
+const (
+	// minFeatureBytes is an empty feature name length and its version.
+	minFeatureBytes = 4 + 2
+	// minSessionSummaryBytes is an id, an empty name length and three counts.
+	minSessionSummaryBytes = 8 + 4 + 2 + 2 + 2
+)
+
 // Hello is a client's opening handshake message.
 type Hello struct {
 	// Major is the client's protocol major version.
@@ -227,6 +236,10 @@ func (d *decBuf) features() []Feature {
 	if n == 0 {
 		return nil
 	}
+	if n > (len(d.b)-d.off)/minFeatureBytes {
+		d.fail(fmt.Errorf("%w: feature count %d exceeds remaining bytes", ErrInvalidPayload, n))
+		return nil
+	}
 	features := make([]Feature, 0, n)
 	for i := 0; i < n; i++ {
 		name := d.featureName()
@@ -339,6 +352,10 @@ func (d *decBuf) sessions() []SessionSummary {
 		return nil
 	}
 	if n == 0 {
+		return nil
+	}
+	if n > (len(d.b)-d.off)/minSessionSummaryBytes {
+		d.fail(fmt.Errorf("%w: session count %d exceeds remaining bytes", ErrInvalidPayload, n))
 		return nil
 	}
 	sessions := make([]SessionSummary, 0, n)

@@ -53,7 +53,7 @@ case $plist_version in
 esac
 
 ldflags="-X github.com/kiltum/term/internal/version.Version=$version -X github.com/kiltum/term/internal/version.Commit=$commit -X github.com/kiltum/term/internal/version.Date=$BUILD_DATE"
-if [ -n "${DIAG:-}" ]; then
+if [ "${DIAG:-}" = 1 ]; then
 	ldflags="$ldflags -X github.com/kiltum/term/internal/diag.Enabled=1 -X github.com/kiltum/term/internal/version.Diagnostics=1"
 fi
 

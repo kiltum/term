@@ -40,6 +40,7 @@ Usage:
   term install-cli          link term and term-headless into PATH
   term uninstall-cli        remove those links
   term icat [flags] <image>...  display images/GIFs inline
+  term -list-fonts [flags]      list monospaced fonts with glyph coverage
   term help [command]       show help for a command
 
 Flags:
@@ -88,6 +89,17 @@ whether a controller (UI window or agent) is attached. Does not start a core.
 		attachUsage(w)
 	case "rename":
 		renameUsage(w)
+	case "cp":
+		_, _ = fmt.Fprint(w, `Usage: term cp [--ssh host] SRC :DST
+
+Copy one file between this machine and a session host over the same SSH target
+as attach. Write ":path" for the session host side; a bare ":" uses the
+session's working directory and the local basename.
+
+  term cp ./build.log :/tmp/      upload
+  term cp :logs/app.log ./out/    download
+
+`)
 	case "ctl":
 		ctlUsage(w)
 	case "mcp":
@@ -112,6 +124,26 @@ cursor color still wins over the configured layout color.
 
 Display PNG/JPEG/GIF images inline through the kitty graphics protocol.
 Run "term icat -h" for the flag list.
+
+`)
+	case "list-fonts":
+		_, _ = fmt.Fprint(w, `Usage: term -list-fonts [script flags] [-script name] [-chars text] [-v|-json]
+
+List installed monospaced font families and, optionally, only those whose
+regular face covers a requested script completely. A family is suitable as the
+primary font; the normal fallback chain still fills any gaps.
+
+  term -list-fonts                    all monospaced families
+  term -list-fonts -cyrillic          Cyrillic-capable families (e.g. "Courier New", not "Courier")
+  term -list-fonts -cyrillic -hebrew  both scripts (all requested scripts must be covered)
+  term -list-fonts -cyrillic -hebrew -any  either script
+  term -list-fonts -chars "ЂђЉљ"       require specific characters
+  term -list-fonts -v                 family, styles, path and coverage counts
+  term -list-fonts -json              machine-readable output
+
+Scripts: latin, cyrillic, greek, hebrew, arabic, devanagari, thai. Names may
+also be passed after the flag or with -script, comma-separated. Coverage uses
+a curated core alphabet, not every Unicode code point.
 
 `)
 	case "install-cli":

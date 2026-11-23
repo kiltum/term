@@ -217,12 +217,13 @@ func (r *Renderer) drawVirtualCellRegion(v VirtualImage, row, col uint16, dst im
 // scaledImage returns the placement at its display size, caching the result
 // across frames and damage repaints. The cache is bounded by bytes and entry
 // count and evicts least-recently-used entries first.
-func (r *Renderer) scaledImage(im Image, width, height int) *image.RGBA {
+func (r *Renderer) scaledImage(im Image, width, height int) image.Image {
 	srcBounds := im.Src.Bounds()
 	if srcBounds.Dx() == width && srcBounds.Dy() == height {
-		if rgba, ok := im.Src.(*image.RGBA); ok {
-			return rgba
-		}
+		// Already at display size: draw the source directly. Copying a native
+		// NRGBA/YCbCr source into the cache would retain a full-size duplicate
+		// for no gain.
+		return im.Src
 	}
 	if im.ID != 0 {
 		key := scaledImageKey{id: im.ID, generation: im.Generation, placementID: im.PlacementID, virtual: im.Virtual, width: width, height: height}
@@ -251,6 +252,11 @@ func (r *Renderer) putScaledImage(key scaledImageKey, img *image.RGBA) {
 		r.imageLimit = maxScaledImageBytes
 	}
 	size := len(img.Pix)
+	if size > r.imageLimit {
+		// Callers still draw the returned copy, but retaining an entry bigger
+		// than the whole budget would just evict everything else.
+		return
+	}
 	elem := r.imageLRU.PushFront(&scaledImageEntry{key: key, img: img, size: size})
 	r.imageCache[key] = elem
 	r.imageBytes += size

@@ -3,6 +3,7 @@ package vt
 import (
 	"strings"
 	"testing"
+	"unsafe"
 )
 
 func TestSGRBasicAttributes(t *testing.T) {
@@ -429,6 +430,32 @@ func TestOSCHyperlinkSanitizesComponents(t *testing.T) {
 	}
 	if want := "id=x"; link.Params != want {
 		t.Errorf("params = %q, want %q", link.Params, want)
+	}
+}
+
+// TestOSCHyperlinkDoesNotRetainPayload pins the cloning in linkTable.intern.
+// The sanitized URI/params are views into the OSC payload, so storing them
+// uncloned retained the whole sequence (up to the 1 MiB parser cap) for as long
+// as the link table lived.
+func TestOSCHyperlinkDoesNotRetainPayload(t *testing.T) {
+	filler := strings.Repeat("p", 1<<16)
+	params := filler[:maxLinkParamsBytes]
+	uri := "https://example.com/" + filler[:64]
+	tbl := newLinkTable()
+	id := tbl.intern(Hyperlink{Params: params, URI: uri})
+	if id == 0 {
+		t.Fatal("link was not stored")
+	}
+	got, ok := tbl.get(id)
+	if !ok || got.URI != uri || got.Params != params {
+		t.Fatalf("stored link = %+v ok=%t", got, ok)
+	}
+	if unsafe.StringData(got.URI) == unsafe.StringData(uri) ||
+		unsafe.StringData(got.Params) == unsafe.StringData(params) {
+		t.Fatal("stored link aliases the caller's payload buffer")
+	}
+	if want := len(uri) + len(params); tbl.bytes != want {
+		t.Fatalf("table bytes = %d, want %d", tbl.bytes, want)
 	}
 }
 

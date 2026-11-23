@@ -116,6 +116,53 @@ func TestReflowHugeLogicalLine(t *testing.T) {
 	}
 }
 
+// TestReflowTrimsWrapPadding pins the intermediate-boundary trim: a wide glyph
+// that wrapped at the right margin left a blank padding cell, and joining it
+// into the next segment used to shift 界 one column right.
+func TestReflowTrimsWrapPadding(t *testing.T) {
+	tm := newTerm(4, 3)
+	tm.write("abc界")
+	if !tm.s.RowWrapped(0) {
+		t.Fatal("setup: row 0 should be wrapped")
+	}
+	tm.s.Resize(3, 3)
+	if got := tm.line(0); got != "abc" {
+		t.Fatalf("row 0 = %q, want %q", got, "abc")
+	}
+	if got := tm.line(1); got != "界" {
+		t.Fatalf("row 1 = %q, want 界 with no leading space", got)
+	}
+	if c := tm.s.CellAt(0, 1); c.Rune != '界' || c.Width != 2 {
+		t.Fatalf("row 1 col 0 = %+v, want wide 界", c)
+	}
+}
+
+// TestReflowKeepsMarginSpace makes sure the wrap-padding trim only drops
+// padding left by a wide glyph: a real space written at the right margin must
+// survive a narrower reflow.
+func TestReflowKeepsMarginSpace(t *testing.T) {
+	tm := newTerm(4, 3)
+	tm.write("abc def")
+	if !tm.s.RowWrapped(0) {
+		t.Fatal("setup: row 0 should be wrapped")
+	}
+	tm.s.Resize(3, 3)
+	// "abc def" needs three rows at width 3, so the first row moves into the
+	// scrollback; the space written at the old margin must stay before "def".
+	if got := tm.s.ScrollbackLen(); got != 1 {
+		t.Fatalf("scrollback = %d, want 1", got)
+	}
+	if got := tm.scrollLine(0); got != "abc" {
+		t.Fatalf("scrollback row = %q, want %q", got, "abc")
+	}
+	if got := tm.line(0); got != " de" {
+		t.Fatalf("row 0 = %q, want %q", got, " de")
+	}
+	if got := tm.line(1); got != "f" {
+		t.Fatalf("row 1 = %q, want %q", got, "f")
+	}
+}
+
 // TestResetClearsNELReverseWrapSuppression is the regression for NEL's
 // reverse-wrap suppression surviving RIS and DECSTR: a backspace at column 0
 // after a reset must reverse-wrap like a normal backspace.

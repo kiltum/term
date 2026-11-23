@@ -125,7 +125,7 @@ func parse(p []byte, final bool) (items []item, consumed int, incomplete bool) {
 					}
 					flush()
 					items = append(items, item{kind: itemEvent, ev: keyEvent{key: keyEscape}})
-					i += len(rest) // drop the fragment
+					i = len(p) // drop the whole fragment
 					continue
 				}
 				body := string(rest[1:end])
@@ -175,7 +175,7 @@ func parse(p []byte, final bool) (items []item, consumed int, incomplete bool) {
 					}
 					flush()
 					items = append(items, item{kind: itemEvent, ev: keyEvent{key: keyEscape}})
-					i += len(rest)
+					i = len(p) // drop the whole fragment
 					continue
 				}
 				if ev, ok := parseSS3(rest[1]); ok {

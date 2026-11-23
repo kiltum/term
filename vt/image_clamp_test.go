@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"math"
 	"testing"
+	"time"
 )
 
 // TestItermDimensionOverflowClamped pins the pixel-cap math against int64
@@ -62,5 +63,33 @@ func TestX11ColorSpecRejectsNaN(t *testing.T) {
 	}
 	if math.IsNaN(0) { // keep math imported for future assertions
 		t.Fatal("impossible")
+	}
+}
+
+// TestTekHVCHugeHueTerminates pins the hue normalization in the TekHVC/Xcms
+// HVC conversion. A hue near MaxFloat used to spin the add/subtract-360 loops
+// for ~1e308 iterations, hanging the parser on one color spec.
+func TestTekHVCHugeHueTerminates(t *testing.T) {
+	for _, spec := range []string{
+		"tekhvc:1e308/0/0",
+		"tekhvc:-1e308/0/0",
+		"tekhvc:123.5/50/50",
+	} {
+		done := make(chan struct{})
+		var c Color
+		var ok bool
+		go func() {
+			c, ok = parseX11ColorSpec(spec)
+			close(done)
+		}()
+		select {
+		case <-done:
+		case <-time.After(2 * time.Second):
+			t.Fatalf("%s did not terminate", spec)
+		}
+		if !ok {
+			t.Errorf("%s was rejected", spec)
+		}
+		_ = c
 	}
 }

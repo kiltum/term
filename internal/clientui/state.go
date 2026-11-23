@@ -266,6 +266,25 @@ type clipboardDecision struct {
 	allowed bool
 }
 
+// fontRequest is one OSC 50 family lookup handed to the font worker.
+type fontRequest struct {
+	pane    *paneState
+	family  string
+	gen     uint64
+	resolve func(string) ([]byte, int, error)
+}
+
+// fontResult is a completed lookup. gen and pane identify the request it
+// answers so stale resolutions are ignored.
+type fontResult struct {
+	pane   *paneState
+	gen    uint64
+	family string
+	data   []byte
+	index  int
+	err    error
+}
+
 type searchPromptResult struct {
 	query string
 	ok    bool
@@ -322,6 +341,9 @@ func newPaneState(id protocol.PaneID, colors client.Colors) *paneState {
 // The old document coordinates no longer name the same cells, so selection and
 // search results are dropped.
 func (p *paneState) applyFull(s protocol.PaneSnapshot) {
+	// A full snapshot replaces the document, so placements anchored in the old
+	// document coordinates no longer name the same cells.
+	p.clearImages()
 	p.mirror.ApplyFull(s)
 	p.resetHighlights()
 	p.clampScroll()
@@ -498,6 +520,13 @@ type clientState struct {
 	pasteBusy        bool
 	pasteAsk         *pasteAsk
 
+	// OSC 50 family resolution runs off the frame thread. fontReqCh carries
+	// the latest request, fontResCh its result; fontGen rejects stale answers.
+	fontReqCh chan fontRequest
+	fontResCh chan fontResult
+	fontOnce  sync.Once
+	fontGen   uint64
+
 	tabBarH         int
 	tabScroll       int
 	tabScrollActive int
@@ -534,10 +563,15 @@ type clientState struct {
 
 	// in carries protocol messages from the read goroutine to the event loop.
 	// readErr receives the first terminal read error.
-	in       chan protocol.Message
-	readErr  chan error
-	done     chan struct{}
-	closeOne sync.Once
+	in      chan protocol.Message
+	readErr chan error
+	done    chan struct{}
+	// deferred holds an image event that did not fit a frame's decode budget.
+	// It is replayed before the next queued message so order is preserved.
+	deferred       []protocol.Message
+	imgFrameBytes  int
+	imgFramePixels int
+	closeOne       sync.Once
 
 	// closing is set once the window should stop drawing and close; inFrame is
 	// set while the event loop handles a FrameEvent. requestClose waits for
@@ -575,6 +609,7 @@ type clientState struct {
 	reconnectGaveUp bool
 	reconnectCh     chan attachResult
 	readOnlyAttach  bool
+	remoteCore      bool
 }
 
 func newClientState(conn coreConn, opts presentation.Options) *clientState {
@@ -603,6 +638,8 @@ func newClientState(conn coreConn, opts presentation.Options) *clientState {
 		clipAsk:        make(chan clipboardDecision, 1),
 		searchPromptCh: make(chan searchPromptResult, 1),
 		pasteCh:        make(chan pasteDecision, 1),
+		fontReqCh:      make(chan fontRequest, 1),
+		fontResCh:      make(chan fontResult, 1),
 		colors:         baseColors(opts),
 		selectionColor: selectionNRGBA(opts.SelectionColor),
 	}
@@ -707,6 +744,7 @@ func (st *clientState) applyPresentation(opts presentation.Options) {
 	st.bgCache = nil
 	st.tabBar = tabBarCache{}
 	st.closeTabFace()
+	st.fontGen++
 	for _, p := range st.allPanes() {
 		p.mirror.SetBaseColors(st.colors)
 		p.renderPx = 0
@@ -871,7 +909,7 @@ func (st *clientState) beginReconnect() {
 				case <-time.After(200 * time.Millisecond):
 				}
 			}
-			conn, attached, pending, err := dialAttach(connect, opts, session, false, st.readOnlyAttach)
+			conn, attached, pending, err := dialAttach(connect, opts, session, false, st.readOnlyAttach, "")
 			if err == nil {
 				res := attachResult{conn: conn, attached: attached, pending: pending}
 				select {
@@ -1264,17 +1302,91 @@ func (st *clientState) shouldClose() bool {
 	return st.sessionClosed || st.failed
 }
 
+// Image events are decoded on the frame thread. A per-frame budget spreads a
+// burst of large images across frames instead of stalling one.
+const (
+	maxFrameImageBytes  = 8 << 20
+	maxFrameImagePixels = 4 << 20
+)
+
+// imageCost reports the decode cost an image event charges to the frame
+// budget. Non-image messages and image deletes cost nothing.
+func imageCost(m protocol.Message) (bytes, pixels int, ok bool) {
+	ev, isEvent := m.(*protocol.Event)
+	if !isEvent || ev.Event.Kind != protocol.EventImage || ev.Event.Image == nil {
+		return 0, 0, false
+	}
+	img := ev.Event.Image
+	w, h := int64(img.Width), int64(img.Height)
+	if w < 0 {
+		w = 0
+	}
+	if h < 0 {
+		h = 0
+	}
+	px := w * h
+	if px > 2*maxFrameImagePixels {
+		// Anything already over the budget stays over it; the cap keeps the
+		// conversion to int safe on every supported architecture.
+		px = 2 * maxFrameImagePixels
+	}
+	return len(img.Data), int(px), true
+}
+
+// imageFits reports whether the next image event may be decoded this frame. A
+// frame always admits its first image so an image larger than the budget still
+// makes progress.
+func (st *clientState) imageFits(m protocol.Message) bool {
+	bytes, pixels, ok := imageCost(m)
+	if !ok {
+		return true
+	}
+	if st.imgFrameBytes == 0 && st.imgFramePixels == 0 {
+		return true
+	}
+	return st.imgFrameBytes+bytes <= maxFrameImageBytes && st.imgFramePixels+pixels <= maxFrameImagePixels
+}
+
+// accountImage charges an image event against the frame budget.
+func (st *clientState) accountImage(m protocol.Message) {
+	bytes, pixels, ok := imageCost(m)
+	if !ok {
+		return
+	}
+	st.imgFrameBytes += bytes
+	st.imgFramePixels += pixels
+}
+
 // processMessages drains queued core messages. It returns true when the
 // window should close.
 func (st *clientState) processMessages() bool {
 	const maxPerFrame = 4096
+	st.imgFrameBytes, st.imgFramePixels = 0, 0
 	for i := 0; i < maxPerFrame; i++ {
-		select {
-		case m := <-st.in:
-			st.handleMessage(m)
-		default:
-			return st.shouldClose()
+		var m protocol.Message
+		if len(st.deferred) > 0 {
+			m = st.deferred[0]
+			if !st.imageFits(m) {
+				st.invalidate()
+				return st.shouldClose()
+			}
+			st.deferred = st.deferred[1:]
+		} else {
+			select {
+			case m = <-st.in:
+			default:
+				return st.shouldClose()
+			}
+			if !st.imageFits(m) {
+				st.deferred = append(st.deferred, m)
+				// A frame-only event will not arrive by itself; ask for the
+				// next frame or the deferred image waits for unrelated input.
+				st.invalidate()
+				return st.shouldClose()
+			}
 		}
+		st.accountImage(m)
+		st.handleMessage(m)
 	}
 	return st.shouldClose()
 }
@@ -1305,21 +1417,21 @@ func appendRowUnique(rows []int, y int) []int {
 // decides whether output may write the local clipboard.
 func (st *clientState) handlePolicyRequest(m *protocol.PolicyRequest) {
 	if m.Event.Kind != protocol.EventClipboard || m.Event.Query {
-		_ = st.conn.Send(&protocol.PolicyReply{RequestID: m.RequestID})
+		st.send(&protocol.PolicyReply{RequestID: m.RequestID})
 		return
 	}
 	text, err := policy.DecodeClipboard(m.Event.Data)
 	if err != nil {
-		_ = st.conn.Send(&protocol.PolicyReply{RequestID: m.RequestID})
+		st.send(&protocol.PolicyReply{RequestID: m.RequestID})
 		return
 	}
 	switch policy.Decide(st.opts.ClipboardOSC52, len(text)) {
 	case policy.ActionAllow:
 		st.clipboardWrite = text
-		_ = st.conn.Send(&protocol.PolicyReply{RequestID: m.RequestID, Allowed: true})
+		st.send(&protocol.PolicyReply{RequestID: m.RequestID, Allowed: true})
 	case policy.ActionAsk:
 		if st.clipAskBusy {
-			_ = st.conn.Send(&protocol.PolicyReply{RequestID: m.RequestID})
+			st.send(&protocol.PolicyReply{RequestID: m.RequestID})
 			return
 		}
 		st.clipAskBusy = true
@@ -1340,7 +1452,7 @@ func (st *clientState) handlePolicyRequest(m *protocol.PolicyRequest) {
 			st.frameInvalidate()
 		}()
 	case policy.ActionDeny:
-		_ = st.conn.Send(&protocol.PolicyReply{RequestID: m.RequestID})
+		st.send(&protocol.PolicyReply{RequestID: m.RequestID})
 	}
 }
 
@@ -1352,7 +1464,7 @@ func (st *clientState) pollClipboardAsk() {
 		if d.allowed {
 			st.clipboardWrite = d.text
 		}
-		_ = st.conn.Send(&protocol.PolicyReply{RequestID: d.request, Allowed: d.allowed})
+		st.send(&protocol.PolicyReply{RequestID: d.request, Allowed: d.allowed})
 	default:
 	}
 }
@@ -1534,6 +1646,9 @@ func (st *clientState) applyOSCFont(p *paneState, family string) {
 	if p == nil || !st.opts.AllowOSCFont || st.opts.ResolveFont == nil {
 		return
 	}
+	// A newer request invalidates any lookup still in flight, including a
+	// reset that clears the family.
+	st.fontGen++
 	family = strings.TrimSpace(family)
 	if family == "" {
 		p.fontSet = false
@@ -1544,15 +1659,62 @@ func (st *clientState) applyOSCFont(p *paneState, family string) {
 		st.invalidate()
 		return
 	}
-	data, index, err := st.opts.ResolveFont(family)
-	if err != nil || len(data) == 0 {
-		slog.Debug("clientui: OSC 50 font", "family", family, "err", err)
-		return
+	st.fontOnce.Do(func() { go st.fontWorker() })
+	req := fontRequest{pane: p, family: family, gen: st.fontGen, resolve: st.opts.ResolveFont}
+	select {
+	case st.fontReqCh <- req:
+	default:
+		// Replace a request that has not started yet: latest request wins.
+		select {
+		case <-st.fontReqCh:
+		default:
+		}
+		select {
+		case st.fontReqCh <- req:
+		default:
+		}
 	}
-	p.fontSet = true
-	p.fontData = data
-	p.fontIndex = index
-	p.renderPx = 0
-	p.damage.Full = true
-	st.invalidate()
+}
+
+// fontWorker resolves the latest queued OSC 50 family off the event loop. One
+// worker per client keeps a burst of requests bounded.
+func (st *clientState) fontWorker() {
+	for {
+		select {
+		case <-st.done:
+			return
+		case req := <-st.fontReqCh:
+			data, index, err := req.resolve(req.family)
+			select {
+			case st.fontResCh <- fontResult{pane: req.pane, gen: req.gen, family: req.family, data: data, index: index, err: err}:
+			case <-st.done:
+				return
+			}
+		}
+	}
+}
+
+// pollFont applies the newest completed font lookup. Results for a superseded
+// generation or a dropped pane are ignored.
+func (st *clientState) pollFont() {
+	for {
+		select {
+		case res := <-st.fontResCh:
+			if res.gen != st.fontGen || st.panes[res.pane.id] != res.pane {
+				continue
+			}
+			if res.err != nil || len(res.data) == 0 {
+				slog.Debug("clientui: OSC 50 font", "family", res.family, "err", res.err)
+				continue
+			}
+			res.pane.fontSet = true
+			res.pane.fontData = res.data
+			res.pane.fontIndex = res.index
+			res.pane.renderPx = 0
+			res.pane.damage.Full = true
+			st.invalidate()
+		default:
+			return
+		}
+	}
 }

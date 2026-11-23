@@ -254,10 +254,16 @@ func (p *paneState) pruneAnimations() {
 	}
 }
 
+// maxDecodedImagePixels matches vt's source-image area cap (16 Mi px). The
+// check runs on the header before decode so a tiny compressed payload cannot
+// make the UI allocate a much larger RGBA image.
+const maxDecodedImagePixels = 16 << 20
+
 func decodeInlineImage(ev *vt.ImageEvent) (image.Image, bool) {
 	switch ev.Format {
 	case "rgba":
-		if ev.Width <= 0 || ev.Height <= 0 || len(ev.Data) != ev.Width*ev.Height*4 {
+		if ev.Width <= 0 || ev.Height <= 0 || int64(ev.Width)*int64(ev.Height) > maxDecodedImagePixels ||
+			len(ev.Data) != ev.Width*ev.Height*4 {
 			return nil, false
 		}
 		return &image.NRGBA{
@@ -266,7 +272,8 @@ func decodeInlineImage(ev *vt.ImageEvent) (image.Image, bool) {
 			Rect:   image.Rect(0, 0, ev.Width, ev.Height),
 		}, true
 	case "rgb":
-		if ev.Width <= 0 || ev.Height <= 0 || len(ev.Data) != ev.Width*ev.Height*3 {
+		if ev.Width <= 0 || ev.Height <= 0 || int64(ev.Width)*int64(ev.Height) > maxDecodedImagePixels ||
+			len(ev.Data) != ev.Width*ev.Height*3 {
 			return nil, false
 		}
 		dst := image.NewNRGBA(image.Rect(0, 0, ev.Width, ev.Height))
@@ -278,6 +285,11 @@ func decodeInlineImage(ev *vt.ImageEvent) (image.Image, bool) {
 		}
 		return dst, true
 	default:
+		cfg, _, err := image.DecodeConfig(bytes.NewReader(ev.Data))
+		if err != nil || cfg.Width <= 0 || cfg.Height <= 0 ||
+			int64(cfg.Width)*int64(cfg.Height) > maxDecodedImagePixels {
+			return nil, false
+		}
 		src, _, err := image.Decode(bytes.NewReader(ev.Data))
 		if err != nil {
 			return nil, false
@@ -548,18 +560,27 @@ func (a *imageAnimation) setPlayback(play int, now time.Time) {
 	a.next = time.Time{}
 }
 
+// minAnimationInterval is the floor for a frame delay. Kitty allows gapless
+// animations, but scheduling a repaint for "now" every frame would let an
+// application drive the client at an unbounded rate.
+const minAnimationInterval = 16 * time.Millisecond
+
 func (a *imageAnimation) delay() time.Duration {
 	if a.current < 0 || a.current >= len(a.frames) {
 		return 40 * time.Millisecond
 	}
 	gap := a.frames[a.current].gap
 	if gap < 0 {
-		return 0
+		return minAnimationInterval
 	}
 	if gap == 0 {
 		return 40 * time.Millisecond
 	}
-	return time.Duration(gap) * time.Millisecond
+	d := time.Duration(gap) * time.Millisecond
+	if d < minAnimationInterval {
+		d = minAnimationInterval
+	}
+	return d
 }
 
 // refreshAnimation updates every placement that uses the image and marks the
@@ -714,12 +735,7 @@ func (p *paneState) tickAnimations(gtx layout.Context) {
 				break
 			}
 			changed = true
-			delay := anim.delay()
-			if delay <= 0 {
-				anim.next = now
-			} else {
-				anim.next = now.Add(delay)
-			}
+			anim.next = now.Add(anim.delay())
 		}
 		if changed {
 			p.refreshAnimation(id)

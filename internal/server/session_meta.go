@@ -1,11 +1,11 @@
 package server
 
 import (
-	"net/url"
 	"strings"
 	"time"
 
 	"github.com/kiltum/term/internal/core"
+	"github.com/kiltum/term/internal/cwd"
 	"github.com/kiltum/term/internal/policy"
 	"github.com/kiltum/term/internal/protocol"
 )
@@ -41,16 +41,19 @@ type paneMeta struct {
 // listing is the only consumer. Unchanged state frames skip sanitization and
 // the workspace lock.
 func (s *Server) cachePaneMeta(pane core.PaneID, state protocol.PaneState) {
+	display := displayCWD(state.CWD)
 	s.mu.Lock()
 	last, known := s.paneMeta[pane]
 	if known && last.title == state.Title && last.cwd == state.CWD {
+		s.cwdText[pane] = display
 		s.mu.Unlock()
 		return
 	}
 	s.paneMeta[pane] = paneMeta{title: state.Title, cwd: state.CWD}
+	s.cwdText[pane] = display
 	s.mu.Unlock()
 	_ = s.ws.SetPaneTitle(pane, displayText(state.Title, metaTitleRunes))
-	_ = s.ws.SetPaneCWD(pane, displayText(state.CWD, metaCWDRunes))
+	_ = s.ws.SetPaneCWD(pane, normalizeCWD(state.CWD))
 }
 
 // cachePaneEvent stores metadata carried by a title or cwd event.
@@ -62,10 +65,12 @@ func (s *Server) cachePaneEvent(pane core.PaneID, ev protocol.PaneEvent) {
 		s.mu.Unlock()
 		_ = s.ws.SetPaneTitle(pane, displayText(ev.Text, metaTitleRunes))
 	case protocol.EventCWD:
+		display := displayCWD(ev.Text)
 		s.mu.Lock()
 		delete(s.paneMeta, pane)
+		s.cwdText[pane] = display
 		s.mu.Unlock()
-		_ = s.ws.SetPaneCWD(pane, displayText(ev.Text, metaCWDRunes))
+		_ = s.ws.SetPaneCWD(pane, normalizeCWD(ev.Text))
 	case protocol.EventIconTitle:
 		// Icon titles do not identify the session; OSC 0/2 is the title.
 	default:
@@ -73,16 +78,28 @@ func (s *Server) cachePaneEvent(pane core.PaneID, ev protocol.PaneEvent) {
 	}
 }
 
-// sessionMeta builds one listing entry from core state.
-func sessionMeta(info core.SessionInfo) protocol.SessionMeta {
+// sessionMeta builds one listing entry from core state. cwd is the sanitized
+// display value captured from the same report; the workspace only stores a
+// filesystem path when one is safe to use.
+func sessionMeta(info core.SessionInfo, cwd string) protocol.SessionMeta {
+	if cwd == "" {
+		cwd = displayCWD(info.CWD)
+	}
 	sum := summary(info)
 	sum.Name = displayText(sum.Name, metaNameRunes)
 	return protocol.SessionMeta{
 		Summary:    sum,
 		ActivePane: protocol.PaneID(info.ActivePane),
 		Title:      displayText(info.Title, metaTitleRunes),
-		CWD:        displayCWD(info.CWD),
+		CWD:        displayText(cwd, metaCWDRunes),
 	}
+}
+
+// cwdDisplay returns the display form of the active pane's last OSC 7 report.
+func (s *Server) cwdDisplay(pane core.PaneID) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.cwdText[pane]
 }
 
 // displayText sanitizes untrusted display text and caps it.
@@ -93,30 +110,18 @@ func displayText(s string, maxRunes int) string {
 	return policy.SanitizeText(s, maxRunes)
 }
 
-// displayCWD turns an OSC 7 file URI into a path for display. Other schemes are
-// kept as reported; the value is metadata only and never used for privileged
-// actions.
+// displayCWD returns a sanitized display value: a local path when the report
+// names one, otherwise the original URI (metadata only).
 func displayCWD(raw string) string {
-	raw = displayText(raw, metaCWDRunes)
-	rest, ok := strings.CutPrefix(raw, "file://")
-	if !ok {
-		return raw
-	}
-	host, path, ok := strings.Cut(rest, "/")
-	if !ok {
-		return raw
-	}
-	if host != "" && host != "localhost" {
-		return raw
-	}
-	path = "/" + path
-	if unescaped, err := url.PathUnescape(path); err == nil {
-		// Unescaping happens after the first sanitize pass, so a %1b/%0a/%FF
-		// escape could reintroduce controls or invalid UTF-8. Sanitize again
-		// before the value reaches clients or CLI tables.
-		return displayText(unescaped, metaCWDRunes)
-	}
-	return path
+	return displayText(cwd.Display(raw), metaCWDRunes)
+}
+
+// normalizeCWD turns an OSC 7 report into a filesystem path safe to use as a
+// session root. Only an absolute path or a file URI for this machine is a
+// path; anything else is metadata only and must not redirect a relative
+// transfer or a new pane's working directory.
+func normalizeCWD(raw string) string {
+	return cwd.Path(raw)
 }
 
 // listSessionMeta answers LIST_SESSION_META. With a requested preview size it
@@ -136,7 +141,11 @@ func (c *clientConn) listSessionMeta(m *protocol.ListSessionMeta) error {
 	var waits []pending
 	wantPreview := m.Cols > 0 && m.Rows > 0
 	for i, info := range infos {
-		metas[i] = sessionMeta(info)
+		cwd := c.s.paneCWD(info.ActivePane)
+		if cwd == "" {
+			cwd = c.s.cwdDisplay(info.ActivePane)
+		}
+		metas[i] = sessionMeta(info, cwd)
 		if !wantPreview || info.ActivePane == 0 {
 			continue
 		}

@@ -169,6 +169,8 @@ type Renderer struct {
 	glyphs     map[glyphKey]*image.Alpha
 	glyphLRU   *list.List
 	glyphElems map[glyphKey]*list.Element
+	glyphBytes int
+	glyphLimit int
 	uniforms   map[color.NRGBA]*image.Uniform
 	// fallbackFaces/fallbackFonts are the ordered fallback chain. runeFace
 	// caches which face (nil = primary) serves each first rune.
@@ -362,11 +364,12 @@ func NewWithOptions(opts Options) (*Renderer, error) {
 			return nil, err
 		}
 		lig = &ligatureState{
-			face:    shapeFace,
-			sfnt:    sfntFont,
-			shaped:  make(map[string]shapedRun, 64),
-			masks:   make(map[string]*image.Alpha, 32),
-			covered: make(map[rune]bool, 128),
+			face:      shapeFace,
+			sfnt:      sfntFont,
+			shaped:    make(map[string]shapedRun, 64),
+			masks:     make(map[string]*image.Alpha, 32),
+			covered:   make(map[rune]bool, 128),
+			maskLimit: maxLigatureMaskBytes,
 		}
 	}
 
@@ -407,6 +410,7 @@ func NewWithOptions(opts Options) (*Renderer, error) {
 		glyphs:         make(map[glyphKey]*image.Alpha),
 		glyphLRU:       list.New(),
 		glyphElems:     make(map[glyphKey]*list.Element),
+		glyphLimit:     maxGlyphMaskBytes,
 		uniforms:       make(map[color.NRGBA]*image.Uniform),
 		imageCache:     make(map[scaledImageKey]*list.Element),
 		imageLRU:       list.New(),
@@ -452,6 +456,7 @@ func (r *Renderer) Close() error {
 	r.lig = nil
 	clear(r.glyphs)
 	clear(r.glyphElems)
+	r.glyphBytes = 0
 	if r.glyphLRU != nil {
 		r.glyphLRU.Init()
 	}

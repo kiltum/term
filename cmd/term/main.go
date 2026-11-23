@@ -177,6 +177,20 @@ func main() {
 	theme := flag.String("theme", "", "theme name or file for this run only (see -list-themes)")
 	dumpConfig := flag.Bool("dump-config", false, "print the effective configuration and exit")
 	listThemes := flag.Bool("list-themes", false, "list the embedded theme names and exit")
+	listFonts := flag.Bool("list-fonts", false, "list monospaced font families and exit")
+	fontVerbose := flag.Bool("v", false, "with -list-fonts: show styles, path and coverage")
+	fontJSON := flag.Bool("json", false, "with -list-fonts: print JSON")
+	fontAny := flag.Bool("any", false, "with -list-fonts: match any requested script (default: all)")
+	fontChars := flag.String("chars", "", "with -list-fonts: require these characters")
+	fontLatin := flag.Bool("latin", false, "with -list-fonts: require Latin coverage")
+	fontCyrillic := flag.Bool("cyrillic", false, "with -list-fonts: require Cyrillic coverage")
+	fontGreek := flag.Bool("greek", false, "with -list-fonts: require Greek coverage")
+	fontHebrew := flag.Bool("hebrew", false, "with -list-fonts: require Hebrew coverage")
+	fontArabic := flag.Bool("arabic", false, "with -list-fonts: require Arabic coverage")
+	fontDevanagari := flag.Bool("devanagari", false, "with -list-fonts: require Devanagari coverage")
+	fontThai := flag.Bool("thai", false, "with -list-fonts: require Thai coverage")
+	var fontScripts stringListFlag
+	flag.Var(&fontScripts, "script", "with -list-fonts: required script (repeatable)")
 	sshHost := flag.String("ssh", "", "attach to a core on a remote host over SSH")
 	readOnly := flag.Bool("read-only", false, "attach as an observer (no input or resize); needs a session id")
 	sshPort := flag.Int("ssh-port", 0, "remote SSH port (0 = ssh config)")
@@ -217,6 +231,38 @@ func main() {
 	if *listThemes {
 		for _, name := range themes.Names() {
 			fmt.Println(name)
+		}
+		return
+	}
+	if *listFonts {
+		names := make([]string, 0, 8)
+		for _, s := range []struct {
+			name string
+			set  bool
+		}{
+			{"latin", *fontLatin},
+			{"cyrillic", *fontCyrillic},
+			{"greek", *fontGreek},
+			{"hebrew", *fontHebrew},
+			{"arabic", *fontArabic},
+			{"devanagari", *fontDevanagari},
+			{"thai", *fontThai},
+		} {
+			if s.set {
+				names = append(names, s.name)
+			}
+		}
+		names = append(names, fontScripts...)
+		names = append(names, flag.Args()...)
+		if err := runListFonts(fontListOptions{
+			scripts: names,
+			chars:   *fontChars,
+			verbose: *fontVerbose,
+			asJSON:  *fontJSON,
+			any:     *fontAny,
+		}); err != nil {
+			fmt.Fprintf(os.Stderr, "term: %v\n", err)
+			os.Exit(1)
 		}
 		return
 	}
@@ -334,6 +380,7 @@ func main() {
 		runOpts := clientui.Options{
 			SessionID:      attachID,
 			ReadOnly:       *readOnly,
+			Remote:         remoteMode,
 			UI:             opts,
 			Reload:         reloadCh,
 			ReloadRequests: reloadRequests,
@@ -674,9 +721,9 @@ func resolveFontParts(family, file string, index int, configPath string) (fonts.
 }
 
 func configDir(path string) string {
-	if path == "" {
-		path = config.DefaultPath()
-	}
+	// ResolvePath picks the legacy Application Support file when it is the
+	// config actually in use, so relative font paths sit next to it.
+	path = config.ResolvePath(path)
 	if path == "" {
 		return "."
 	}

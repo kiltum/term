@@ -28,8 +28,10 @@ const (
 	// maxShapedRuns bounds the shaping cache. Entries are small; clearing the
 	// whole cache is cheaper than maintaining a second LRU.
 	maxShapedRuns = 4096
-	// maxLigatureMasks bounds rasterised run masks.
-	maxLigatureMasks = 256
+	// maxLigatureMasks bounds rasterised run masks; maxLigatureMaskBytes also
+	// bounds their total size, since tall cells make each mask large.
+	maxLigatureMasks     = 256
+	maxLigatureMaskBytes = 16 << 20
 )
 
 // ligatureState owns the shaping stack and its caches. It exists only when
@@ -42,6 +44,10 @@ type ligatureState struct {
 	shaped  map[string]shapedRun
 	masks   map[string]*image.Alpha
 	covered map[rune]bool
+
+	// maskBytes is the total size of cached run masks; maskLimit bounds it.
+	maskBytes int
+	maskLimit int
 
 	// Per-row scratch, reused across rows and frames.
 	runCells []bool
@@ -352,10 +358,22 @@ func (r *Renderer) ligatureMask(text string, sr shapedRun) *image.Alpha {
 	if !ink {
 		return nil
 	}
-	if len(lig.masks) >= maxLigatureMasks {
-		clear(lig.masks)
+	size := len(mask.Pix)
+	limit := lig.maskLimit
+	if limit <= 0 {
+		limit = maxLigatureMaskBytes
 	}
-	lig.masks[text] = mask
+	if size <= limit {
+		for len(lig.masks) > 0 && (len(lig.masks) >= maxLigatureMasks || lig.maskBytes+size > limit) {
+			for old, oldMask := range lig.masks {
+				lig.maskBytes -= len(oldMask.Pix)
+				delete(lig.masks, old)
+				break
+			}
+		}
+		lig.masks[text] = mask
+		lig.maskBytes += size
+	}
 	return mask
 }
 

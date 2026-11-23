@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -20,11 +21,16 @@ type scriptedWorker struct {
 	mu       sync.Mutex
 	sent     []protocol.Message
 	failSend func(n int, m protocol.Message) error
+	onSend   func(m protocol.Message)
 	recv     chan protocol.Message
 	done     chan struct{}
 	closed   chan struct{}
 	closeOne sync.Once
 	exitOne  sync.Once
+
+	pauseErr  error
+	resumeErr error
+	readPause atomic.Bool
 }
 
 func newScriptedWorker() *scriptedWorker {
@@ -44,6 +50,9 @@ func (w *scriptedWorker) Send(m protocol.Message) error {
 		if err := w.failSend(n, m); err != nil {
 			return err
 		}
+	}
+	if w.onSend != nil {
+		w.onSend(m)
 	}
 	if _, ok := m.(*protocol.WorkerShutdown); ok {
 		w.exit()
@@ -73,6 +82,20 @@ func (w *scriptedWorker) Close() error {
 
 func (w *scriptedWorker) Done() <-chan struct{} { return w.done }
 
+// handoffFD makes the scripted worker usable in handoff tests. The descriptor
+// value is never dereferenced by the fake.
+func (w *scriptedWorker) handoffFD() (int, error) { return 3, nil }
+
+func (w *scriptedWorker) pauseReads() error {
+	w.readPause.Store(true)
+	return w.pauseErr
+}
+
+func (w *scriptedWorker) resumeReads() error {
+	w.readPause.Store(false)
+	return w.resumeErr
+}
+
 func (w *scriptedWorker) exit() {
 	w.exitOne.Do(func() { close(w.done) })
 }
@@ -99,6 +122,19 @@ func (w *scriptedWorker) hasInput(data string) bool {
 		}
 	}
 	return false
+}
+
+// countSnapshots returns how many full-snapshot requests reached the worker.
+func (w *scriptedWorker) countSnapshots() int {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	n := 0
+	for _, m := range w.sent {
+		if _, ok := m.(*protocol.WorkerSnapshotRequest); ok {
+			n++
+		}
+	}
+	return n
 }
 
 func dialMode(t *testing.T, path string, mode protocol.AttachMode) *client.Conn {

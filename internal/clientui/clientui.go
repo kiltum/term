@@ -58,6 +58,9 @@ type Options struct {
 	// ReadOnly attaches as an observer: input and resize are ignored. It needs
 	// an explicit session id.
 	ReadOnly bool
+	// Remote marks a client attached to a core on another machine. OSC 7
+	// paths are then interpreted by that core, so any reported host is usable.
+	Remote bool
 }
 
 type connectFunc func(protocol.Hello) (*client.Conn, error)
@@ -83,7 +86,7 @@ func Run(opts Options) error {
 	if opts.ReadOnly && opts.SessionID == 0 {
 		return errors.New("clientui: --read-only needs a session id")
 	}
-	m := &windowManager{connect: connect, ui: uio, readOnly: opts.ReadOnly, done: make(chan struct{}), reloadConfig: opts.ReloadConfig}
+	m := &windowManager{connect: connect, ui: uio, readOnly: opts.ReadOnly, remote: opts.Remote, done: make(chan struct{}), reloadConfig: opts.ReloadConfig}
 	// Keyboard layout switches update the configured per-layout cursor color.
 	// The platform reads the source on the AppKit main thread and delivers it
 	// on a dispatcher goroutine: calling Window.Invalidate on the main thread
@@ -93,10 +96,17 @@ func Run(opts Options) error {
 	// Cmd+N is "new window" in the terminal sense: a window with a new shell,
 	// not a reattach to a detached session. Launching term still attaches to
 	// the newest free session, and `term attach <id>` selects one explicitly.
-	m.ui.NewWindow = func(string) {
+	m.ui.NewWindow = func(dir string) {
+		m.mu.Lock()
+		m.dialing++
+		m.mu.Unlock()
 		go func() {
-			if err := m.open(0, true); err != nil {
+			if err := m.open(0, true, dir); err != nil {
 				slog.Warn("clientui: new window", "err", err)
+				m.mu.Lock()
+				m.dialing--
+				m.maybeDoneLocked()
+				m.mu.Unlock()
 			}
 		}()
 	}
@@ -124,7 +134,7 @@ func Run(opts Options) error {
 		if err := m.openInitial(); err != nil {
 			return err
 		}
-	} else if err := m.open(opts.SessionID, false); err != nil {
+	} else if err := m.open(opts.SessionID, false, ""); err != nil {
 		return err
 	}
 	<-m.done
@@ -141,13 +151,17 @@ type windowManager struct {
 	connect  connectFunc
 	ui       presentation.Options
 	readOnly bool
+	remote   bool
 	// layoutID is the last keyboard layout reported by the platform, cached
 	// so a window that opens before the first query result still gets it.
 	layoutID string
 
-	mu       sync.Mutex
-	windows  map[*clientState]*app.Window
-	live     int
+	mu      sync.Mutex
+	windows map[*clientState]*app.Window
+	live    int
+	// dialing counts in-flight NewWindow attaches. A process must not exit
+	// while a window is still being dialed.
+	dialing  int
 	opened   int
 	firstErr error
 	done     chan struct{}
@@ -160,11 +174,11 @@ type windowManager struct {
 // event loop in its own goroutine. It returns after the window is started.
 // create forces a fresh session, which is what the new-window action wants;
 // otherwise an explicit or free session is attached.
-func (m *windowManager) open(sessionID protocol.SessionID, create bool) error {
+func (m *windowManager) open(sessionID protocol.SessionID, create bool, dir string) error {
 	m.mu.Lock()
 	ui := m.ui
 	m.mu.Unlock()
-	conn, attached, pending, err := dialAttach(m.connect, ui, sessionID, create, m.readOnly)
+	conn, attached, pending, err := dialAttach(m.connect, ui, sessionID, create, m.readOnly, dir)
 	if err != nil {
 		return err
 	}
@@ -193,7 +207,7 @@ func (m *windowManager) openInitial() error {
 		m.openPicker(sessions, meta, programs)
 		return nil
 	}
-	attached, pending, err := attachOn(conn, hello, 0, false, m.readOnly)
+	attached, pending, err := attachOn(conn, hello, 0, false, m.readOnly, "")
 	if err != nil {
 		_ = conn.Close()
 		return err
@@ -219,6 +233,7 @@ func (m *windowManager) startAttached(conn *client.Conn, ui presentation.Options
 		st.attachMode = protocol.AttachObserver
 	}
 	st.readOnlyAttach = m.readOnly
+	st.remoteCore = m.remote
 	st.session = attached.SessionID
 	st.applyTopology(attached.Tabs, attached.ActiveTab)
 	// A fast worker can produce a snapshot before ATTACHED reaches us. Replay
@@ -244,6 +259,10 @@ func (m *windowManager) startWindow(st *clientState, ui presentation.Options) {
 	}
 	m.windows[st] = w
 	m.live++
+	if m.dialing > 0 {
+		// This window's attach was counted as an in-flight NewWindow dial.
+		m.dialing--
+	}
 	first := m.opened == 0
 	m.opened++
 	layoutID := m.layoutID
@@ -266,13 +285,18 @@ func (m *windowManager) startWindow(st *clientState, ui presentation.Options) {
 			}
 			delete(m.windows, st)
 			m.live--
-			last := m.live == 0
+			m.maybeDoneLocked()
 			m.mu.Unlock()
-			if last {
-				m.doneOnce.Do(func() { close(m.done) })
-			}
 		})
 	}()
+}
+
+// maybeDoneLocked closes the process done channel once no window is live and no
+// NewWindow dial is still in flight. The caller holds m.mu.
+func (m *windowManager) maybeDoneLocked() {
+	if m.live == 0 && m.dialing == 0 {
+		m.doneOnce.Do(func() { close(m.done) })
+	}
 }
 
 // layoutChanged applies a new keyboard layout id to every window.
@@ -432,6 +456,7 @@ func clientHello(uio presentation.Options) protocol.Hello {
 // clientFeatures lists the optional contracts this client understands.
 func clientFeatures() []protocol.Feature {
 	return []protocol.Feature{
+		{Name: protocol.FeatureSessionConfig, Version: 2},
 		{Name: protocol.FeatureSessionMetadata, Version: 1},
 		{Name: protocol.FeatureInlineImages, Version: 1},
 		{Name: protocol.FeatureProgramStatus, Version: 1},
@@ -447,20 +472,20 @@ func clientFeatures() []protocol.Feature {
 // the caller can replay them once the topology exists.
 // attachOn attaches an already-dialed connection. The caller closes conn on
 // error.
-func attachOn(conn *client.Conn, hello protocol.Hello, sessionID protocol.SessionID, create, readOnly bool) (*protocol.Attached, []protocol.Message, error) {
+func attachOn(conn *client.Conn, hello protocol.Hello, sessionID protocol.SessionID, create, readOnly bool, dir string) (*protocol.Attached, []protocol.Message, error) {
 	if create && !readOnly {
-		return createAttached(conn, hello)
+		return createAttached(conn, hello, dir)
 	}
 	return attachSession(conn, hello, sessionID, readOnly)
 }
 
-func dialAttach(connect connectFunc, uio presentation.Options, sessionID protocol.SessionID, create, readOnly bool) (*client.Conn, *protocol.Attached, []protocol.Message, error) {
+func dialAttach(connect connectFunc, uio presentation.Options, sessionID protocol.SessionID, create, readOnly bool, dir string) (*client.Conn, *protocol.Attached, []protocol.Message, error) {
 	hello := clientHello(uio)
 	conn, err := connect(hello)
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	attached, pending, err := attachOn(conn, hello, sessionID, create, readOnly)
+	attached, pending, err := attachOn(conn, hello, sessionID, create, readOnly, dir)
 	if err != nil {
 		_ = conn.Close()
 		return nil, nil, nil, err
@@ -501,7 +526,7 @@ func attachSession(conn *client.Conn, hello protocol.Hello, want protocol.Sessio
 		if readOnly {
 			return nil, nil, errors.New("clientui: no free session to observe")
 		}
-		return createAttached(conn, hello)
+		return createAttached(conn, hello, "")
 	}
 	// A shared-session core accepts several interactive clients; an older core
 	// keeps the one-controller rule, where a taken session still fails unless
@@ -532,13 +557,20 @@ func attachSession(conn *client.Conn, hello protocol.Hello, want protocol.Sessio
 	if errors.As(err, &perr) && perr.Code == protocol.CodeNotController {
 		// Another window won the controller slot; open a new session rather
 		// than refusing to start.
-		return createAttached(conn, hello)
+		return createAttached(conn, hello, "")
 	}
 	return nil, nil, err
 }
 
-func createAttached(conn *client.Conn, hello protocol.Hello) (*protocol.Attached, []protocol.Message, error) {
-	if err := conn.Send(&protocol.CreateSession{Name: "term", Grid: hello.Grid, CellPx: hello.CellPx}); err != nil {
+func createAttached(conn *client.Conn, hello protocol.Hello, dir string) (*protocol.Attached, []protocol.Message, error) {
+	var msg protocol.Message = &protocol.CreateSession{Name: "term", Grid: hello.Grid, CellPx: hello.CellPx}
+	if dir != "" && conn.Supports(protocol.FeatureSessionConfig) > 0 {
+		msg = &protocol.CreateSessionEx{
+			Name: "term", Grid: hello.Grid, CellPx: hello.CellPx,
+			Config: protocol.WorkerSessionConfig{Dir: dir},
+		}
+	}
+	if err := conn.Send(msg); err != nil {
 		return nil, nil, fmt.Errorf("clientui: create session: %w", err)
 	}
 	return waitAttached(conn)
@@ -693,6 +725,7 @@ func (st *clientState) eventLoop(w *app.Window, windowClosed func(error)) {
 			st.pollClipboardAsk()
 			st.pollSearchPrompt()
 			st.pollPasteAsk()
+			st.pollFont()
 			if st.clipboardWrite != "" {
 				gtx.Execute(clipboard.WriteCmd{
 					Type: "application/text",

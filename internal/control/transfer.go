@@ -30,7 +30,7 @@ func AttachTransfer(conn *client.Conn, sid protocol.SessionID) error {
 	if err := conn.Send(&protocol.Attach{SessionID: sid, Mode: protocol.AttachTransfer}); err != nil {
 		return fmt.Errorf("control: transfer attach: %w", err)
 	}
-	if _, _, err := waitAttached(conn); err != nil {
+	if _, _, err := waitAttached(conn, sid); err != nil {
 		return err
 	}
 	return nil
@@ -111,6 +111,9 @@ func Download(conn *client.Conn, sid protocol.SessionID, remotePath, localPath s
 	if err != nil {
 		return 0, err
 	}
+	if begin.Size > protocol.MaxTransferSize {
+		return 0, fmt.Errorf("control: download size %d exceeds the %d byte transfer cap", begin.Size, protocol.MaxTransferSize)
+	}
 	dir := filepath.Dir(localPath)
 	tmp, err := os.CreateTemp(dir, ".term-download-*")
 	if err != nil {
@@ -133,6 +136,10 @@ func Download(conn *client.Conn, sid protocol.SessionID, remotePath, localPath s
 			if m.RequestID != transferRequestID || m.Offset != offset {
 				cleanup()
 				return int64(offset), errors.New("control: download chunk mismatch")
+			}
+			if uint64(len(m.Data)) > begin.Size-offset {
+				cleanup()
+				return int64(offset), fmt.Errorf("control: download chunk at %d with %d bytes exceeds declared size %d", offset, len(m.Data), begin.Size)
 			}
 			if _, err := tmp.Write(m.Data); err != nil {
 				cleanup()

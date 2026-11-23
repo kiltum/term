@@ -345,7 +345,7 @@ func ctlResize(args []string) error {
 	if err != nil {
 		return fmt.Errorf("rows: %w", err)
 	}
-	sess, err := attachControl(sid, false)
+	sess, err := attachControlMode(sid, protocol.AttachInteractive)
 	if err != nil {
 		return err
 	}
@@ -361,7 +361,7 @@ func ctlClose(args []string) error {
 	if err != nil {
 		return err
 	}
-	sess, err := attachControl(sid, false)
+	sess, err := attachControlMode(sid, protocol.AttachInteractive)
 	if err != nil {
 		return err
 	}
@@ -369,16 +369,23 @@ func ctlClose(args []string) error {
 	if err := sess.CloseSession(); err != nil {
 		return err
 	}
-	sess.WaitClosed(context.Background(), 2*time.Second)
-	return nil
+	return sess.WaitClosedErr(context.Background(), 2*time.Second)
 }
 
 // attachControl joins a session through a fresh connection. Observer attaches
-// are read-only; controller attaches fail when a UI window already controls
-// the session.
+// are read-only; input attaches may type but not resize. Cores without shared
+// sessions fall back to the controller role.
 func attachControl(sid protocol.SessionID, observer bool) (*control.Session, error) {
+	mode := protocol.AttachInput
+	if observer {
+		mode = protocol.AttachObserver
+	}
+	return attachControlMode(sid, mode)
+}
+
+func attachControlMode(sid protocol.SessionID, mode protocol.AttachMode) (*control.Session, error) {
 	m := ctlManager()
-	return m.Attach(context.Background(), sid, observer)
+	return m.AttachMode(context.Background(), sid, mode)
 }
 
 func parsePaneID(s string) (protocol.PaneID, error) {

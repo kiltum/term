@@ -475,6 +475,15 @@ func DecodeSetPaneSize(payload []byte) (*SetPaneSize, error) {
 	if err := dec.finish(); err != nil {
 		return nil, err
 	}
+	// A zero or oversized grid must not reach setRequestedSize: the core takes
+	// the smallest request across clients, so one bad value would poison the
+	// shared geometry until that client detaches.
+	if m.Cols < 1 || m.Cols > MaxGridCols {
+		return nil, fmt.Errorf("%w: grid cols %d exceeds 1..%d", ErrInvalidPayload, m.Cols, MaxGridCols)
+	}
+	if m.Rows < 1 || m.Rows > MaxGridRows {
+		return nil, fmt.Errorf("%w: grid rows %d exceeds 1..%d", ErrInvalidPayload, m.Rows, MaxGridRows)
+	}
 	return m, nil
 }
 

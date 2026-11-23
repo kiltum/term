@@ -48,6 +48,15 @@ const (
 	ActionCloseTab       Action = "close-tab"
 	ActionNextTab        Action = "next-tab"
 	ActionPrevTab        Action = "prev-tab"
+	ActionSelectTab1     Action = "select-tab-1"
+	ActionSelectTab2     Action = "select-tab-2"
+	ActionSelectTab3     Action = "select-tab-3"
+	ActionSelectTab4     Action = "select-tab-4"
+	ActionSelectTab5     Action = "select-tab-5"
+	ActionSelectTab6     Action = "select-tab-6"
+	ActionSelectTab7     Action = "select-tab-7"
+	ActionSelectTab8     Action = "select-tab-8"
+	ActionSelectTab9     Action = "select-tab-9"
 	ActionSplitRight     Action = "split-right"
 	ActionSplitDown      Action = "split-down"
 	ActionClosePane      Action = "close-pane"
@@ -96,6 +105,15 @@ var actionByName = map[string]Action{
 	string(ActionCloseTab):       ActionCloseTab,
 	string(ActionNextTab):        ActionNextTab,
 	string(ActionPrevTab):        ActionPrevTab,
+	string(ActionSelectTab1):     ActionSelectTab1,
+	string(ActionSelectTab2):     ActionSelectTab2,
+	string(ActionSelectTab3):     ActionSelectTab3,
+	string(ActionSelectTab4):     ActionSelectTab4,
+	string(ActionSelectTab5):     ActionSelectTab5,
+	string(ActionSelectTab6):     ActionSelectTab6,
+	string(ActionSelectTab7):     ActionSelectTab7,
+	string(ActionSelectTab8):     ActionSelectTab8,
+	string(ActionSelectTab9):     ActionSelectTab9,
 	string(ActionSplitRight):     ActionSplitRight,
 	string(ActionSplitDown):      ActionSplitDown,
 	string(ActionClosePane):      ActionClosePane,
@@ -374,6 +392,15 @@ func Defaults() map[string]string {
 		"cmd+alt+w":       "close-window",
 		"cmd+shift+right": "next-tab",
 		"cmd+shift+left":  "prev-tab",
+		"cmd+1":           "select-tab-1",
+		"cmd+2":           "select-tab-2",
+		"cmd+3":           "select-tab-3",
+		"cmd+4":           "select-tab-4",
+		"cmd+5":           "select-tab-5",
+		"cmd+6":           "select-tab-6",
+		"cmd+7":           "select-tab-7",
+		"cmd+8":           "select-tab-8",
+		"cmd+9":           "select-tab-9",
 		"cmd+d":           "split-right",
 		"cmd+shift+d":     "split-down",
 		"cmd+w":           "close-pane",

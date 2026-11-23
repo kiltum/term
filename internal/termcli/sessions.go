@@ -173,7 +173,9 @@ func writeSessionTable(w io.Writer, sessions []protocol.SessionSummary, metas []
 		if prog := programByID[s.ID]; prog.HasState {
 			program = prog.State.String()
 			if prog.Kind != "" {
-				program += " · " + prog.Kind
+				// Kind comes from terminal output; sanitize it like every other
+				// display field so ESC or bidi controls cannot reach the table.
+				program += " · " + displayField(prog.Kind, 32)
 			}
 		}
 		_, _ = fmt.Fprintf(tw, "%d\t%s\t%s\t%s\t%s\t%s\n",

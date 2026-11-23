@@ -87,3 +87,71 @@ func TestFileTransferRoundTrip(t *testing.T) {
 	}
 	_ = c.Close()
 }
+
+// TestTransferRejectsSymlinkEscape pins containment: a symlinked directory or
+// final file inside the session root must not redirect a transfer outside it,
+// in either direction.
+func TestTransferRejectsSymlinkEscape(t *testing.T) {
+	root := t.TempDir()
+	outside := t.TempDir()
+	if err := os.WriteFile(filepath.Join(outside, "secret"), []byte("secret"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(root, "linkdir")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(outside, "secret"), filepath.Join(root, "linkfile")); err != nil {
+		t.Fatal(err)
+	}
+
+	path := shortSocket(t)
+	s, err := Start(Options{
+		Path:        path,
+		CoreVersion: "test",
+		Session:     protocol.WorkerSessionConfig{Name: "/bin/sh"},
+		NewWorker: func(protocol.PaneID, protocol.GridSize, protocol.CellSize, protocol.WorkerSessionConfig) (Worker, error) {
+			return newScriptedWorker(), nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+
+	c := dialShared(t, path)
+	if err := c.Send(&protocol.CreateSessionEx{
+		Name: "files", Grid: protocol.GridSize{Cols: 80, Rows: 24},
+		Config: protocol.WorkerSessionConfig{Name: "/bin/sh", Dir: root},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	att := readUntil[*protocol.Attached](t, c)
+	if err := control.AttachTransfer(c, att.SessionID); err != nil {
+		t.Fatal(err)
+	}
+
+	src := filepath.Join(t.TempDir(), "payload")
+	if err := os.WriteFile(src, []byte("payload"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// Upload through a symlinked directory and onto a symlinked final file.
+	if _, err := control.Upload(c, att.SessionID, src, "linkdir/evil"); err == nil {
+		t.Fatal("upload through a symlinked directory succeeded")
+	}
+	if _, err := control.Upload(c, att.SessionID, src, "linkfile"); err == nil {
+		t.Fatal("upload onto a symlinked file succeeded")
+	}
+	// Download through the same two shapes.
+	dst := filepath.Join(t.TempDir(), "out")
+	if _, err := control.Download(c, att.SessionID, "linkdir/secret", dst); err == nil {
+		t.Fatal("download through a symlinked directory succeeded")
+	}
+	if _, err := control.Download(c, att.SessionID, "linkfile", dst); err == nil {
+		t.Fatal("download of a symlinked file succeeded")
+	}
+	// Nothing escaped the session root.
+	if _, statErr := os.Stat(filepath.Join(outside, "evil")); statErr == nil {
+		t.Fatal("upload wrote outside the session root")
+	}
+	_ = c.Close()
+}

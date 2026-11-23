@@ -73,6 +73,7 @@ background/keybindings/policy and render session content themselves.
 | `make vtdiff-random` | seeded randomized differential sweep |
 | `term -dump-config` | print the effective config with comments; the header names the config file and shows a safe write-back command |
 | `term -list-themes` | print the embedded theme catalogue |
+| `term -list-fonts [-cyrillic\|...] [-script name] [-chars text] [-v\|-json]` | list monospaced families whose regular face fully covers the requested script/glyphs |
 | `term -theme <name\|file>` | use a theme for this run only (same names as the catalogue; reloads keep it) |
 | `term help [cmd]` | top-level CLI help; unknown commands print usage and exit 2 |
 | `term ctl <cmd>` | headless control CLI: `ls`, `new`, `panes`, `send`, `keys`, `capture`, `wait`, `resize`, `close` |
@@ -115,6 +116,8 @@ internal/transport/   runtime socket, lock and peer credentials
 internal/launch/      find or start the per-user core
 internal/remote/      SSH stdio transport and remote proxy marker
 internal/config/      TOML config, themes, validation
+internal/cwd/         OSC 7 working-directory normalization (shared core/client)
+internal/proccwd/     child shell cwd lookup (libproc/procfs; OSC 7 fallback)
 internal/state/       persisted last working directory
 docs/                 architecture, protocol matrix, testing, security, ADRs
 vt/testdata/          conformance fixtures and golden screens
@@ -133,8 +136,9 @@ Run flags: `-e <command>`, `-config <path>`, `-font-size <sp>`, `-theme <name|fi
 2. **Every sequence is documented and tested.** Add a row to
    `docs/PROTOCOL.md` and a golden test in the same change. Never mark a
    sequence supported without a test that names it.
-3. **cgo is quarantined.** It comes from `internal/clientui` via Gio and from
-   `internal/platform` macOS glue (AppKit selector and reopen hooks).
+3. **cgo is quarantined.** It comes from `internal/clientui` via Gio, from
+   `internal/platform` macOS glue (AppKit selector and reopen hooks), and from
+   `internal/proccwd`'s libproc cwd lookup (a no-cgo fallback exists).
    `vt`, `internal/session`, `internal/input` and `internal/render` stay pure Go.
 4. **No panics in `vt`.** Return errors; wrap with `%w`. Panics are reserved for
    programmer errors in app code and are never reachable from terminal input.

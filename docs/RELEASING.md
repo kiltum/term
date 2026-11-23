@@ -117,11 +117,13 @@ make deb                        # one format only; make rpm for the other
 make dist                       # macOS zip + Linux packages for one version
 ```
 
-Artifacts land in `dist/linux/`: `term-headless_<version>_<arch>.deb`,
-`term-headless-<version>.<rpmarch>.rpm`, and the same for `term` when its Linux
-binary was built. Headless packages cross-build anywhere; the UI package needs
-a Linux host with the X11/Wayland/EGL development packages and `make linux-ui`
-(docs/LINUX.md). The packages carry the license files; the UI package adds a
+Artifacts land in `dist/linux/`: `term-headless_<version>-1_<arch>.deb`,
+`term-headless-<version>-1.<rpmarch>.rpm`, and the same for `term` when its
+Linux binary exists and `UI=1`. Headless packages cross-build anywhere; the UI
+package needs a Linux host with the X11/Wayland/EGL development packages and
+`make linux-ui` (docs/LINUX.md). A pre-release or dirty version uses `~` in the
+release segment (`1.0.0-~rc.4`) so Debian and RPM sort it below the final
+(`1.0.0-1`). The packages carry the license files; the UI package adds a
 desktop entry and hicolor icons. See docs/LINUX.md for install commands and
 runtime dependencies. `make dist` clears previous zip/Linux artifacts first and
 prints the final file list.

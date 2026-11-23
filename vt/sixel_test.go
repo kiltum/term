@@ -2,6 +2,7 @@ package vt
 
 import (
 	"bytes"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -218,6 +219,29 @@ func TestSixelWorkBound(t *testing.T) {
 	tm.write(b.String())
 	if events := imageEvents(tm.s); len(events) != 0 {
 		t.Fatalf("oversized work emitted %d events", len(events))
+	}
+}
+
+// TestSixelSaturatedQueueSkipsDecode pins the pre-parse budget check: once the
+// pending event queue is full, further sixel sequences must be dropped before
+// the decoder paints and allocates the canvas (this one is ~33 MiB).
+func TestSixelSaturatedQueueSkipsDecode(t *testing.T) {
+	tm := newTerm(20, 10)
+	tm.s.pendingImageBytes = maxPendingImageBytes
+	// 85 bands of 16384 painted columns: a full near-cap canvas with a tiny
+	// payload, so only the decode work and its allocation are measurable.
+	seq := "\x1bPq" + strings.Repeat("!16384~-", 85) + "\x1b\\"
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	for i := 0; i < 20; i++ {
+		tm.write(seq)
+	}
+	runtime.ReadMemStats(&after)
+	if events := imageEvents(tm.s); len(events) != 0 {
+		t.Fatalf("saturated queue emitted %d events", len(events))
+	}
+	if alloc := after.TotalAlloc - before.TotalAlloc; alloc > 32<<20 {
+		t.Fatalf("saturated queue decoded %d bytes of image data", alloc)
 	}
 }
 

@@ -47,6 +47,15 @@ func clampDim(v, limit, def int) uint16 {
 // defaultCell keeps pixel reports meaningful without a renderer.
 var defaultCell = protocol.CellSize{W: 8, H: 16}
 
+// attachTimeout bounds generation fetch, ATTACH and the first snapshot on a
+// control attachment. A core that accepts the socket but never answers cannot
+// hang a CLI or MCP call forever.
+var attachTimeout = 10 * time.Second
+
+// replyTimeout is how long a resize or close waits for a core error reply. An
+// accepted resize has no positive acknowledgement, so a timeout is success.
+var replyTimeout = 500 * time.Millisecond
+
 // Manager opens control connections to one core. It is safe for concurrent
 // use; each Session serializes its own state.
 type Manager struct {
@@ -337,14 +346,14 @@ func (m *Manager) Create(ctx context.Context, req CreateRequest) (*Session, erro
 		_ = conn.Close()
 		return nil, fmt.Errorf("control: create session: %w", err)
 	}
-	attached, pending, err := waitAttached(conn)
+	attached, pending, err := waitAttached(conn, 0)
 	if err != nil {
 		_ = conn.Close()
 		return nil, err
 	}
 	// The created id belongs to this core epoch; record it so a later attach
 	// (after a restart reused the id) is refused.
-	s := newSession(m, conn, attached, pending, false)
+	s := newSession(m, conn, attached, pending, protocol.AttachController)
 	m.add(s)
 	m.noteEpoch(s.id, gen)
 	if err := s.waitReady(ctx, 5*time.Second); err != nil {
@@ -359,20 +368,45 @@ func (m *Manager) Create(ctx context.Context, req CreateRequest) (*Session, erro
 // previous core epoch (before the core restarted and reassigned ids) is
 // refused when the core supports epoch reporting.
 func (m *Manager) Attach(ctx context.Context, sid protocol.SessionID, observer bool) (*Session, error) {
+	mode := protocol.AttachController
+	if observer {
+		mode = protocol.AttachObserver
+	}
+	return m.attach(ctx, sid, mode, !observer)
+}
+
+// AttachMode joins an existing session with an explicit attach mode. A core
+// that does not support shared sessions falls back to the controller role for
+// input and interactive requests, preserving the one-controller behavior.
+func (m *Manager) AttachMode(ctx context.Context, sid protocol.SessionID, mode protocol.AttachMode) (*Session, error) {
+	if !mode.Valid() {
+		return nil, fmt.Errorf("control: invalid attach mode %d", mode)
+	}
+	return m.attach(ctx, sid, mode, false)
+}
+
+// attach dials, checks the core epoch and sends ATTACH. autoInput upgrades a
+// plain non-observer attach to the input-only shared-session mode when the core
+// supports it, which is the historical Attach behavior.
+func (m *Manager) attach(ctx context.Context, sid protocol.SessionID, mode protocol.AttachMode, autoInput bool) (*Session, error) {
 	conn, err := m.dial(protocol.AttachObserver)
 	if err != nil {
 		return nil, err
 	}
+	// A wedged core must not hang the caller: generation fetch, ATTACH and the
+	// first snapshot all run under this deadline.
+	conn.SetDeadline(time.Now().Add(attachTimeout))
 	if gen := fetchCoreGeneration(conn); gen != 0 {
 		if err := m.checkEpoch(sid, gen); err != nil {
 			_ = conn.Close()
 			return nil, err
 		}
 	}
-	mode := protocol.AttachController
-	if observer {
-		mode = protocol.AttachObserver
-	} else if conn.Supports(protocol.FeatureSharedSession) > 0 {
+	shared := conn.Supports(protocol.FeatureSharedSession) > 0
+	if mode != protocol.AttachObserver && !shared {
+		mode = protocol.AttachController
+	}
+	if autoInput && mode == protocol.AttachController && shared {
 		// Shared sessions accept an input-only client; it types without
 		// changing the window's geometry or taking the resize role.
 		mode = protocol.AttachInput
@@ -386,17 +420,18 @@ func (m *Manager) Attach(ctx context.Context, sid protocol.SessionID, observer b
 		_ = conn.Close()
 		return nil, fmt.Errorf("control: attach: %w", err)
 	}
-	attached, pending, err := waitAttached(conn)
+	attached, pending, err := waitAttached(conn, sid)
 	if err != nil {
 		_ = conn.Close()
 		return nil, err
 	}
-	s := newSession(m, conn, attached, pending, observer)
+	s := newSession(m, conn, attached, pending, mode)
 	m.add(s)
 	if err := s.waitReady(ctx, 5*time.Second); err != nil {
 		_ = s.Close()
 		return nil, err
 	}
+	conn.SetDeadline(time.Time{})
 	return s, nil
 }
 
@@ -491,8 +526,10 @@ func (m *Manager) Close() {
 	}
 }
 
-// waitAttached reads until ATTACHED, keeping any state that raced ahead.
-func waitAttached(conn *client.Conn) (*protocol.Attached, []protocol.Message, error) {
+// waitAttached reads until ATTACHED, keeping any state that raced ahead. When
+// want is non-zero the core must confirm that same session; the create path
+// passes zero because the new id is not known yet.
+func waitAttached(conn *client.Conn, want protocol.SessionID) (*protocol.Attached, []protocol.Message, error) {
 	var pending []protocol.Message
 	for i := 0; i < 32; i++ {
 		msg, err := conn.Read()
@@ -501,6 +538,9 @@ func waitAttached(conn *client.Conn) (*protocol.Attached, []protocol.Message, er
 		}
 		switch m := msg.(type) {
 		case *protocol.Attached:
+			if want != 0 && m.SessionID != want {
+				return nil, nil, fmt.Errorf("control: core attached session %d, wanted %d", m.SessionID, want)
+			}
 			return m, pending, nil
 		case *protocol.Error:
 			return nil, nil, m
@@ -532,6 +572,7 @@ type Session struct {
 	conn     *client.Conn
 	id       protocol.SessionID
 	observer bool
+	mode     protocol.AttachMode
 
 	mu sync.Mutex
 	// notify is closed and replaced on every applied message. Waiters take the
@@ -546,6 +587,9 @@ type Session struct {
 	reason    string
 	renameCh  chan protocol.SessionRenamed
 	lastError string
+	// errSeq counts core errors so a command can tell a reply to itself from a
+	// stale error recorded by an earlier one.
+	errSeq uint64
 
 	// captureMu serializes scrollback fetches so replies cannot cross.
 	captureMu sync.Mutex
@@ -560,12 +604,13 @@ type pane struct {
 	rev      uint64
 }
 
-func newSession(m *Manager, conn *client.Conn, attached *protocol.Attached, pending []protocol.Message, observer bool) *Session {
+func newSession(m *Manager, conn *client.Conn, attached *protocol.Attached, pending []protocol.Message, mode protocol.AttachMode) *Session {
 	s := &Session{
 		mgr:      m,
 		conn:     conn,
 		id:       attached.SessionID,
-		observer: observer,
+		observer: mode == protocol.AttachObserver,
+		mode:     mode,
 		notify:   make(chan struct{}),
 		renameCh: make(chan protocol.SessionRenamed, 1),
 		panes:    make(map[protocol.PaneID]*pane),
@@ -725,6 +770,7 @@ func (s *Session) applyMessageLocked(msg protocol.Message) {
 		}
 	case *protocol.Error:
 		s.lastError = m.Error()
+		s.errSeq++
 	}
 }
 
@@ -824,7 +870,7 @@ func (s *Session) waitReady(ctx context.Context, timeout time.Duration) error {
 
 // Send writes already-encoded input bytes to a pane.
 func (s *Session) Send(id protocol.PaneID, data []byte) error {
-	if s.observer {
+	if !s.mode.Input() {
 		return ErrObserver
 	}
 	s.mu.Lock()
@@ -863,9 +909,11 @@ func (s *Session) Modes(id protocol.PaneID) (vt.Modes, error) {
 	return p.mirror.Modes(), nil
 }
 
-// Resize changes a pane's grid. Only a controller connection may do this.
+// Resize changes a pane's grid. Only a controller or interactive connection may
+// do this. An accepted resize has no positive acknowledgement, so the call
+// waits briefly for an error reply and returns it.
 func (s *Session) Resize(id protocol.PaneID, cols, rows int, cell protocol.CellSize) error {
-	if s.observer {
+	if !s.mode.Resize() {
 		return ErrObserver
 	}
 	if cols < 1 || rows < 1 || cols > 1000 || rows > 500 {
@@ -874,23 +922,39 @@ func (s *Session) Resize(id protocol.PaneID, cols, rows int, cell protocol.CellS
 	if cell.W == 0 || cell.H == 0 {
 		cell = defaultCell
 	}
-	return s.conn.Send(&protocol.SetPaneSize{PaneID: id, Cols: uint16(cols), Rows: uint16(rows), CellPx: cell})
+	s.mu.Lock()
+	s.lastError = ""
+	seq := s.errSeq
+	s.mu.Unlock()
+	if err := s.conn.Send(&protocol.SetPaneSize{PaneID: id, Cols: uint16(cols), Rows: uint16(rows), CellPx: cell}); err != nil {
+		return err
+	}
+	return s.waitErrorSince(seq, replyTimeout)
 }
 
 // ClosePane closes a pane and its PTY.
 func (s *Session) ClosePane(id protocol.PaneID) error {
-	if s.observer {
+	if !s.mode.Resize() {
 		return ErrObserver
 	}
-	return s.conn.Send(&protocol.ClosePane{PaneID: id})
+	s.mu.Lock()
+	s.lastError = ""
+	seq := s.errSeq
+	s.mu.Unlock()
+	if err := s.conn.Send(&protocol.ClosePane{PaneID: id}); err != nil {
+		return err
+	}
+	return s.waitErrorSince(seq, replyTimeout)
 }
 
 // CloseSession closes every tab, ending the session and its children.
 func (s *Session) CloseSession() error {
-	if s.observer {
+	if !s.mode.Resize() {
 		return ErrObserver
 	}
 	s.mu.Lock()
+	s.lastError = ""
+	seq := s.errSeq
 	tabs := append([]protocol.TabTopology(nil), s.tabs...)
 	first := protocol.PaneID(0)
 	if len(s.order) > 0 {
@@ -901,14 +965,43 @@ func (s *Session) CloseSession() error {
 		if first == 0 {
 			return nil
 		}
-		return s.ClosePane(first)
+		if err := s.conn.Send(&protocol.ClosePane{PaneID: first}); err != nil {
+			return err
+		}
+		return s.waitErrorSince(seq, replyTimeout)
 	}
 	for _, tab := range tabs {
 		if err := s.conn.Send(&protocol.CloseTab{TabID: tab.TabID}); err != nil {
 			return err
 		}
 	}
-	return nil
+	return s.waitErrorSince(seq, replyTimeout)
+}
+
+// waitErrorSince waits up to timeout for a core error newer than seq. A
+// connection close counts as "no error" so Close paths stay non-blocking.
+func (s *Session) waitErrorSince(seq uint64, timeout time.Duration) error {
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	for {
+		s.mu.Lock()
+		if s.errSeq != seq {
+			msg := s.lastError
+			s.mu.Unlock()
+			return errors.New(msg)
+		}
+		closed := s.closed
+		ch := s.waitChanLocked()
+		s.mu.Unlock()
+		if closed {
+			return nil
+		}
+		select {
+		case <-ch:
+		case <-timer.C:
+			return nil
+		}
+	}
 }
 
 // WaitClosed waits until the session ends or the timeout expires.
@@ -933,11 +1026,61 @@ func (s *Session) WaitClosed(ctx context.Context, timeout time.Duration) bool {
 	}
 }
 
-// Close detaches without ending the session.
+// WaitClosedErr waits for the session to end and reports a core error or a
+// timeout. A close command succeeds only when the core confirms it ended.
+func (s *Session) WaitClosedErr(ctx context.Context, timeout time.Duration) error {
+	deadline := time.NewTimer(timeout)
+	defer deadline.Stop()
+	for {
+		s.mu.Lock()
+		closed := s.closed
+		errMsg := s.lastError
+		ch := s.waitChanLocked()
+		s.mu.Unlock()
+		if errMsg != "" {
+			return errors.New(errMsg)
+		}
+		if closed {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-deadline.C:
+			return errors.New("control: timed out waiting for the session to close")
+		case <-ch:
+		}
+	}
+}
+
+// Satisfies reports whether this connection's attach mode grants want. An
+// observer request is satisfied by any live connection; input needs an
+// input-capable mode; interactive needs a resize-capable one.
+func (s *Session) Satisfies(want protocol.AttachMode) bool {
+	switch want {
+	case protocol.AttachObserver:
+		return true
+	case protocol.AttachInput:
+		return s.mode.Input()
+	case protocol.AttachController, protocol.AttachInteractive:
+		return s.mode.Resize()
+	case protocol.AttachTransfer:
+		return s.mode.Transfer()
+	default:
+		return false
+	}
+}
+
+// closeDrainTimeout bounds the final detach flush on a graceful close.
+const closeDrainTimeout = 500 * time.Millisecond
+
+// Close detaches without ending the session. Queued messages (the DETACH) are
+// flushed first; the transport close itself stays immediate.
 func (s *Session) Close() error {
 	s.finish(nil)
 	s.mgr.remove(s.id)
 	_ = s.conn.Send(&protocol.Detach{})
+	_ = s.conn.Drain(closeDrainTimeout)
 	return s.conn.Close()
 }
 

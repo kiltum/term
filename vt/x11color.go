@@ -335,12 +335,11 @@ func x11HVCToUVY(c x11HVC) x11UVY {
 		}
 		return x11UVY{x11WhiteUV.U, x11WhiteUV.V, y}
 	}
-	hue := c.H + x11ThetaOffset
-	for hue < 0.0 {
+	// math.Mod keeps a huge hue from spinning the correction loops for
+	// billions of iterations; the single correction handles a negative result.
+	hue := math.Mod(c.H+x11ThetaOffset, 360.0)
+	if hue < 0.0 {
 		hue += 360.0
-	}
-	for hue >= 360.0 {
-		hue -= 360.0
 	}
 	rad := hue * math.Pi / 180.0
 	u := math.Cos(rad) * c.C / (c.V * x11Chroma)
@@ -591,11 +590,9 @@ func x11TekHVCToColor(v [3]float64) (Color, bool) {
 	if val < 0 || val > 100 || c < 0 {
 		return Color{}, false
 	}
-	for h < 0 {
+	h = math.Mod(h, 360)
+	if h < 0 {
 		h += 360
-	}
-	for h >= 360 {
-		h -= 360
 	}
 	return x11XYZToColor(x11UVYToXYZ(x11HVCToUVY(x11HVC{h, val, c})))
 }

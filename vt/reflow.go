@@ -103,17 +103,66 @@ func (s *Screen) reflowPrimary(cols, rows int, live, saved reflowCursor, extra [
 		// multi-megabyte file printed without a newline is a common accident)
 		// would otherwise allocate a second full copy of its cells on every
 		// width change.
+		run := all[start : end+1]
+		// A wide glyph that did not fit the right margin wraps without writing
+		// the cells it left behind; those trailing blanks are padding, not
+		// text, and joining them into the next segment shifts the line. Trim
+		// them at each intermediate boundary. Only do this when the next
+		// content is the wide glyph that forced the wrap: a blank written as
+		// text at the margin stays. One backward pass tracks that next content,
+		// so this stays linear in the run length.
+		followingWide, hasFollowing := false, false
+		for j := len(run) - 1; j >= 0; j-- {
+			if j < len(run)-1 && hasFollowing && followingWide {
+				cells := run[j].Cells
+				for n := len(cells); n > 0 && isReflowBlank(cells[n-1]); n-- {
+					cells = cells[:n-1]
+				}
+				run[j].Cells = cells
+			}
+			for _, c := range run[j].Cells {
+				if isReflowBlank(c) {
+					continue
+				}
+				followingWide, hasFollowing = c.Width == 2, true
+				break
+			}
+		}
+		// A position sitting in trimmed padding is restored so its logical
+		// cell, and the cursor/image mapped to it, survives the reflow.
+		extend := func(abs, x int) {
+			rel := abs - start
+			if rel < 0 || rel >= len(run) {
+				return
+			}
+			want := min(max(x+1, 0), len(all[abs].Cells))
+			if want > len(run[rel].Cells) {
+				run[rel].Cells = all[abs].Cells[:want]
+			}
+		}
+		if cursorAbs >= start && cursorAbs <= end {
+			extend(cursorAbs, live.x)
+		}
+		if savedAbs >= start && savedAbs <= end {
+			extend(savedAbs, saved.x)
+		}
+		for _, pos := range extra {
+			if pos.y >= start && pos.y <= end {
+				extend(pos.y, pos.x)
+			}
+		}
+
 		total := 0
-		for j := start; j <= end; j++ {
-			total += len(all[j].Cells)
+		for j := range run {
+			total += len(run[j].Cells)
 		}
 
 		offsetOf := func(pos reflowCursor, abs int) int {
 			off := 0
 			for j := start; j < abs; j++ {
-				off += len(all[j].Cells)
+				off += len(run[j-start].Cells)
 			}
-			off += min(max(pos.x, 0), len(all[abs].Cells))
+			off += min(max(pos.x, 0), len(run[abs-start].Cells))
 			if total > 0 && off >= total {
 				off = total - 1
 			}
@@ -142,7 +191,6 @@ func (s *Screen) reflowPrimary(cols, rows int, live, saved reflowCursor, extra [
 		// Trailing default blanks are padding, not content. Keep them only
 		// when a remapped position sits in the padding so its logical
 		// position survives; content after the positions always wins.
-		run := all[start : end+1]
 		trimmed := reflowTrimBlanks(run)
 		maxOff := -1
 		for k := range anchors {

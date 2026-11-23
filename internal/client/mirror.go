@@ -4,6 +4,7 @@
 package client
 
 import (
+	"github.com/kiltum/term/internal/protocol"
 	"github.com/kiltum/term/internal/search"
 	"github.com/kiltum/term/internal/selection"
 	"github.com/kiltum/term/vt"
@@ -82,6 +83,8 @@ type Mirror struct {
 	historyWrap map[int]bool
 	text        map[uint32]string
 	links       map[uint32]vt.Hyperlink
+	textBytes   int
+	linkBytes   int
 
 	generation     uint64
 	cursor         CursorState
@@ -132,6 +135,8 @@ func (m *Mirror) Reset(cols, rows int) {
 	m.historyWrap = make(map[int]bool)
 	clear(m.text)
 	clear(m.links)
+	m.textBytes = 0
+	m.linkBytes = 0
 }
 
 // SetVisible replaces the visible grid and scrollback metadata. Rows may have
@@ -142,6 +147,12 @@ func (m *Mirror) SetVisible(scrollback int, rows [][]vt.Cell, wrapped []bool) {
 		scrollback = 0
 	}
 	m.scrollback = scrollback
+	for doc := range m.history {
+		if doc >= scrollback {
+			delete(m.history, doc)
+			delete(m.historyWrap, doc)
+		}
+	}
 	if len(rows) != m.rows {
 		m.visible = make([][]vt.Cell, m.rows)
 		m.visibleWrap = make([]bool, m.rows)
@@ -193,21 +204,42 @@ func (m *Mirror) ClearHistory() {
 	clear(m.historyWrap)
 }
 
-// AddClusters merges decoded grapheme-cluster strings into the mirror.
+// AddClusters merges decoded grapheme-cluster strings into the mirror. The
+// table keeps the vt limits: a frame that exceeds them drops the excess instead
+// of growing without bound.
 func (m *Mirror) AddClusters(clusters map[uint32]string) {
 	for id, text := range clusters {
-		if id != 0 && text != "" {
-			m.text[id] = text
+		if id == 0 || text == "" || len(text) > protocol.MaxClusterStringLen {
+			continue
 		}
+		old, exists := m.text[id]
+		if !exists && len(m.text) >= protocol.MaxClusters {
+			continue
+		}
+		if m.textBytes-len(old)+len(text) > protocol.MaxClusterTableBytes {
+			continue
+		}
+		m.textBytes += len(text) - len(old)
+		m.text[id] = text
 	}
 }
 
-// AddLinks merges hyperlink table entries into the mirror.
+// AddLinks merges hyperlink table entries into the mirror under the same
+// per-table caps as the vt link table.
 func (m *Mirror) AddLinks(links map[uint32]vt.Hyperlink) {
 	for id, link := range links {
-		if id != 0 {
-			m.links[id] = link
+		if id == 0 || len(link.URI) > protocol.MaxLinkURILen || len(link.Params) > protocol.MaxLinkParamsLen {
+			continue
 		}
+		old, exists := m.links[id]
+		if !exists && len(m.links) >= protocol.MaxLinks {
+			continue
+		}
+		if m.linkBytes-len(old.URI)-len(old.Params)+len(link.URI)+len(link.Params) > protocol.MaxLinkTableBytes {
+			continue
+		}
+		m.linkBytes += len(link.URI) + len(link.Params) - len(old.URI) - len(old.Params)
+		m.links[id] = link
 	}
 }
 

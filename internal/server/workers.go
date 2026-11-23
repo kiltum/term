@@ -1,7 +1,9 @@
 package server
 
 import (
+	"errors"
 	"log/slog"
+	"os"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -24,18 +26,34 @@ type workerSlot struct {
 	worker Worker
 	stop   chan struct{}
 	once   sync.Once
+	// pid is the pane's shell child, used for OS-level cwd inheritance.
+	pid int
 
 	// Handoff state. quiesceAck/adoptAck are buffered one-shot signals from
 	// the reader; paused stops the reader before another core adopts the
-	// worker's descriptor.
+	// worker's descriptor. readParked records that the reader was actually
+	// parked (its read deadline was set), so an aborted handoff knows whether
+	// the reader exited or must be restarted.
 	featureMu     sync.Mutex
 	features      map[string]uint16
 	paused        atomic.Bool
+	readParked    atomic.Bool
+	readerMu      sync.Mutex
+	readerActive  bool
+	restartOnExit bool
 	quiesceAck    chan uint64
 	adoptAck      chan uint64
 	readDone      chan struct{}
 	lastPong      atomic.Int64
 	heartbeatOnce sync.Once
+}
+
+// readDoneChan returns the current reader-done channel under readerMu, so a
+// handoff can wait on it while a reader restart replaces the field.
+func (slot *workerSlot) readDoneChan() <-chan struct{} {
+	slot.readerMu.Lock()
+	defer slot.readerMu.Unlock()
+	return slot.readDone
 }
 
 // startWorker spawns and initializes a pane worker. A nil factory leaves the
@@ -94,16 +112,45 @@ func (s *Server) startWorker(pane core.PaneID, grid protocol.GridSize, cell prot
 			})
 		}
 	}
+	slot.readerMu.Lock()
+	slot.readerActive = true
+	slot.readerMu.Unlock()
 	go s.readWorker(slot)
+	// A delete or close that raced this spawn has already removed the pane;
+	// the fresh worker must not outlive it.
+	if _, ok := s.ws.Pane(pane); !ok {
+		s.stopWorker(pane)
+		return core.ErrPaneNotFound
+	}
 	return nil
 }
 
 func (s *Server) readWorker(slot *workerSlot) {
-	defer s.workerWG.Done()
-	defer close(slot.readDone)
+	parked := false
 	defer func() {
-		if !slot.paused.Load() {
+		slot.readerMu.Lock()
+		slot.readerActive = false
+		close(slot.readDone)
+		restart := slot.restartOnExit
+		slot.restartOnExit = false
+		select {
+		case <-slot.stop:
+			// The pane is shutting down; never respawn a reader over it.
+			restart = false
+		default:
+		}
+		if restart {
+			slot.readerActive = true
+			slot.readDone = make(chan struct{})
+			s.workerWG.Add(1)
+		}
+		slot.readerMu.Unlock()
+		if !parked && !slot.paused.Load() {
 			s.removeWorker(slot.pane)
+		}
+		s.workerWG.Done()
+		if restart {
+			go s.readWorker(slot)
 		}
 	}()
 	for {
@@ -112,6 +159,7 @@ func (s *Server) readWorker(slot *workerSlot) {
 			return
 		case <-slot.worker.Done():
 			if slot.paused.Load() {
+				parked = true
 				return
 			}
 			s.paneCrashed(slot.pane, "worker exited")
@@ -120,8 +168,11 @@ func (s *Server) readWorker(slot *workerSlot) {
 		}
 		msg, err := slot.worker.Recv()
 		if err != nil {
-			if slot.paused.Load() {
+			// A read deadline is the handoff's pause signal: it is not a dead
+			// worker, even if the abort already cleared paused.
+			if slot.paused.Load() || errors.Is(err, os.ErrDeadlineExceeded) {
 				// The handoff stopped this reader; the slot stays.
+				parked = true
 				return
 			}
 			select {
@@ -136,6 +187,9 @@ func (s *Server) readWorker(slot *workerSlot) {
 		switch m := msg.(type) {
 		case *protocol.WorkerReady:
 			slot.setFeatures(m.Features)
+			s.mu.Lock()
+			slot.pid = int(m.PID)
+			s.mu.Unlock()
 			if slot.supports(protocol.FeatureCoreHandoff) {
 				s.startHeartbeat(slot)
 			}
@@ -312,6 +366,7 @@ func (s *Server) removeWorker(pane core.PaneID) {
 	delete(s.program, pane)
 	delete(s.programSeq, pane)
 	delete(s.paneMeta, pane)
+	delete(s.cwdText, pane)
 	for id, wait := range s.policyWait {
 		if wait.pane == pane {
 			delete(s.policyWait, id)
@@ -447,7 +502,17 @@ func (s *Server) sessionHasClientsForPane(pane core.PaneID) bool {
 		return false
 	}
 	sess, ok := s.ws.Session(info.SessionID)
-	return ok && len(sess.Clients) > 0
+	if !ok {
+		return false
+	}
+	// Transfer-only attachments receive no snapshots or damage; counting them
+	// would subscribe them to a stream their queue cannot drain.
+	for _, c := range sess.Clients {
+		if c.Mode != core.AttachTransfer {
+			return true
+		}
+	}
+	return false
 }
 
 func panesOfSession(s *Server, sid protocol.SessionID) []core.PaneID {
@@ -538,7 +603,9 @@ func (s *Server) controllerForPane(pane core.PaneID) *clientConn {
 	defer s.mu.Unlock()
 	for _, c := range s.conns {
 		_, coreID, mode := c.attachment()
-		if coreID == sess.Controller && mode == protocol.AttachController {
+		// Any resize-capable mode may be the workspace primary; a promoted
+		// client keeps its protocol mode when it was interactive.
+		if coreID == sess.Controller && mode.Resize() {
 			return c
 		}
 	}

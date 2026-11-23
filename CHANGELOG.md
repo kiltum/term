@@ -6,6 +6,40 @@ candidates tagged `-rc.N`.
 
 ## [Unreleased]
 
+## [1.1.1] - 2026-11-23
+
+### Added
+
+- `cmd+1` … `cmd+9` select the corresponding tab; `cmd+0` remains font reset.
+- New windows, tabs and splits inherit the focused pane's shell directory from
+  the child process (libproc on macOS, `/proc` on Linux), with OSC 7 as the
+  fallback. Hostname-qualified `file://<host>/...` reports now normalize too.
+- Font selection: `term -list-fonts [-cyrillic|-hebrew|-greek|-arabic|-devanagari|-thai]`
+  lists installed monospaced families whose regular face covers the requested
+  script completely, with `-script`, `-chars`, `-v` and `-json` for details.
+  No filter lists every monospaced family.
+
+### Fixed
+
+- A clipboard or policy decision that races a reconnect no longer calls a nil
+  connection and crashes the UI, and the window manager counts a window that is
+  still being created so the process cannot exit before it registers.
+- Core handoff pauses command handling for its critical window, rolls back
+  paused workers when adoption aborts, and bounds adoption so a failed takeover
+  resumes the old core instead of leaving a frozen pane.
+- `term ctl` and MCP resize/close now wait for the core's reply and report a
+  failure instead of silently succeeding; a graceful close drains queued
+  messages, and downloads reject data past the advertised size.
+- File transfer only accepts an OSC 7 path (or an absolute session root) as its
+  root, refuses to follow symlinks out of the session directory, and no longer
+  subscribes transfer-only attachments to pane damage.
+- Linux packaging: `UI=0` never emits a UI package even when a stale Linux
+  binary exists, and a pre-release or dirty version uses `~` in the release
+  segment so it sorts below the final package.
+- TUI: changed rows are erased before drawing, a split escape sequence spanning
+  reads no longer leaks text, Ctrl combinations without bytes do not fall back
+  to typed text, and AltGr-composed characters send only the composed text.
+
 ## [1.1.0] - 2026-11-23
 
 ### Added

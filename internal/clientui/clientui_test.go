@@ -1,21 +1,26 @@
 package clientui
 
 import (
+	"bytes"
 	"errors"
+	"fmt"
 	"image"
 	"io"
 	"net"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 	"unicode/utf8"
 
 	"github.com/kiltum/term/internal/selection"
 
+	"gioui.org/f32"
 	"gioui.org/io/event"
 	gioinput "gioui.org/io/input"
 	"gioui.org/io/key"
+	"gioui.org/io/pointer"
 	"gioui.org/layout"
 	"gioui.org/op"
 
@@ -456,6 +461,15 @@ func TestRunActionTabAndPaneFocus(t *testing.T) {
 	}
 
 	fake.sent = nil
+	st.runAction(gtx, keybind.ActionSelectTab1)
+	if len(fake.sent) != 1 {
+		t.Fatalf("select-tab-1 sent %d messages, want 1", len(fake.sent))
+	}
+	if got, ok := fake.sent[0].(*protocol.SetActiveTab); !ok || got.TabID != 10 {
+		t.Fatalf("select-tab-1 sent %#v, want active tab 10", fake.sent[0])
+	}
+
+	fake.sent = nil
 	st.runAction(gtx, keybind.ActionFocusRight)
 	// The active pane is 101 (right); there is no pane further right.
 	if len(fake.sent) != 0 {
@@ -468,6 +482,88 @@ func TestRunActionTabAndPaneFocus(t *testing.T) {
 	}
 	if got, ok := fake.sent[0].(*protocol.SetActivePane); !ok || got.PaneID != 100 {
 		t.Fatalf("next-pane sent %#v, want active pane 100", fake.sent[0])
+	}
+}
+
+func TestClientFeaturesIncludeSessionConfig(t *testing.T) {
+	found := false
+	for _, f := range clientFeatures() {
+		if f.Name == protocol.FeatureSessionConfig && f.Version >= 1 {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("client must negotiate session-config to pass a new window's cwd")
+	}
+}
+
+func TestCreateAttachedPassesWorkingDirectory(t *testing.T) {
+	cli, srv := net.Pipe()
+	t.Cleanup(func() {
+		_ = cli.Close()
+		_ = srv.Close()
+	})
+	got := make(chan protocol.WorkerSessionConfig, 1)
+	errs := make(chan error, 1)
+	go func() {
+		r := protocol.NewReader(srv, protocol.DefaultLimits())
+		w := protocol.NewWriter(srv, protocol.DefaultLimits())
+		msg, err := r.ReadMessage()
+		if err != nil {
+			errs <- err
+			return
+		}
+		if _, ok := msg.(*protocol.Hello); !ok {
+			errs <- fmt.Errorf("first message = %T, want HELLO", msg)
+			return
+		}
+		if err := w.WriteMessage(&protocol.HelloOK{
+			Major: protocol.MajorVersion, Minor: protocol.MinorVersion,
+			Features: []protocol.Feature{{Name: protocol.FeatureSessionConfig, Version: 1}},
+			Limits:   protocol.DefaultLimits(), ClientID: 1,
+		}); err != nil {
+			errs <- err
+			return
+		}
+		msg, err = r.ReadMessage()
+		if err != nil {
+			errs <- err
+			return
+		}
+		ex, ok := msg.(*protocol.CreateSessionEx)
+		if !ok {
+			errs <- fmt.Errorf("second message = %T, want CREATE_SESSION_EX", msg)
+			return
+		}
+		got <- ex.Config
+		_ = w.WriteMessage(&protocol.Attached{SessionID: 7})
+	}()
+
+	hello := protocol.Hello{
+		Features: []protocol.Feature{{Name: protocol.FeatureSessionConfig, Version: 1}},
+		Grid:     protocol.GridSize{Cols: 80, Rows: 24},
+		CellPx:   protocol.CellSize{W: 8, H: 16},
+	}
+	conn, err := client.NewConn(cli, hello)
+	if err != nil {
+		t.Fatal(err)
+	}
+	attached, _, err := createAttached(conn, hello, "/tmp/project")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if attached.SessionID != 7 {
+		t.Fatalf("attached session = %d, want 7", attached.SessionID)
+	}
+	select {
+	case cfg := <-got:
+		if cfg.Dir != "/tmp/project" {
+			t.Fatalf("session dir = %q, want /tmp/project", cfg.Dir)
+		}
+	case err := <-errs:
+		t.Fatal(err)
+	case <-time.After(2 * time.Second):
+		t.Fatal("fake core did not receive CREATE_SESSION_EX")
 	}
 }
 
@@ -1209,4 +1305,266 @@ func TestReconnectReattaches(t *testing.T) {
 	}
 	st.close()
 	_ = srv.Close()
+}
+
+// TestClipboardDecisionWithoutConn pins that a clipboard decision that arrives
+// while no connection is attached (reconnect in progress) does not panic.
+func TestClipboardDecisionWithoutConn(t *testing.T) {
+	st := newClientState(nil, presentationOptions())
+	st.clipAskBusy = true
+	st.clipAsk <- clipboardDecision{request: 7, text: "x", allowed: true}
+	st.pollClipboardAsk()
+	if st.clipAskBusy {
+		t.Fatal("decision did not clear clipAskBusy")
+	}
+	// A policy request in the same state must also be harmless.
+	st.handlePolicyRequest(&protocol.PolicyRequest{
+		RequestID: 8,
+		Event:     protocol.PaneEvent{Kind: protocol.EventClipboard, Query: true},
+	})
+}
+
+// TestImageDecodeBudgetSpreadsFrames pins that a burst of large image events is
+// charged against a per-frame budget: the queue is not drained in one frame and
+// event order survives the deferral.
+func TestImageDecodeBudgetSpreadsFrames(t *testing.T) {
+	st := newClientState(&fakeConn{}, presentationOptions())
+	imageMsg := func(px int) protocol.Message {
+		return &protocol.Event{
+			PaneID: 1,
+			Event: protocol.PaneEvent{Kind: protocol.EventImage, Image: &protocol.ImagePayload{
+				Action: vt.ImagePut, Width: px, Height: 1, Cols: 1, Rows: 1, Format: "auto",
+			}},
+		}
+	}
+	const count = 5
+	const pixels = 3 << 20 // more than half of maxFrameImagePixels
+	for i := 0; i < count; i++ {
+		st.in <- imageMsg(pixels)
+	}
+	if st.processMessages() {
+		t.Fatal("processMessages asked to close")
+	}
+	if len(st.deferred) != 1 {
+		t.Fatalf("deferred = %d, want 1", len(st.deferred))
+	}
+	if remaining := len(st.in); remaining != count-2 {
+		t.Fatalf("queue after one frame = %d, want %d", remaining, count-2)
+	}
+	frames := 0
+	for len(st.deferred) > 0 || len(st.in) > 0 {
+		st.processMessages()
+		frames++
+		if frames > count+2 {
+			t.Fatal("image events were not drained across frames")
+		}
+	}
+	if frames == 0 {
+		t.Fatal("deferred image never ran")
+	}
+	// A single image larger than the budget still makes progress.
+	st.in <- imageMsg(64 << 20)
+	st.processMessages()
+	if len(st.in) != 0 || len(st.deferred) != 0 {
+		t.Fatal("an oversized single image starved the queue")
+	}
+}
+
+// TestOSCFontResolvesOffTheEventLoop pins that OSC 50 returns immediately and
+// only the newest family is applied when an older resolution finishes late.
+func TestOSCFontResolvesOffTheEventLoop(t *testing.T) {
+	started := make(chan struct{})
+	release := make(chan struct{})
+	var once sync.Once
+	resolve := func(family string) ([]byte, int, error) {
+		if family == "first" {
+			once.Do(func() { close(started) })
+			<-release
+		}
+		return []byte(family), 0, nil
+	}
+	st := newClientState(&fakeConn{}, presentation.Options{
+		FontSize:     14,
+		AllowOSCFont: true,
+		ResolveFont:  resolve,
+	})
+	defer st.close()
+	p := newPaneState(1, st.colors)
+	st.panes[1] = p
+
+	st.applyOSCFont(p, "first")
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("resolver never started")
+	}
+	// The frame handler already returned; queue a newer family while the first
+	// lookup is still blocked.
+	st.applyOSCFont(p, "latest")
+	close(release)
+
+	deadline := time.Now().Add(2 * time.Second)
+	for p.fontData == nil && time.Now().Before(deadline) {
+		st.pollFont()
+		time.Sleep(time.Millisecond)
+	}
+	if string(p.fontData) != "latest" {
+		t.Fatalf("applied font = %q, want the latest family", p.fontData)
+	}
+}
+
+// TestAnimationDelayFloor pins that gapless kitty animations cannot schedule
+// frames faster than the minimum interval.
+func TestAnimationDelayFloor(t *testing.T) {
+	gapless := &imageAnimation{frames: []animationFrame{{gap: -1}}, current: 0}
+	if d := gapless.delay(); d < minAnimationInterval {
+		t.Fatalf("gapless delay = %v, want >= %v", d, minAnimationInterval)
+	}
+	tiny := &imageAnimation{frames: []animationFrame{{gap: 1}}, current: 0}
+	if d := tiny.delay(); d < minAnimationInterval {
+		t.Fatalf("1ms delay = %v, want >= %v", d, minAnimationInterval)
+	}
+
+	now := time.Unix(100, 0)
+	pane := newPaneState(1, newClientState(&fakeConn{}, presentationOptions()).colors)
+	pane.images = []imagePlacement{{imageID: 1, src: image.NewNRGBA(image.Rect(0, 0, 1, 1))}}
+	pane.animations = map[uint32]*imageAnimation{
+		1: {play: 2, current: 0, frames: []animationFrame{{gap: -1}, {gap: -1}}},
+	}
+	var ops op.Ops
+	pane.tickAnimations(layout.Context{Ops: &ops, Now: now})
+	next := pane.animations[1].next
+	if next.IsZero() {
+		t.Fatal("gapless animation did not schedule a frame")
+	}
+	if d := next.Sub(now); d < minAnimationInterval {
+		t.Fatalf("scheduled in %v, want >= %v", d, minAnimationInterval)
+	}
+}
+
+// TestAltGrSendsOnlyComposedText pins that Ctrl+Alt plus a held EditEvent (a
+// Windows AltGr composition) sends the text without an encoded control chord.
+func TestAltGrSendsOnlyComposedText(t *testing.T) {
+	fake := &fakeConn{}
+	st := newClientState(fake, presentationOptions())
+	p := newPaneState(1, st.colors)
+	st.panes[1] = p
+	st.tabs = []*tabState{{id: 10, root: &paneNode{pane: p}, active: p}}
+
+	held := key.EditEvent{Text: "@"}
+	h := &held
+	var claim bool
+	st.handleKey(layout.Context{}, key.Event{
+		Name: "Q", State: key.Press,
+		Modifiers: key.ModCtrl | key.ModAlt,
+	}, &h, &claim)
+	if h != nil {
+		t.Fatal("held edit was not consumed")
+	}
+	if len(fake.sent) != 1 {
+		t.Fatalf("sent %#v, want just the composed text", fake.sent)
+	}
+	in, ok := fake.sent[0].(*protocol.PaneInput)
+	if !ok || string(in.Data) != "@" {
+		t.Fatalf("sent %#v, want PaneInput %q", fake.sent[0], "@")
+	}
+}
+
+// TestActivatePaneSyncsFocus pins that a shared-session pane switch reports
+// focus-out and focus-in to applications that enabled DECSET 1004.
+func TestActivatePaneSyncsFocus(t *testing.T) {
+	fake := &fakeConn{}
+	st := newClientState(fake, presentationOptions())
+	st.sharedSession = true
+	st.attachMode = protocol.AttachInteractive
+	st.applyTopology(sampleTabs()[:1], 10)
+	p100, p101 := st.panes[100], st.panes[101]
+	for _, p := range []*paneState{p100, p101} {
+		p.mirror.SetModes(vt.Modes{FocusEvents: true})
+	}
+	st.focused = true
+	st.syncFocus() // record the initial focus without reporting it
+	fake.sent = nil
+
+	st.activatePane(p100)
+	var got []string
+	for _, m := range fake.sent {
+		if in, ok := m.(*protocol.PaneInput); ok {
+			got = append(got, string(in.Data))
+		}
+	}
+	if len(got) != 2 || got[0] != "\x1b[O" || got[1] != "\x1b[I" {
+		t.Fatalf("focus reports = %q, want focus-out then focus-in", got)
+	}
+}
+
+// TestApplyFullClearsImages pins that a full snapshot replaces the document and
+// drops placements anchored in the old document coordinates.
+func TestApplyFullClearsImages(t *testing.T) {
+	p := newPaneState(1, newClientState(&fakeConn{}, presentationOptions()).colors)
+	put := rgbaEvent(vt.ImagePut)
+	put.ID, put.PlacementID = 5, 6
+	p.handleImageEvent(put)
+	virt := rgbaEvent(vt.ImageVirtual)
+	virt.ID, virt.PlacementID = 7, 8
+	p.handleImageEvent(virt)
+	if len(p.images) == 0 || len(p.animations) == 0 || len(p.virtual) == 0 {
+		t.Fatalf("setup: images=%d animations=%d virtual=%d", len(p.images), len(p.animations), len(p.virtual))
+	}
+	p.applyFull(protocol.PaneSnapshot{State: protocol.PaneState{Cols: 80, Rows: 24}})
+	if len(p.images) != 0 || len(p.animations) != 0 || len(p.virtual) != 0 {
+		t.Fatalf("snapshot kept images=%d animations=%d virtual=%d", len(p.images), len(p.animations), len(p.virtual))
+	}
+}
+
+// TestMouseReportsLiveRowWhenScrolled pins that mouse cells are reported in
+// live-screen coordinates while the viewport is scrolled back.
+func TestMouseReportsLiveRowWhenScrolled(t *testing.T) {
+	fake := &fakeConn{}
+	st := newClientState(fake, presentationOptions())
+	st.applyTopology(sampleTabs()[:1], 10)
+	p := st.panes[101]
+	p.rect = image.Rect(0, 0, 80*8, 24*16)
+	p.cellW, p.cellH = 8, 16
+	p.mirror.SetModes(vt.Modes{MouseMode: vt.MouseVT200, MouseEncoding: vt.MouseEncodingSGR})
+	p.scrollOffset = 2
+
+	pt := image.Pt(4, p.rect.Min.Y+2*p.cellH+4)
+	st.tag = new(int)
+	var ops op.Ops
+	st.handlePointer(layout.Context{Ops: &ops}, pointer.Event{
+		Kind:     pointer.Press,
+		Buttons:  pointer.ButtonTertiary,
+		Position: f32.Pt(float32(pt.X), float32(pt.Y)),
+	})
+	want := input.EncodeMouse(input.MouseEvent{
+		X: 0, Y: 0, Button: input.MouseMiddle, Action: input.MousePress,
+	}, p.mirror.Modes())
+	if len(fake.sent) == 0 {
+		t.Fatal("no mouse report sent")
+	}
+	in, ok := fake.sent[len(fake.sent)-1].(*protocol.PaneInput)
+	if !ok || !bytes.Equal(in.Data, want) {
+		t.Fatalf("mouse report = %#v, want %q", in, want)
+	}
+}
+
+// TestWindowManagerKeepsProcessAliveDuringDial pins that an in-flight
+// NewWindow dial keeps the manager from signalling process exit.
+func TestWindowManagerKeepsProcessAliveDuringDial(t *testing.T) {
+	m := &windowManager{done: make(chan struct{})}
+	m.dialing = 1
+	m.maybeDoneLocked()
+	select {
+	case <-m.done:
+		t.Fatal("process done closed while a dial was in flight")
+	default:
+	}
+	m.dialing = 0
+	m.maybeDoneLocked()
+	select {
+	case <-m.done:
+	default:
+		t.Fatal("process done did not close after the last dial")
+	}
 }

@@ -7,20 +7,24 @@ import (
 	"github.com/kiltum/term/internal/policy"
 )
 
-// safeText sanitizes one display field and shortens it.
+// safeText sanitizes one display field and shortens it. The truncation check
+// uses the sanitized text, not the raw input: stripping bidi and control runes
+// can leave fewer runes than maxRunes, and slicing the raw length would panic.
 func safeText(s string, maxRunes int) string {
+	if maxRunes < 1 {
+		maxRunes = 1
+	}
 	raw := strings.TrimSpace(s)
-	truncated := len([]rune(raw)) > maxRunes
-	clean := strings.TrimSpace(policy.SanitizeText(raw, maxRunes))
+	clean := strings.TrimSpace(policy.SanitizeText(raw, maxRunes+1))
 	if clean == "" {
 		return "-"
 	}
 	runes := []rune(clean)
-	if truncated {
-		if maxRunes <= 1 {
+	if len(runes) > maxRunes {
+		if maxRunes == 1 {
 			return "…"
 		}
-		runes = append(runes[:maxRunes-1], '…')
+		runes = append(runes[:maxRunes-1:maxRunes-1], '…')
 	}
 	return string(runes)
 }

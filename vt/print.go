@@ -320,7 +320,9 @@ func (s *Screen) tryExtendCluster(r rune) bool {
 	if x < 0 || x >= g.cols || line.Cells[x].Width == 0 {
 		return false
 	}
-	if newW == 2 && x+1 >= g.cols {
+	if newW == 2 && x+1 > s.right {
+		// A wide glyph may not cross the right margin (DECSLRM), not just the
+		// screen edge.
 		newW = 1
 	}
 
@@ -497,11 +499,100 @@ func (s *Screen) repeatLast(n int) {
 		s.repeatLastCell(r, n)
 		return
 	}
+	if w == 1 && s.modes.Insert {
+		s.repeatLastInsert(r, text, n)
+		return
+	}
+	if s.modes.Insert {
+		// A wide or clustered repetition still shifts the rest of its row per
+		// cell. Cap the total shift work so a huge grid cannot make one REP
+		// quadratic; normal grids stay far below the cap and keep xterm's full
+		// REP semantics.
+		const maxInsertShiftWork = 1 << 20
+		if limit := maxInsertShiftWork / max(s.cols, 1); n > limit {
+			n = limit
+		}
+	}
 	for i := 0; i < n; i++ {
 		if w == 0 {
 			return
 		}
 		s.placeText(r, text, w)
+	}
+}
+
+// repeatLastInsert repeats a single-width character with insert mode on. Each
+// inserted cell shifts the rest of the row, so filling a whole row at a time
+// keeps one REP sequence at O(rows*cols) instead of doing a per-cell row shift
+// (O(rows*cols^2)). Cursors outside the horizontal margins fall back to
+// placeText, where insertChars does not shift.
+func (s *Screen) repeatLastInsert(r rune, cluster string, n int) {
+	g := s.grid()
+	if g == nil {
+		return
+	}
+	var clusterID uint32
+	if cluster != "" {
+		clusterID = s.clusters.intern(cluster)
+	}
+	cell := Cell{
+		Rune:      r,
+		Width:     1,
+		Attr:      s.pen.Attr,
+		Underline: s.pen.Underline,
+		FG:        s.pen.FG,
+		BG:        s.pen.BG,
+		UL:        s.pen.UL,
+		Cluster:   clusterID,
+		Link:      s.currentLink,
+	}
+	lastX, lastY := -1, -1
+	for n > 0 {
+		if s.cursor.pendingWrap {
+			s.cursor.pendingWrap = false
+			if s.modes.AutoWrap {
+				s.markLineWrapped(s.cursor.y)
+				s.cursor.x = s.left
+				s.lineFeed()
+			} else {
+				s.cursor.x = s.right
+			}
+		}
+		y := s.cursor.y
+		if y < 0 || y >= g.rows {
+			return
+		}
+		x := s.cursor.x
+		if x < 0 {
+			x = 0
+		}
+		if x >= g.cols {
+			x = g.cols - 1
+		}
+		if s.cursor.x < s.left || s.cursor.x > s.right {
+			s.placeText(r, cluster, 1)
+			n--
+			lastX, lastY = x, y
+			continue
+		}
+		k := min(n, s.right-x+1)
+		s.insertChars(k)
+		line := &g.lines[y]
+		for i := x; i < x+k; i++ {
+			line.Cells[i] = cell
+		}
+		s.markRow(y)
+		s.cursor.x = x + k
+		if s.cursor.x > s.right {
+			s.cursor.x = s.right
+			s.cursor.pendingWrap = true
+		}
+		n -= k
+		lastX, lastY = x+k-1, y
+	}
+	if lastX >= 0 {
+		s.pending = pendingCluster{valid: true, x: lastX, y: lastY, r: r, cluster: cluster, width: 1}
+		s.suppressRevWrap = false
 	}
 }
 

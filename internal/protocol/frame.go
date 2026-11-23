@@ -446,12 +446,13 @@ type Writer struct {
 	mu       sync.Mutex
 	w        io.Writer
 	maxFrame uint32
+	limits   Limits
 }
 
 // NewWriter returns a Writer that respects the peer's frame limit. A zero or
 // over-large limit is clamped to [MaxFrame].
 func NewWriter(w io.Writer, limits Limits) *Writer {
-	return &Writer{w: w, maxFrame: effectiveMaxFrame(limits.MaxFrame)}
+	return &Writer{w: w, maxFrame: effectiveMaxFrame(limits.MaxFrame), limits: limits}
 }
 
 // MaxFrame returns the frame limit this Writer enforces.
@@ -493,7 +494,8 @@ func EncodeFrame(messageType MessageType, payload []byte, maxFrame uint32) ([]by
 	return frame, nil
 }
 
-// WriteMessage encodes and writes a message.
+// WriteMessage encodes and writes a message. Payload caps the peer advertised
+// in its handshake limits are enforced before framing.
 func (w *Writer) WriteMessage(m Message) error {
 	if m == nil {
 		return ErrNilMessage
@@ -502,7 +504,42 @@ func (w *Writer) WriteMessage(m Message) error {
 	if err != nil {
 		return err
 	}
+	if err := w.checkPeerLimits(m, payload); err != nil {
+		return err
+	}
 	return w.WriteFrame(m.Type(), payload)
+}
+
+// checkPeerLimits rejects a message whose payload exceeds a cap the peer
+// advertised. MaxRowsPerFrame is advisory: snapshots, damage blocks and history
+// pages are not chunked by that value yet, so enforcing it would reject
+// legitimate large panes. It becomes enforceable once the sender chunks frames.
+func (w *Writer) checkPeerLimits(m Message, payload []byte) error {
+	if limit := w.limits.MaxSnapshotBytes; limit != 0 {
+		switch m.(type) {
+		case *PaneFull, *WorkerFull:
+			if uint64(len(payload)) > uint64(limit) {
+				return fmt.Errorf("%w: snapshot payload %d exceeds peer limit %d", ErrFrameTooLarge, len(payload), limit)
+			}
+		}
+	}
+	if limit := w.limits.MaxImageBytes; limit != 0 {
+		var data []byte
+		switch msg := m.(type) {
+		case *Event:
+			if msg.Event.Image != nil {
+				data = msg.Event.Image.Data
+			}
+		case *WorkerEvent:
+			if msg.Event.Image != nil {
+				data = msg.Event.Image.Data
+			}
+		}
+		if uint64(len(data)) > uint64(limit) {
+			return fmt.Errorf("%w: image payload %d exceeds peer limit %d", ErrFrameTooLarge, len(data), limit)
+		}
+	}
+	return nil
 }
 
 // effectiveMaxFrame clamps a peer limit to the absolute frame cap.

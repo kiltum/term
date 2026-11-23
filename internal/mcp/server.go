@@ -67,9 +67,20 @@ func (s *Server) readyCore() error {
 }
 
 // sessionFor returns an attached session, attaching it on demand. A write
-// request needs the controller role; a read request attaches as an observer so
-// it never takes the keyboard from a UI window.
+// request needs an input-capable role; a read request attaches as an observer
+// so it never takes the keyboard from a UI window.
 func (s *Server) sessionFor(ctx context.Context, sid protocol.SessionID, write bool) (*control.Session, error) {
+	want := protocol.AttachObserver
+	if write {
+		want = protocol.AttachInput
+	}
+	return s.sessionForMode(ctx, sid, want)
+}
+
+// sessionForMode returns an attached session with at least the rights want
+// grants. An existing connection is replaced only when it cannot satisfy the
+// request (for example an observer reused for resize).
+func (s *Server) sessionForMode(ctx context.Context, sid protocol.SessionID, want protocol.AttachMode) (*control.Session, error) {
 	if sid == 0 {
 		return nil, fmt.Errorf("session_id is required")
 	}
@@ -78,14 +89,12 @@ func (s *Server) sessionFor(ctx context.Context, sid protocol.SessionID, write b
 	mgr := s.manager()
 	if sess, ok := mgr.Session(sid); ok {
 		closed, _ := sess.Closed()
-		if !closed && (!write || !sess.Observer()) {
-			// A controller can read as well as write; only a write through an
-			// observer connection needs a new attachment.
+		if !closed && sess.Satisfies(want) {
 			return sess, nil
 		}
 		_ = sess.Close()
 	}
-	return mgr.Attach(ctx, sid, !write)
+	return mgr.AttachMode(ctx, sid, want)
 }
 
 // --- helpers ---------------------------------------------------------------

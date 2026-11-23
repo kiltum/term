@@ -7,7 +7,7 @@
 | Unit | parser tokens, screen operations, reset policy, reflow, SGR/color math, OSC policy, image protocol parsing and caps | `vt/**/*_test.go` |
 | Golden screen | end-to-end behavior of byte scripts | `vt/testdata/golden/` |
 | Protocol contract | every v1 ID maps to an existing test | `vt/protocol_coverage_test.go` |
-| Fuzz | no panics/hangs, chunk-boundary independence, bounded replies/events | `vt`, `internal/themes`, `internal/search`, `internal/config` fuzz targets |
+| Fuzz | no panics/hangs, chunk-boundary independence, bounded replies/events | `vt`, `internal/protocol`, `internal/themes`, `internal/search`, `internal/config` fuzz targets |
 | Conformance | parity with xterm/vttest expectations | `vt/testdata/golden/conformance/` |
 | Integration | PTY, signals, resize, child lifecycle, kitty client round-trip | `internal/session/session_test.go`, `internal/session/kitty_test.go` |
 | Renderer | pixel colors, glyph presence, viewport, cursor blink and the unfocused hollow cursor, inline-image compositing and cache eviction/pruning, virtual-image fallback, OpenType ligature shaping | `internal/render/render_test.go`, `internal/render/ligature_test.go` |
@@ -21,7 +21,7 @@
 | Headless | core command helpers (shell/env/cwd/locale), shared ctl/list/mcp CLI, static no-cgo build | `internal/corecmd/*_test.go`, `internal/termcli/*_test.go`, `make linux` |
 | Inline images | placement decoding, delete/delete-all, document-row mapping, virtual sources, renderer compositing | `internal/clientui/image_test.go`, `internal/render/render_test.go` |
 | Protocol images | image event round-trip, payload validation and size caps | `internal/protocol/messages_test.go`, `internal/protocol/worker_test.go` |
-| Runtime state | atomic save/load, private permissions, malformed state, XDG path, cwd inheritance | `internal/state`, `internal/platform/cwd_test.go`, `cmd/term/state_test.go` |
+| Runtime state | atomic save/load, private permissions, malformed state, XDG path, cwd inheritance | `internal/state/state_test.go`, `internal/platform/cwd_test.go` |
 | Benchmarks | throughput, frame time and allocation regressions | `Benchmark*` |
 | Differential | agreement of `vt` with an independently written VT emulator | `tests/tuitest` (separate module) |
 
@@ -69,7 +69,7 @@
   `TestImagePlacementAndDocumentMapping`, `TestVirtualImage` and
   `TestImageClearOnDeleteAll` in `internal/clientui/image_test.go`;
   `TestParseSessionID` and `TestWriteSessionTable` in
-  `cmd/term/sessions_test.go`.
+  `internal/termcli/sessions_test.go`.
 - Program status (OSC 7501): `TestProgramStatusReportAndQuery`,
   `TestProgramStatusReplacesRecordAndIgnoresBadPairs`,
   `TestProgramStatusRecordsClearAndInheritance`,
@@ -182,6 +182,12 @@ Targets:
 - `FuzzSixel` — sixel DCS decoding respects the byte/pixel/dimension caps and
   the per-sequence work budget, and every emitted placement has valid
   dimensions and RGBA length.
+- `FuzzProgramStatus` (`vt`) — OSC 7501 reports and queries never panic, stay
+  within the record caps, and apply the documented lifetimes.
+- `FuzzDecodeMessage`, `FuzzDecodeClientMessage` and `FuzzDecodeWorkerMessage`
+  (`internal/protocol`) — client/worker message decoders reject truncated,
+  oversized or impossible-count payloads without panicking or allocating past
+  the remaining bytes.
 - `FuzzSniffContent` (`internal/themes`) — every kitty/TOML/YAML/plist parser,
   including binary-plist shared references and truncated input, must not panic
   or allocate without bound.
@@ -212,10 +218,12 @@ go test ./vt/... -run '^$' -fuzz FuzzParser -fuzztime 10m   # nightly
 
 `go test -fuzz` accepts one target per invocation, so CI runs the scheduled fuzz
 job as a matrix over `FuzzParser`, `FuzzOSC`, `FuzzDCS`, `FuzzAPC`,
-`FuzzSixel`, `FuzzSniffContent`, `FuzzParseContent`, `FuzzParseBplist`,
-`FuzzFind` and `FuzzDecode`. Each target registers its seeds inline with
-`f.Add`; there is no `testdata/fuzz` corpus. A crash is a bug: commit the
-minimized input as an inline seed together with the fix.
+`FuzzSixel`, `FuzzProgramStatus`, `FuzzDecodeMessage`,
+`FuzzDecodeClientMessage`, `FuzzDecodeWorkerMessage`, `FuzzSniffContent`,
+`FuzzParseContent`, `FuzzParseBplist`, `FuzzFind` and `FuzzDecode`. Each target
+registers its seeds inline with `f.Add`; there is no `testdata/fuzz` corpus. A
+crash is a bug: commit the minimized input as an inline seed together with the
+fix.
 
 ## Conformance
 
@@ -445,8 +453,8 @@ These are gates for M6; they are not part of the current v1 suite yet.
 ## Linux
 
 The full module is built, vetted and race-tested on Ubuntu in CI. Manual
-headless checks use Xvfb (`docs/LINUX.md`); the Linux desktop effects and
-packaging remain follow-ups.
+headless checks use Xvfb and package builds use nfpm (`docs/LINUX.md`); the
+remaining Linux desktop effects are follow-ups.
 
 ## CI
 
@@ -465,8 +473,10 @@ packaging remain follow-ups.
 - **lint** — golangci-lint v2 with the version pinned in the workflow (never
   `@latest`).
 - **fuzz** (weekly and manual) — a matrix over `FuzzParser`, `FuzzOSC`,
-  `FuzzDCS`, `FuzzAPC`, `FuzzSixel`, `FuzzSniffContent`, `FuzzParseContent`,
-  `FuzzParseBplist`, `FuzzFind` and `FuzzDecode`, 60 seconds each.
+  `FuzzDCS`, `FuzzAPC`, `FuzzSixel`, `FuzzProgramStatus`,
+  `FuzzDecodeMessage`, `FuzzDecodeClientMessage`, `FuzzDecodeWorkerMessage`,
+  `FuzzSniffContent`, `FuzzParseContent`, `FuzzParseBplist`, `FuzzFind` and
+  `FuzzDecode`, 60 seconds each.
 - **esctest2** and **vtdiff** (weekly and manual) — both sources are
   reproducible: esctest2 through the pinned submodule and tuitest through the
   vendored module. They are advisory lanes rather than per-PR gates.

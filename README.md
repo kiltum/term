@@ -25,8 +25,10 @@ A GPU-accelerated terminal emulator written in Go, targeting macOS first.
 > reattaching to a session that already has images is still pending. A local
 > client can attach to a remote core over SSH (`term attach --ssh host`); the
 > remote host only needs the static `term-headless` binary. The v1
-> in-process window has been removed; the core/client path is the only UI. Developer ID signing/notarization and Linux
-> packaging are paused. See [docs/ROADMAP.md](docs/ROADMAP.md).
+> in-process window has been removed; the core/client path is the only UI. Linux
+> ships static `term-headless` binaries and `.deb`/`.rpm` packages (the Gio UI
+> package is built on a Linux host). Developer ID signing/notarization remains
+> paused. See [docs/ROADMAP.md](docs/ROADMAP.md).
 
 ## Goals
 
@@ -45,7 +47,8 @@ A GPU-accelerated terminal emulator written in Go, targeting macOS first.
 - macOS 13+ (Apple silicon or Intel) with the Xcode command-line tools (cgo)
 - Linux with a C toolchain and X11/Wayland/EGL development packages; see
   [docs/LINUX.md](docs/LINUX.md). The core, workers, control plane, MCP server
-  and Gio client build and run; Linux packaging is not done yet.
+  and Gio client build and run, and `.deb`/`.rpm` packages ship for
+  `term-headless` and the Gio UI.
 - For the full `make` (format, lint, test, build): the pinned golangci-lint,
   gofumpt, goimports and benchstat, installed once with `make tools`.
 
@@ -60,6 +63,7 @@ make run                # login shell
 ./bin/term -e 'vim'     # arbitrary command
 ./bin/term -font-size 16
 ./bin/term -theme 'Rose Pine Moon'   # this run only; see -list-themes
+./bin/term -list-fonts -cyrillic     # monospaced fonts with Cyrillic glyphs
 ./bin/term -config ./config.example.toml
 ./bin/term icat picture.png   # inline image viewer
 ./bin/term ls                 # list live sessions with their ids
@@ -238,7 +242,13 @@ against the config file's directory.
 Settings cover:
 
 - **Fonts** — `font-family` (installed family), `font-file`/`font-index` for a
-  `.ttf`/`.otf`/`.ttc`/`.otc`, `font-size`, `line-height`. Monospaced fonts are
+  `.ttf`/`.otf`/`.ttc`/`.otc`, `font-size`, `line-height`. `term -list-fonts`
+  lists monospaced families; add `-cyrillic`, `-hebrew`, `-greek`, `-arabic`,
+  `-devanagari` or `-thai` (or `-script name`, `-chars "..."`; add `-any` to
+  match any requested script instead of all) to keep only
+  families whose regular face covers the sample completely. For example,
+  `Courier` has no Cyrillic and is omitted, while `Courier New` is listed.
+  `-v` shows styles, path and coverage; `-json` is machine-readable. Monospaced fonts are
   recommended; empty keeps the embedded Go Mono.
 - **Themes** — `[theme] name` selects an embedded theme from the bundled
   Ghostty catalogue, for example `"Rose Pine Moon"`, `"Kanagawa Wave"` or
@@ -276,12 +286,16 @@ Settings cover:
   `font-increase = ["cmd+equal", "cmd+shift+plus"]`; `"none"` unbinds an
   action. Unknown keys or actions fail startup. The live theme preview is the
   `theme-menu` action (default `cmd+i`).
-- **Tabs and splits** — `cmd+t` opens a tab, `cmd+shift+left/right` cycle tabs,
+- **Tabs and splits** — `cmd+t` opens a tab, `cmd+1` … `cmd+9` select a tab
+  (`cmd+0` stays font reset), `cmd+shift+left/right` cycle tabs,
   `cmd+d` / `cmd+shift+d` split right/down, `cmd+[` / `cmd+]` cycle panes,
   `cmd+w` closes the focused pane (and the window when it was the last),
   `cmd+alt+arrows` moves focus in a direction, `cmd+alt+r` reloads the config
-  and `cmd+alt+w` closes the whole window. Drag a divider to resize splits; the tab strip scrolls with the wheel
-  when there are more tabs than fit.
+  and `cmd+alt+w` closes the whole window. A new window, tab or split starts in
+  the focused pane's shell directory (read from the child process, with OSC 7
+  as fallback), not in the home directory. Drag a
+  divider to resize splits; the tab strip scrolls with the wheel when there are
+  more tabs than fit.
 
 `-font-size`, `-theme` and `-config` override file values.
 

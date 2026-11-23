@@ -78,8 +78,17 @@ func (s *Server) serveHandoff(nc *net.UnixConn, r *protocol.Reader, w *protocol.
 		return
 	}
 	defer s.handoffActive.Store(false)
+	// Freeze command handling for the whole critical window. Handlers that are
+	// already running finish first; any new mutating message waits until the
+	// handoff succeeds (then the connection closes) or aborts (then it runs
+	// against the resumed workers).
+	s.handoffMu.Lock()
+	defer s.handoffMu.Unlock()
 
 	gen := s.nextGen.Add(1)
+	// ADR 0020 step 3: tell clients to reconnect before the workers stop
+	// writing frames.
+	s.broadcastHandoff()
 	paused, attempted, err := s.quiesceWorkers(gen)
 	if err != nil {
 		s.resumeAfterAbort(paused, attempted, gen)
@@ -188,7 +197,6 @@ func (s *Server) serveHandoff(nc *net.UnixConn, r *protocol.Reader, w *protocol.
 		return
 	}
 
-	s.broadcastHandoff()
 	s.finishHandoff()
 }
 
@@ -255,12 +263,15 @@ func (s *Server) quiesceWorkers(gen uint64) (paused, attempted []*workerSlot, er
 			return paused, attempted, fmt.Errorf("pane %d did not quiesce", slot.pane)
 		}
 		slot.paused.Store(true)
+		// Record the slot before the operations that can fail; an abort must
+		// clear the pause and restore reads even when the reader was not parked.
+		paused = append(paused, slot)
 		if err := hw.pauseReads(); err != nil {
 			return paused, attempted, fmt.Errorf("pane %d pause reads: %w", slot.pane, err)
 		}
-		paused = append(paused, slot)
+		slot.readParked.Store(true)
 		select {
-		case <-slot.readDone:
+		case <-slot.readDoneChan():
 		case <-time.After(time.Second):
 			return paused, attempted, fmt.Errorf("pane %d reader did not stop", slot.pane)
 		}
@@ -268,14 +279,21 @@ func (s *Server) quiesceWorkers(gen uint64) (paused, attempted []*workerSlot, er
 	return paused, attempted, nil
 }
 
+// readerResumeTimeout is how long an aborted handoff waits for a parked reader
+// to finish before concluding it is still alive.
+const readerResumeTimeout = time.Second
+
 // resumeAfterAbort restarts readers and resumes workers after a failed
 // handoff. Workers that acknowledged before the failure are included in
 // attempted even when their reader was not yet parked.
 func (s *Server) resumeAfterAbort(paused, attempted []*workerSlot, gen uint64) {
 	pausedSet := make(map[*workerSlot]bool, len(paused))
+	start := make([]*workerSlot, 0, len(paused))
 	for _, slot := range paused {
 		pausedSet[slot] = true
-		s.restartReader(slot)
+		if s.resumeSlot(slot) {
+			start = append(start, slot)
+		}
 	}
 	for _, slot := range attempted {
 		if pausedSet[slot] {
@@ -286,16 +304,35 @@ func (s *Server) resumeAfterAbort(paused, attempted []*workerSlot, gen uint64) {
 	for _, slot := range paused {
 		_ = slot.worker.Send(&protocol.WorkerResume{Generation: gen})
 	}
+	for _, slot := range start {
+		go s.readWorker(slot)
+	}
 }
 
-func (s *Server) restartReader(slot *workerSlot) {
+// resumeSlot clears a handoff pause. It reports whether the caller must start a
+// fresh reader; a reader that was never parked (or is still running) keeps
+// consuming the channel itself.
+func (s *Server) resumeSlot(slot *workerSlot) (start bool) {
 	slot.paused.Store(false)
 	if hw, ok := slot.worker.(handoffWorker); ok {
 		_ = hw.resumeReads()
 	}
+	if !slot.readParked.Swap(false) {
+		return false
+	}
+	slot.readerMu.Lock()
+	if slot.readerActive {
+		// The parked reader may still be unwinding. Let it restart itself on
+		// exit instead of racing a second Recv against it.
+		slot.restartOnExit = true
+		slot.readerMu.Unlock()
+		return false
+	}
+	slot.readerActive = true
 	slot.readDone = make(chan struct{})
 	s.workerWG.Add(1)
-	go s.readWorker(slot)
+	slot.readerMu.Unlock()
+	return true
 }
 
 // broadcastHandoff tells clients that understand HANDOFF to reconnect. Older
@@ -444,3 +481,20 @@ func (w *adoptedWorker) handoffFD() (int, error) {
 func (w *adoptedWorker) pauseReads() error { return w.conn.SetReadDeadline(time.Now()) }
 
 func (w *adoptedWorker) resumeReads() error { return w.conn.SetReadDeadline(time.Time{}) }
+
+// abandonAdopted gives up successfully created adopted workers without sending
+// WORKER_SHUTDOWN: the old core may still resume them. Pausing the slots keeps
+// their readers from reporting a crash, and waiting for readDone guarantees no
+// reader survives to compete with the old core for the descriptor.
+func abandonAdopted(slots []*workerSlot) {
+	for _, slot := range slots {
+		slot.paused.Store(true)
+		_ = slot.worker.Close()
+	}
+	for _, slot := range slots {
+		select {
+		case <-slot.readDoneChan():
+		case <-time.After(readerResumeTimeout):
+		}
+	}
+}

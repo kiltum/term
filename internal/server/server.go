@@ -19,6 +19,7 @@ import (
 
 	"github.com/kiltum/term/internal/core"
 	"github.com/kiltum/term/internal/policy"
+	"github.com/kiltum/term/internal/proccwd"
 	"github.com/kiltum/term/internal/protocol"
 	"github.com/kiltum/term/internal/transport"
 )
@@ -61,6 +62,13 @@ type Server struct {
 	done          chan struct{}
 	once          sync.Once
 	handoffActive atomic.Bool
+	// handoffMu serializes command handling against the handoff critical
+	// window. Handlers hold it for reading; a takeover holds it for writing
+	// from before quiescing workers until the handoff finishes or aborts.
+	handoffMu sync.RWMutex
+	// topoMu serializes topology changes that spawn or stop workers, so a
+	// create/split cannot register a worker after a delete snapshotted panes.
+	topoMu sync.Mutex
 
 	workers       map[core.PaneID]*workerSlot
 	workerWG      sync.WaitGroup
@@ -72,6 +80,10 @@ type Server struct {
 	program    map[core.PaneID]map[string]protocol.ProgramStatus
 	programSeq map[core.PaneID]uint64
 	paneMeta   map[core.PaneID]paneMeta
+	// cwdText keeps the sanitized display form of a pane's OSC 7 value. The
+	// workspace stores only a filesystem path (or empty), so remote-host URIs
+	// and other metadata-only values still appear in listings.
+	cwdText map[core.PaneID]string
 	// generation identifies this core epoch (random per Start).
 	generation uint64
 	// sessionConfigs holds the resolved worker config for every live session.
@@ -134,6 +146,7 @@ func Start(opts Options) (*Server, error) {
 		program:                make(map[core.PaneID]map[string]protocol.ProgramStatus),
 		programSeq:             make(map[core.PaneID]uint64),
 		paneMeta:               make(map[core.PaneID]paneMeta),
+		cwdText:                make(map[core.PaneID]string),
 		sessionConfigs:         make(map[core.SessionID]protocol.WorkerSessionConfig),
 		explicitSessionConfigs: make(map[core.SessionID]bool),
 		baselines:              make(map[core.SessionID]protocol.QueryBaseline),
@@ -309,7 +322,17 @@ func (s *Server) serveConn(nc *net.UnixConn) {
 			}
 			return
 		}
-		if err := c.handle(msg); err != nil {
+		// A mutating command must not interleave with the handoff critical
+		// window. Handlers take the read side; a takeover holds the write side
+		// from before quiescing until it finishes or aborts.
+		s.handoffMu.RLock()
+		if s.isClosed() {
+			s.handoffMu.RUnlock()
+			return
+		}
+		err = c.handle(msg)
+		s.handoffMu.RUnlock()
+		if err != nil {
 			if errors.Is(err, errCloseConn) {
 				return
 			}
@@ -321,6 +344,13 @@ func (s *Server) serveConn(nc *net.UnixConn) {
 			_ = c.send(&protocol.Error{Code: codeFor(err), Message: err.Error()})
 		}
 	}
+}
+
+// isClosed reports whether the core has shut down or handed off.
+func (s *Server) isClosed() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.closed
 }
 
 var (
@@ -488,6 +518,11 @@ func (s *Server) dropConn(c *clientConn) {
 	if coreID != 0 && sid != 0 {
 		if err := s.ws.DetachClient(coreID); err != nil {
 			slog.Debug("core detach client", "err", err)
+		} else {
+			// Shared sessions promote another resize-capable client to primary
+			// controller; its connection mode must follow or its input stays
+			// gated as interactive.
+			s.resyncSessionModes(sid)
 		}
 		// An explicit DETACH turns damage interest off; a dropped connection
 		// must do the same when it was the session's last client, or the
@@ -579,6 +614,11 @@ func (c *clientConn) handle(msg protocol.Message) error {
 		if _, err := c.ensureResizePane(m.PaneID); err != nil {
 			return err
 		}
+		// A bad grid would otherwise poison the shared minimum for every
+		// client attached to the session.
+		if m.Cols < 1 || m.Cols > protocol.MaxGridCols || m.Rows < 1 || m.Rows > protocol.MaxGridRows {
+			return &protocol.Error{Code: protocol.CodeBadRequest, Message: "pane size is out of range"}
+		}
 		c.setRequestedSize(m.PaneID, protocol.GridSize{Cols: m.Cols, Rows: m.Rows})
 		grid, ok := s.minRequestedSize(c.sessionID(), m.PaneID)
 		if !ok {
@@ -637,6 +677,8 @@ func (c *clientConn) createSessionEx(m *protocol.CreateSessionEx) error {
 // remembered so later tabs and splits in the same session match.
 func (c *clientConn) createSessionWith(name string, grid protocol.GridSize, cell protocol.CellSize, cfg *protocol.WorkerSessionConfig) error {
 	s := c.s
+	s.topoMu.Lock()
+	defer s.topoMu.Unlock()
 	if len(s.ws.Sessions()) >= protocol.MaxSessions {
 		return &protocol.Error{Code: protocol.CodeBadRequest, Message: "too many sessions"}
 	}
@@ -883,19 +925,23 @@ func (c *clientConn) detach() {
 	if coreID != 0 {
 		_ = c.s.ws.DetachClient(coreID)
 	}
+	c.setAttachment(0, 0, c.hello.AttachMode)
 	if sid != 0 {
 		// Only stop the damage stream when this was the session's last client;
 		// dropConn has the same guard. Dropping it unconditionally freezes
-		// every remaining window on stale rows.
+		// every remaining window on stale rows. A promoted controller also
+		// needs its connection mode updated.
+		c.s.resyncSessionModes(sid)
 		c.s.stopDamageIfLastClient(sid)
 	}
-	c.setAttachment(0, 0, c.hello.AttachMode)
 	if sid != 0 && len(sizes) > 0 {
 		c.s.resizeAfterDetach(sid, sizes)
 	}
 }
 
 func (c *clientConn) createTab(m *protocol.CreateTab) error {
+	c.s.topoMu.Lock()
+	defer c.s.topoMu.Unlock()
 	if err := c.ensureResizeSession(m.SessionID); err != nil {
 		return err
 	}
@@ -914,7 +960,7 @@ func (c *clientConn) createTab(m *protocol.CreateTab) error {
 	if err != nil {
 		return err
 	}
-	cfg := workerConfigWithCWD(c.s.workerConfigFor(sid), info.CWD)
+	cfg := workerConfigWithCWD(c.s.workerConfigFor(sid), c.s.paneCWD(info.ActivePane))
 	if err := c.s.startWorker(pid, c.hello.Grid, c.hello.CellPx, cfg); err != nil {
 		_, _ = c.s.ws.CloseTab(tid)
 		return err
@@ -923,6 +969,8 @@ func (c *clientConn) createTab(m *protocol.CreateTab) error {
 }
 
 func (c *clientConn) splitPane(m *protocol.SplitPane) error {
+	c.s.topoMu.Lock()
+	defer c.s.topoMu.Unlock()
 	info, err := c.ensureResizePane(m.PaneID)
 	if err != nil {
 		return err
@@ -942,7 +990,7 @@ func (c *clientConn) splitPane(m *protocol.SplitPane) error {
 	if err != nil {
 		return err
 	}
-	cfg := workerConfigWithCWD(c.s.workerConfigFor(info.SessionID), info.CWD)
+	cfg := workerConfigWithCWD(c.s.workerConfigFor(info.SessionID), c.s.paneCWD(info.ID))
 	if err := c.s.startWorker(pid, c.hello.Grid, c.hello.CellPx, cfg); err != nil {
 		_, _ = c.s.ws.ClosePane(pid)
 		return err
@@ -984,6 +1032,8 @@ func sessionNodes(info core.SessionInfo) int {
 }
 
 func (c *clientConn) closePane(m *protocol.ClosePane) error {
+	c.s.topoMu.Lock()
+	defer c.s.topoMu.Unlock()
 	info, err := c.ensureResizePane(m.PaneID)
 	if err != nil {
 		return err
@@ -1010,6 +1060,8 @@ func (c *clientConn) closePane(m *protocol.ClosePane) error {
 // negotiated because the one-controller rule otherwise forbids cross-session
 // action; same-UID clients could kill the worker processes directly anyway.
 func (c *clientConn) deleteSession(m *protocol.DeleteSession) error {
+	c.s.topoMu.Lock()
+	defer c.s.topoMu.Unlock()
 	if !c.allows(protocol.FeatureSessionDelete) {
 		return &protocol.Error{Code: protocol.CodeUnsupportedFeature, Message: "session-delete was not negotiated"}
 	}
@@ -1034,6 +1086,8 @@ func (c *clientConn) deleteSession(m *protocol.DeleteSession) error {
 }
 
 func (c *clientConn) closeTab(m *protocol.CloseTab) error {
+	c.s.topoMu.Lock()
+	defer c.s.topoMu.Unlock()
 	info, err := c.ensureResizeTab(m.TabID)
 	if err != nil {
 		return err
@@ -1057,10 +1111,40 @@ func (c *clientConn) closeTab(m *protocol.CloseTab) error {
 
 // sessionCWD returns the cached working directory of a session's active pane.
 func (s *Server) sessionCWD(sid core.SessionID) string {
-	if info, ok := s.ws.Session(sid); ok {
-		return info.CWD
+	info, ok := s.ws.Session(sid)
+	if !ok {
+		return ""
 	}
-	return ""
+	if cwd := s.paneCWD(info.ActivePane); cwd != "" {
+		return cwd
+	}
+	return info.CWD
+}
+
+// panePID returns the pane's shell child pid, or zero before READY.
+func (s *Server) panePID(pane core.PaneID) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if slot := s.workers[pane]; slot != nil {
+		return slot.pid
+	}
+	return 0
+}
+
+// paneCWD prefers the shell process's actual directory, then the last OSC 7
+// path known to the core. This keeps new tabs/splits working for shells that
+// do not emit OSC 7.
+func (s *Server) paneCWD(pane core.PaneID) string {
+	if pid := s.panePID(pane); pid > 0 {
+		if dir, err := proccwd.Get(pid); err == nil && filepath.IsAbs(dir) {
+			return dir
+		}
+	}
+	info, ok := s.ws.Pane(pane)
+	if !ok {
+		return ""
+	}
+	return info.CWD
 }
 
 // reportSessionDir hands a closed session's last directory to the launcher so
@@ -1079,6 +1163,15 @@ func (c *clientConn) setController(m *protocol.SetController) error {
 	if sid == 0 {
 		return core.ErrSessionNotFound
 	}
+	// Only the current controller may hand the role over; an interactive
+	// client must not be able to seize geometry from its peer.
+	info, ok := c.s.ws.Session(core.SessionID(sid))
+	if !ok {
+		return core.ErrSessionNotFound
+	}
+	if info.Controller != coreID {
+		return notController()
+	}
 	c.s.mu.Lock()
 	target := c.s.conns[m.ClientID]
 	c.s.mu.Unlock()
@@ -1092,13 +1185,35 @@ func (c *clientConn) setController(m *protocol.SetController) error {
 	if err := c.s.ws.SetController(core.SessionID(sid), targetCore); err != nil {
 		return err
 	}
-	// ensureController gates writes on the connection's attach mode, so the
-	// handoff must swap the modes on both connections too; the workspace
-	// records alone would leave the demoted client writing and the promoted
-	// one blocked.
-	c.setAttachment(sid, coreID, protocol.AttachObserver)
-	target.setAttachment(sid, targetCore, protocol.AttachController)
+	// Connection modes gate input and resize separately from the workspace
+	// attachment, so every attached connection is resynced: the new controller
+	// gets controller, the previous one observer, other interactive clients
+	// keep their mode.
+	c.s.resyncSessionModes(sid)
 	return nil
+}
+
+// resyncSessionModes maps the workspace attachment mode back onto the
+// connection mode for every client still attached to sid. The two enums share
+// their numeric order, so the cast is intentional.
+func (s *Server) resyncSessionModes(sid protocol.SessionID) {
+	s.mu.Lock()
+	conns := make([]*clientConn, 0, len(s.conns))
+	for _, c := range s.conns {
+		conns = append(conns, c)
+	}
+	s.mu.Unlock()
+	for _, c := range conns {
+		csid, coreID, _ := c.attachment()
+		if csid != sid || coreID == 0 {
+			continue
+		}
+		info, ok := s.ws.Client(coreID)
+		if !ok {
+			continue
+		}
+		c.setAttachment(sid, coreID, protocol.AttachMode(info.Mode))
+	}
 }
 
 func (c *clientConn) sessionID() protocol.SessionID {

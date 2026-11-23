@@ -15,7 +15,12 @@ import (
 	"golang.org/x/image/math/fixed"
 )
 
-const maxGlyphs = 4096
+const (
+	maxGlyphs = 4096
+	// maxGlyphMaskBytes bounds the rasterised glyph mask cache. Entry count
+	// alone is not enough: tall cells or wide clusters can make each mask big.
+	maxGlyphMaskBytes = 32 << 20
+)
 
 var (
 	fontOnce sync.Once
@@ -121,16 +126,7 @@ func (r *Renderer) drawGlyph(ch rune, text string, cells int, dst image.Rectangl
 			choice = r.faceForStyle(probe, bold, italic)
 		}
 		mask = r.rasterize(choice.face, text, ch, cells)
-		if len(r.glyphs) >= maxGlyphs {
-			if back := r.glyphLRU.Back(); back != nil {
-				old := back.Value.(glyphKey)
-				delete(r.glyphs, old)
-				delete(r.glyphElems, old)
-				r.glyphLRU.Remove(back)
-			}
-		}
-		r.glyphs[key] = mask
-		r.glyphElems[key] = r.glyphLRU.PushFront(key)
+		r.putGlyph(key, mask)
 	}
 
 	if alpha < 255 {
@@ -143,6 +139,33 @@ func (r *Renderer) drawGlyph(ch rune, text string, cells int, dst image.Rectangl
 		boldRect := image.Rect(rect.Min.X+1, rect.Min.Y, rect.Max.X+1, rect.Max.Y)
 		draw.DrawMask(r.img, boldRect, src, image.Point{}, mask, image.Point{}, draw.Over)
 	}
+}
+
+// putGlyph caches one rasterised mask, evicting least-recently-used entries
+// until the entry cap and byte budget hold. A mask larger than the whole budget
+// is not cached, so one pathological glyph cannot hold the cache at its limit.
+func (r *Renderer) putGlyph(key glyphKey, mask *image.Alpha) {
+	size := len(mask.Pix)
+	limit := r.glyphLimit
+	if limit <= 0 {
+		limit = maxGlyphMaskBytes
+	}
+	if size > limit {
+		return
+	}
+	for r.glyphLRU.Len() > 0 && (len(r.glyphs) >= maxGlyphs || r.glyphBytes+size > limit) {
+		back := r.glyphLRU.Back()
+		old := back.Value.(glyphKey)
+		if oldMask := r.glyphs[old]; oldMask != nil {
+			r.glyphBytes -= len(oldMask.Pix)
+		}
+		delete(r.glyphs, old)
+		delete(r.glyphElems, old)
+		r.glyphLRU.Remove(back)
+	}
+	r.glyphs[key] = mask
+	r.glyphElems[key] = r.glyphLRU.PushFront(key)
+	r.glyphBytes += size
 }
 
 // parseFallbackFonts parses the fallback chain at fontPx. It closes any faces

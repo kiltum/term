@@ -6,13 +6,15 @@ Checklist items land with their `docs/PROTOCOL.md` row and tests.
 ## Current priority
 
 macOS developer polish (M5) is complete and Linux builds, runs and passes its
-race suite from source. **M6 — the headless core/client architecture** is in
-progress: the protocol, core workspace, pane worker
-processes, server, client mirror and headless integration tests are in the
-tree. The remaining work is the Gio client cutover and feature parity.
-Developer ID signing/notarization and Linux packaging remain paused; unsigned
-macOS builds are the current distribution and Linux runs from source. The
-remaining M4 UX items stay in the backlog and do not block M6.
+race suite from source. **M6 — the headless core/client architecture** is the
+default path: the protocol, core workspace, pane worker processes, server,
+client mirror, Gio client and headless integration tests are in the tree, with
+shared sessions and graceful handoff shipped. Remaining M6 work is image replay
+for late attach, TUI reconnect across a handoff and optional extras.
+Linux `.deb`/`.rpm` packages ship for `term-headless` and the Gio UI (built on a
+Linux host). Developer ID signing/notarization remains paused; unsigned macOS
+builds are the current distribution. The remaining M4 UX items stay in the
+backlog and do not block M6.
 
 ## M0 — Foundations
 
@@ -225,15 +227,15 @@ Design documents:
   safety timeout.
 - [x] Tab-strip overflow: mouse-wheel scrolling, active-tab reveal and scrolled
   hit testing.
-- [ ] Core lifecycle: per-user socket, detached spawn, stale-socket recovery,
+- [x] Core lifecycle: per-user socket, detached spawn, stale-socket recovery,
   version handshake, auto-exit when no sessions remain.
-- [ ] Workspace model: sessions, tabs, split tree, ratios, active pane,
+- [x] Workspace model: sessions, tabs, split tree, ratios, active pane,
   running/exited/crashed states, close vs detach semantics.
-- [ ] Pane workers: PTY + `vt.Screen` + scrollback, full snapshots, damage
+- [x] Pane workers: PTY + `vt.Screen` + scrollback, full snapshots, damage
   coalescing, input/resize, worker crash reporting.
-- [ ] Client mirror: renderer/selection/search sources, modes, cursor,
-  explicit color/cursor overrides, link table, image replay.
-- [ ] Config split: core reads session/worker settings; client reads
+- [x] Client mirror: renderer/selection/search sources, modes, cursor,
+  explicit color/cursor overrides and the link table.
+- [x] Config split: core reads session/worker settings; client reads
   presentation/policy settings; live reload on both sides; no client config on
   the wire.
 - [x] Feature parity: tabs/splits, search, selection/copy, inline images,
@@ -245,8 +247,7 @@ Design documents:
   app-update protocol mismatch, policy timeout/cancel.
 - [ ] Performance and test gates: protocol golden/fuzz, detach/attach,
   two-client themes/fonts, race, throughput and memory budgets.
-- [ ] Cut over from in-process session ownership; remove the old path after
-  parity.
+- [x] Cut over from in-process session ownership; the old path is removed.
 
 **Exit:** closing the UI leaves shells and tabs running; relaunching reattaches;
 the last live pane ends its session and the core exits; no remote listener and

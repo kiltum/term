@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/kiltum/term/internal/core"
@@ -45,8 +46,13 @@ func (c *clientConn) filePut(m *protocol.FilePut) error {
 	if err != nil {
 		return c.fileFail(m.RequestID, err.Error())
 	}
-	if info, statErr := os.Stat(path); statErr == nil && info.IsDir() {
-		return c.fileFail(m.RequestID, "destination is a directory")
+	if info, statErr := os.Lstat(path); statErr == nil {
+		if info.Mode()&os.ModeSymlink != 0 {
+			return c.fileFail(m.RequestID, "destination is a symbolic link")
+		}
+		if info.IsDir() {
+			return c.fileFail(m.RequestID, "destination is a directory")
+		}
 	}
 	tmp, err := os.CreateTemp(filepath.Dir(path), ".term-upload-*")
 	if err != nil {
@@ -125,7 +131,9 @@ func (c *clientConn) fileGet(m *protocol.FileGet) error {
 	if err != nil {
 		return c.fileFail(m.RequestID, err.Error())
 	}
-	f, err := os.Open(path)
+	// O_NOFOLLOW keeps a symlinked final component from redirecting the read
+	// outside the session root.
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW, 0)
 	if err != nil {
 		return c.fileFail(m.RequestID, fmt.Sprintf("open: %v", err))
 	}
@@ -227,9 +235,10 @@ func (c *clientConn) readTransferAck(requestID uint64) (*protocol.FileAck, error
 	}
 }
 
-// resolveTransferPath resolves a transfer path against the session's last
-// reported working directory. Relative paths cannot escape it; absolute paths
-// are allowed (same-UID trust, explicit user input).
+// resolveTransferPath resolves a transfer path against the session's trusted
+// working directory. Relative paths cannot escape it, including through a
+// symlinked directory; absolute paths are allowed (same-UID trust, explicit
+// user input).
 func (s *Server) resolveTransferPath(sid protocol.SessionID, raw string) (string, error) {
 	if raw == "" {
 		return "", errors.New("empty path")
@@ -240,18 +249,38 @@ func (s *Server) resolveTransferPath(sid protocol.SessionID, raw string) (string
 	if filepath.IsAbs(raw) {
 		return filepath.Clean(raw), nil
 	}
-	base := s.sessionCWD(core.SessionID(sid))
+	base := s.transferRoot(core.SessionID(sid))
 	if base == "" {
-		base = s.workerConfigFor(core.SessionID(sid)).Dir
+		return "", errors.New("session has no trusted working directory; use an absolute path")
 	}
-	if base == "" {
-		return "", errors.New("session has no working directory; use an absolute path")
+	resolvedBase, err := filepath.EvalSymlinks(base)
+	if err != nil {
+		return "", fmt.Errorf("session working directory: %w", err)
 	}
-	base = filepath.Clean(base)
-	joined := filepath.Clean(filepath.Join(base, raw))
-	rel, err := filepath.Rel(base, joined)
+	joined := filepath.Clean(filepath.Join(resolvedBase, raw))
+	parent := filepath.Dir(joined)
+	// Resolve the target's parent so a symlinked directory inside the session
+	// root cannot point the write outside it.
+	resolvedParent, err := filepath.EvalSymlinks(parent)
+	if err != nil {
+		return "", fmt.Errorf("target directory: %w", err)
+	}
+	rel, err := filepath.Rel(resolvedBase, resolvedParent)
 	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
 		return "", errors.New("path escapes the session working directory")
 	}
-	return joined, nil
+	return filepath.Join(resolvedParent, filepath.Base(joined)), nil
+}
+
+// transferRoot returns the directory a relative transfer is confined to. The
+// resolved session config wins over the live cwd, which is only trusted when
+// it is an absolute path. A URI or relative OSC 7 value never becomes a root.
+func (s *Server) transferRoot(sid core.SessionID) string {
+	if dir := s.workerConfigFor(sid).Dir; dir != "" {
+		return dir
+	}
+	if cwd := s.sessionCWD(sid); filepath.IsAbs(cwd) {
+		return cwd
+	}
+	return ""
 }

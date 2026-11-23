@@ -17,6 +17,9 @@ const (
 	MaxPreviewCols = 160
 	// MaxPreviewRows is the largest preview sample height in rows.
 	MaxPreviewRows = 64
+	// minSessionMetaBytes adds the active pane, two empty strings and the
+	// preview presence byte to a session summary.
+	minSessionMetaBytes = minSessionSummaryBytes + 8 + 4 + 4 + 1
 )
 
 // ListSessionMeta requests session metadata. With non-zero Cols and Rows the
@@ -132,6 +135,9 @@ func DecodeSessionMetaList(payload []byte) (*SessionMetaList, error) {
 	}
 	if n > MaxSessions {
 		return nil, fmt.Errorf("%w: session count %d exceeds %d", ErrInvalidPayload, n, MaxSessions)
+	}
+	if n > (len(dec.b)-dec.off)/minSessionMetaBytes {
+		return nil, fmt.Errorf("%w: session count %d exceeds remaining bytes", ErrInvalidPayload, n)
 	}
 	m := &SessionMetaList{}
 	if n > 0 {

@@ -195,7 +195,8 @@ func (m *FileAck) Encode() ([]byte, error) {
 	return enc.bounded()
 }
 
-// DecodeFileAck decodes a FILE_ACK payload.
+// DecodeFileAck decodes a FILE_ACK payload. The SHA-256 field is fixed-length:
+// a peer that sends any other length is rejected rather than truncated.
 func DecodeFileAck(payload []byte) (*FileAck, error) {
 	dec := newDecBuf(payload)
 	m := &FileAck{
@@ -203,7 +204,14 @@ func DecodeFileAck(payload []byte) (*FileAck, error) {
 		Offset:    dec.u64(),
 		Done:      dec.boolean(),
 	}
-	copy(m.SHA256[:], dec.bytes())
+	sum := dec.bytes()
+	if dec.err != nil {
+		return nil, dec.err
+	}
+	if len(sum) != len(m.SHA256) {
+		return nil, fmt.Errorf("%w: FILE_ACK sha256 is %d bytes, want %d", ErrInvalidPayload, len(sum), len(m.SHA256))
+	}
+	copy(m.SHA256[:], sum)
 	m.Error = dec.name()
 	if dec.err != nil {
 		return nil, dec.err

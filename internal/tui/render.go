@@ -67,10 +67,14 @@ func (r *renderer) frame(m *client.Mirror, status string, termCols, termRows int
 			continue
 		}
 		fmt.Fprintf(&b, "\x1b[%d;1H", y+1)
+		// Reset the pen before erasing so a colored cell left by the previous
+		// frame cannot bleed into the cleared tail. The row is redrawn from
+		// column 1 with fresh SGR state.
+		b.WriteString("\x1b[0m\x1b[2K")
+		r.prevSGR = ""
 		if len(row) > 0 {
 			renderRow(&b, m, row, drawCols, colors, defaultFG, defaultBG, reverse, &r.prevSGR)
 		}
-		b.WriteString("\x1b[K")
 		r.prev[y] = append(r.prev[y][:0], row...)
 	}
 	b.WriteString("\x1b[0m")

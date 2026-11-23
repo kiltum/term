@@ -126,7 +126,7 @@ func (st *clientState) beginAttach(sid protocol.SessionID, create bool) {
 	st.invalidate()
 	opts := st.opts
 	go func() {
-		conn, attached, pending, err := dialAttach(st.connect, opts, sid, create, false)
+		conn, attached, pending, err := dialAttach(st.connect, opts, sid, create, false, "")
 		result := attachResult{conn: conn, attached: attached, pending: pending, err: err}
 		select {
 		case st.attachCh <- result:

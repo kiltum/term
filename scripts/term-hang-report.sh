@@ -156,8 +156,6 @@ rm -f "$report/binaries.txt"
 
 # --- Go stacks from diagnostic builds -------------------------------------
 
-stampfile="$work/before-signal"
-: >"$stampfile"
 signalled=""
 skipped=""
 for pid in $pids; do

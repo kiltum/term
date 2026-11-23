@@ -86,11 +86,19 @@ func (m *Mirror) SetOverrides(o vt.ColorOverrides) {
 }
 
 // SetScrollback updates retained-row metadata without replacing visible rows.
+// Cached pages outside the new limit are dropped so the mirror cannot retain
+// more history documents than the scrollback allows.
 func (m *Mirror) SetScrollback(n int) {
 	if n < 0 {
 		n = 0
 	}
 	m.scrollback = n
+	for doc := range m.history {
+		if doc >= n {
+			delete(m.history, doc)
+			delete(m.historyWrap, doc)
+		}
+	}
 }
 
 // ApplyHistory installs a scrollback page.

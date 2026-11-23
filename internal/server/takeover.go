@@ -63,6 +63,7 @@ func StartAdopted(opts Options, a Adopted) (*Server, error) {
 		program:                make(map[core.PaneID]map[string]protocol.ProgramStatus),
 		programSeq:             make(map[core.PaneID]uint64),
 		paneMeta:               make(map[core.PaneID]paneMeta),
+		cwdText:                make(map[core.PaneID]string),
 		sessionConfigs:         make(map[core.SessionID]protocol.WorkerSessionConfig),
 		explicitSessionConfigs: make(map[core.SessionID]bool),
 		baselines:              make(map[core.SessionID]protocol.QueryBaseline),
@@ -90,17 +91,29 @@ func StartAdopted(opts Options, a Adopted) (*Server, error) {
 		panes = append(panes, pane)
 	}
 	sort.Slice(panes, func(i, j int) bool { return panes[i] < panes[j] })
+	// One deadline bounds the whole adoption phase. It must stay below the old
+	// core's handoff ACK wait, or the old core may resume workers whose
+	// descriptors this core is still reading.
+	deadline := time.Now().Add(adoptionTimeout)
+	var adopted []*workerSlot
 	adoptFailed := func(err error) (*Server, error) {
+		abandonAdopted(adopted)
 		for pane, file := range a.Workers {
 			_ = file.Close()
 			delete(a.Workers, pane)
 		}
 		if a.Listener != nil {
+			// The old core still owns the socket path; never unlink it on a
+			// failed adoption.
+			a.Listener.SetUnlinkOnClose(false)
 			_ = a.Listener.Close()
 		}
 		return nil, err
 	}
 	for _, pane := range panes {
+		if time.Until(deadline) <= 0 {
+			return adoptFailed(fmt.Errorf("server: adoption deadline exceeded"))
+		}
 		file := a.Workers[pane]
 		w, werr := newAdoptedWorker(file)
 		if werr != nil {
@@ -115,9 +128,15 @@ func StartAdopted(opts Options, a Adopted) (*Server, error) {
 		// Adopted workers necessarily support handoff; their original READY
 		// was consumed by the old core.
 		slot.setFeatures([]protocol.Feature{{Name: protocol.FeatureCoreHandoff, Version: 1}})
+		s.mu.Lock()
 		s.workers[pane] = slot
+		s.mu.Unlock()
 		s.workerWG.Add(1)
+		slot.readerMu.Lock()
+		slot.readerActive = true
+		slot.readerMu.Unlock()
 		go s.readWorker(slot)
+		adopted = append(adopted, slot)
 		if err := w.Send(&protocol.WorkerAdopt{
 			Generation: a.WorkerGeneration,
 			Major:      protocol.MajorVersion,
@@ -127,18 +146,26 @@ func StartAdopted(opts Options, a Adopted) (*Server, error) {
 		}); err != nil {
 			return adoptFailed(fmt.Errorf("server: adopt pane %d: %w", pane, err))
 		}
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			return adoptFailed(fmt.Errorf("server: adoption deadline exceeded"))
+		}
 		select {
 		case got := <-slot.adoptAck:
 			if got != a.WorkerGeneration {
 				return adoptFailed(fmt.Errorf("server: pane %d adopted generation %d", pane, got))
 			}
-		case <-time.After(3 * time.Second):
+		case <-time.After(remaining):
 			return adoptFailed(fmt.Errorf("server: pane %d did not acknowledge adoption", pane))
 		}
 		s.startHeartbeat(slot)
 	}
 	return s, nil
 }
+
+// adoptionTimeout bounds the whole adoption phase. The old core waits
+// handoffTimeout (10s) for HANDOFF_ACK after sending the state.
+const adoptionTimeout = 5 * time.Second
 
 // Takeover connects to a live core, asks it to hand over its sessions and
 // returns the adopted server. The caller serves it and exits the old process
@@ -251,11 +278,32 @@ func Takeover(path string, opts Options) (*Server, error) {
 		return nil, err
 	}
 	if err := w.WriteMessage(&protocol.HandoffAck{}); err != nil {
-		_ = s.Close()
+		s.discardAdopted()
 		return nil, fmt.Errorf("takeover: ack: %w", err)
 	}
 	s.Serve()
 	return s, nil
+}
+
+// discardAdopted abandons a server built by StartAdopted when the handoff
+// cannot be completed. It must not send WORKER_SHUTDOWN: the old core still
+// owns the worker descriptors until it gives up on the ACK.
+func (s *Server) discardAdopted() {
+	s.mu.Lock()
+	slots := make([]*workerSlot, 0, len(s.workers))
+	for _, slot := range s.workers {
+		slots = append(slots, slot)
+	}
+	s.workers = map[core.PaneID]*workerSlot{}
+	s.closed = true
+	s.mu.Unlock()
+	abandonAdopted(slots)
+	if s.ln != nil {
+		// The inherited listener still belongs to the old core's socket path.
+		s.ln.SetUnlinkOnClose(false)
+		_ = s.ln.Close()
+	}
+	s.once.Do(func() { close(s.done) })
 }
 
 // readHandoffFrame reads one frame and the descriptors sent with it. The state

@@ -153,6 +153,12 @@ func (t *linkTable) intern(l Hyperlink) uint32 {
 		return 0
 	}
 	id := uint32(len(t.values) + 1)
+	// Clone before storing: the sanitized components are usually views into the
+	// OSC payload buffer, so keeping them would retain the whole (up to 1 MiB)
+	// sequence for the table's lifetime. Both the slice and the map key must
+	// own their bytes.
+	l.URI = strings.Clone(l.URI)
+	l.Params = strings.Clone(l.Params)
 	t.values = append(t.values, l)
 	t.index[l] = id
 	t.bytes += len(l.URI) + len(l.Params)

@@ -883,7 +883,16 @@ func (s *Screen) setAltScreen(on bool) {
 }
 
 func (s *Screen) clearAltScreen() {
-	s.alt = newGrid(s.cols, s.rows, s.eraseCell())
+	// Clear in place: repeated enter/leave cycles must not reallocate the
+	// backing grid and copy the cell storage each time.
+	blank := s.eraseCell()
+	if s.alt.cols != s.cols || s.alt.rows != s.rows {
+		s.alt = newGrid(s.cols, s.rows, blank)
+	} else {
+		for i := range s.alt.lines {
+			s.alt.lines[i] = resetLine(s.alt.lines[i].Cells, s.cols, blank)
+		}
+	}
 	s.markAllDirty()
 }
 

@@ -23,6 +23,14 @@ var ErrSlowConnection = errors.New("client: connection is not keeping up")
 // message per key or frame; a queue this deep means the peer stopped reading.
 const sendQueue = 256
 
+// flushMsg is a write barrier queued behind already-sent messages. The writer
+// closes ack after every earlier message reached the transport; it is never
+// encoded on the wire.
+type flushMsg struct{ ack chan struct{} }
+
+func (flushMsg) Type() protocol.MessageType { return protocol.MessageInvalid }
+func (flushMsg) Encode() ([]byte, error)    { return nil, nil }
+
 // Conn is a client's protocol connection to a core. It owns the handshake,
 // framing and negotiated feature set. Send enqueues to a writer goroutine, so
 // callers never block on the transport; Read is for the single reader.
@@ -104,7 +112,7 @@ func (c *Conn) handshake(hello protocol.Hello) error {
 		_ = d.SetDeadline(time.Now().Add(5 * time.Second))
 	}
 	c.w = protocol.NewWriter(c.conn, hello.Limits)
-	c.r = protocol.NewReader(c.conn, protocol.DefaultLimits())
+	c.r = protocol.NewReader(c.conn, hello.Limits)
 	if err := c.w.WriteMessage(&hello); err != nil {
 		return fmt.Errorf("client: send hello: %w", err)
 	}
@@ -187,7 +195,8 @@ func (c *Conn) Supports(name string) uint16 {
 // Send queues one protocol message for the writer goroutine. It never blocks
 // on the transport: a full queue means the peer stopped reading, so the
 // connection is closed and ErrSlowConnection returned. The reader reports the
-// resulting transport error. Messages queued before Close may be dropped.
+// resulting transport error. Messages queued before Close may be dropped; use
+// Drain before a graceful Close to flush them.
 func (c *Conn) Send(m protocol.Message) error {
 	c.mu.RLock()
 	if c.closed {
@@ -222,6 +231,37 @@ func (c *Conn) Send(m protocol.Message) error {
 	return ErrSlowConnection
 }
 
+// Drain waits until every message queued before the call has reached the
+// transport, or the timeout expires. It is the graceful-close helper: Close
+// itself stays immediate for error paths. Drain is safe to call repeatedly and
+// after Close, where it is a no-op.
+func (c *Conn) Drain(timeout time.Duration) error {
+	c.mu.RLock()
+	closed, out := c.closed, c.out
+	c.mu.RUnlock()
+	if closed || out == nil {
+		return nil
+	}
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	ack := make(chan struct{})
+	select {
+	case out <- flushMsg{ack: ack}:
+	case <-c.done:
+		return nil
+	case <-timer.C:
+		return errors.New("client: timed out draining the write queue")
+	}
+	select {
+	case <-ack:
+		return nil
+	case <-c.done:
+		return nil
+	case <-timer.C:
+		return errors.New("client: timed out draining the write queue")
+	}
+}
+
 // writeLoop is the only writer on the transport. Serializing here preserves
 // message order and keeps a slow peer from blocking the caller.
 func (c *Conn) writeLoop() {
@@ -230,6 +270,10 @@ func (c *Conn) writeLoop() {
 		case <-c.done:
 			return
 		case m := <-c.out:
+			if barrier, ok := m.(flushMsg); ok {
+				close(barrier.ack)
+				continue
+			}
 			c.mu.RLock()
 			closed, w := c.closed, c.w
 			c.mu.RUnlock()

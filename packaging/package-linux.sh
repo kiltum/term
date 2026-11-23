@@ -10,6 +10,8 @@
 #   VERSION COMMIT BUILD_DATE  build identity
 #   BIN_DIR                    directory holding linux-<arch>/term[-headless]
 #   OUT_DIR                    package output directory (default dist/linux)
+#   UI                         1 includes the Gio UI package when its binary
+#                              exists; 0 (default) builds headless packages only
 #   FORMATS                    "deb rpm" (default), or one of them
 #   LINUX_ARCHS                architectures to package (default "amd64 arm64")
 #   NFPM                       nfpm executable (default: PATH)
@@ -27,16 +29,19 @@ command -v "$NFPM" >/dev/null 2>&1 || {
 VERSION=${VERSION:-dev}
 BIN_DIR=${BIN_DIR:-bin}
 OUT_DIR=${OUT_DIR:-dist/linux}
+UI=${UI:-0}
 FORMATS=${FORMATS:-"deb rpm"}
 LINUX_ARCHS=${LINUX_ARCHS:-"amd64 arm64"}
 MAINTAINER=${MAINTAINER:-"Viacheslav Kaloshin <kiltum@kiltum.tech>"}
 HOMEPAGE=${HOMEPAGE:-"https://github.com/kiltum/term"}
 
 # Debian and RPM do not allow a dash in the upstream version; split the git
-# describe suffix into a release and use dots inside it.
+# describe suffix into a release and use dots inside it. A pre-release or dirty
+# suffix is prefixed with "~" so it sorts below the final release in Debian
+# (1.0.0-~rc.4 < 1.0.0-1), and RPM 4.10+ gives "~" the same ordering.
 v=${VERSION#v}
 case "$v" in
-	*-*) base=${v%%-*}; rel=${v#*-} ;;
+	*-*) base=${v%%-*}; rel="~${v#*-}" ;;
 	*) base=$v; rel=1 ;;
 esac
 [ -n "$base" ] || base=0.0.0
@@ -125,7 +130,7 @@ contents:
     dst: /usr/bin/term
     file_info:
       mode: 0755
-$(ui_contents "$arch")
+$(ui_contents)
 overrides:
   deb:
     depends:${deb_ui_depends}
@@ -193,7 +198,7 @@ for format in $FORMATS; do
 		fi
 
 		ui=${BIN_DIR}/linux-${arch}/term
-		if [ -f "$ui" ]; then
+		if [ "$UI" = 1 ] && [ -f "$ui" ]; then
 			config=${tmp}/term-${arch}.yaml
 			write_ui_config "$arch" >"$config"
 			if [ "$format" = rpm ]; then

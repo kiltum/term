@@ -661,7 +661,7 @@ func encodeEvent(ev keyEvent, modes vt.Modes) []byte {
 	if b := input.EncodeEvent(in, modes); len(b) > 0 {
 		return b
 	}
-	if in.Key == input.KeyRune {
+	if in.Key == input.KeyRune && in.Mods&(input.Ctrl|input.Alt) == 0 {
 		return input.EncodeText(string(in.Rune))
 	}
 	return nil

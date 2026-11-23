@@ -8,6 +8,11 @@ const (
 	topologySplit uint8 = 1
 )
 
+// minTopologyNodeBytes is the smallest node: kind, node id and pane id. A
+// decoder bounds a declared child count by the bytes that remain before
+// allocating a slice for it.
+const minTopologyNodeBytes = 1 + 8 + 8
+
 // appendTopologyNode encodes one node recursively. Split nodes must have a
 // non-zero NodeID and at least two children; leaves must have a non-zero PaneID
 // and no children.
@@ -102,6 +107,10 @@ func readTopologyNode(dec *decBuf, depth int, nodes *int) TopologyNode {
 		}
 		if count > MaxTopologyNodes {
 			dec.fail(fmt.Errorf("%w: split node with %d children", ErrInvalidPayload, count))
+			return TopologyNode{}
+		}
+		if count > (len(dec.b)-dec.off)/minTopologyNodeBytes {
+			dec.fail(fmt.Errorf("%w: split node with %d children exceeds remaining bytes", ErrInvalidPayload, count))
 			return TopologyNode{}
 		}
 		node.Children = make([]TopologyNode, 0, count)

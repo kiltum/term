@@ -663,6 +663,25 @@ func TestKittyPlaceholderInheritance(t *testing.T) {
 	}
 }
 
+// TestPlaceholderFinalizedByEscape pins the ESC boundary: a pending Unicode
+// placeholder must commit before an escape sequence moves the cursor, or the
+// deferred image id is written into the cell the cursor lands on later.
+func TestPlaceholderFinalizedByEscape(t *testing.T) {
+	tm := newTerm(10, 3)
+	const ph = "\U0010EEEE"
+	tm.write("\x1b[38;5;42m" + ph)
+	tm.write("\x1bM") // RI: scrolls the placeholder down one row
+	tm.write("\x1b8") // DECRC: back to the top row
+	tm.write("\x1bD") // IND: move down to print on the scrolled placeholder
+	tm.write("x")
+	if got := tm.s.CellAt(0, 0); got.Image != 0 {
+		t.Fatalf("top cell = %+v, want no ghost image", got)
+	}
+	if got := tm.s.CellAt(0, 1); got.Image != 0 || got.Rune != 'x' {
+		t.Fatalf("scrolled cell = %+v, want plain 'x'", got)
+	}
+}
+
 func TestKittyVirtualPlacementEvent(t *testing.T) {
 	tm := newTerm(10, 5)
 	pixel := base64.StdEncoding.EncodeToString([]byte{1, 2, 3, 4})

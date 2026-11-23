@@ -68,25 +68,29 @@ make dist                    # macOS zip + Linux packages together
 LINUX_ARCHS=amd64 make deb   # a single architecture
 ```
 
-Artifacts land in `dist/linux/`:
+Artifacts land in `dist/linux/` (a final release uses release `1`; an
+`-rc.N` or dirty build gets `~` so it sorts below the final, for example
+`term-headless_1.0.0-~rc.4_amd64.deb`):
 
 ```text
-term-headless_<version>_amd64.deb      term-headless-<version>.x86_64.rpm
-term_<version>_amd64.deb               term-<version>.x86_64.rpm
+term-headless_<version>-1_amd64.deb    term-headless-<version>-1.x86_64.rpm
+term_<version>-1_amd64.deb             term-<version>-1.x86_64.rpm
 ```
 
-Install on Debian/Ubuntu:
+Architecture names follow the binary: `amd64`/`x86_64` and `arm64`/`aarch64`.
+
+Install on Debian/Ubuntu (add `_arm64` instead of `_amd64` on arm64):
 
 ```sh
-sudo apt install ./term-headless_*.deb
-sudo apt install ./term_*.deb ./term-headless_*.deb   # desktop
+sudo apt install ./term-headless_*_amd64.deb
+sudo apt install ./term_*_amd64.deb ./term-headless_*_amd64.deb   # desktop
 ```
 
-On Fedora/openSUSE:
+On Fedora/openSUSE (use `aarch64` instead of `x86_64` on arm64):
 
 ```sh
-sudo dnf install ./term-headless-*.rpm
-sudo dnf install ./term-*.rpm ./term-headless-*.rpm
+sudo dnf install ./term-headless-*.x86_64.rpm
+sudo dnf install ./term-*.x86_64.rpm ./term-headless-*.x86_64.rpm
 ```
 
 The headless package is a single static `/usr/bin/term-headless` and has no
@@ -98,8 +102,11 @@ and hicolor icons, and depends on the X11/Wayland/EGL runtime libraries
 core, and the headless package is what a server host needs.
 
 The UI package is only built where `make linux-ui` can succeed: a Linux host
-with the development packages listed above. Cross-building cgo for Linux from
-macOS is not supported; build headless packages there with `UI=0`. Headless and remote workflows work without a display:
+with the development packages listed above. It is included only when `UI=1`
+and the Linux `term` binary exists; `UI=0` builds headless packages only, even
+if a stale UI binary happens to be present. Cross-building cgo for Linux from
+macOS is not supported; build headless packages there with `UI=0`. Headless and
+remote workflows work without a display:
 
 ```sh
 ./bin/term-headless ctl new --name build

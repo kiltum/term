@@ -123,3 +123,34 @@ func TestRenderWideGlyphAtClip(t *testing.T) {
 		t.Fatalf("clipped wide glyph was drawn: %q", out)
 	}
 }
+
+// TestRenderErasesRowBeforeDrawing pins that every changed row is reset and
+// erased before its cells are drawn, so a colored blank or a full-width last
+// cell cannot leave a stale pen or tail from the previous frame.
+func TestRenderErasesRowBeforeDrawing(t *testing.T) {
+	red := vt.RGBColor(255, 0, 0)
+	blank := vt.Cell{Rune: ' ', Width: 1, BG: red}
+	var r renderer
+	out := string(r.frame(mirrorWith([]vt.Cell{
+		{Rune: 'a', Width: 1},
+		blank,
+	}), "", 3, 1))
+	erase := strings.Index(out, "\x1b[0m\x1b[2K")
+	draw := strings.Index(out, "a")
+	if erase < 0 || draw < 0 || erase > draw {
+		t.Fatalf("row not reset/erased before drawing: %q", out)
+	}
+	if !strings.Contains(out, "48;2;255;0;0") {
+		t.Fatalf("colored trailing blank not drawn with its background: %q", out)
+	}
+	// A row ending in a wide glyph must be erased first, not topped up after
+	// the glyph where the pen may be stale.
+	out = string(r.frame(mirrorWith([]vt.Cell{
+		{Rune: 'a', Width: 1},
+		{Rune: '界', Width: 2},
+		{Width: 0},
+	}), "", 3, 1))
+	if strings.Index(out, "\x1b[0m\x1b[2K") > strings.Index(out, "界") {
+		t.Fatalf("wide last cell drawn before erase: %q", out)
+	}
+}

@@ -1,9 +1,14 @@
 package worker
 
 import (
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/kiltum/term/internal/proccwd"
 	"github.com/kiltum/term/internal/session"
 	"github.com/kiltum/term/vt"
 )
@@ -164,5 +169,72 @@ func TestProgramStatusProcessExitSendsClearedState(t *testing.T) {
 	f := p.TakeFrame(false)
 	if !f.ProgramChanged || len(f.Programs) != 0 {
 		t.Fatalf("process exit did not clear records: %+v", f.Programs)
+	}
+}
+
+// TestResizePixelsMetricsUnderTakeFrame races resizes against frame capture.
+// Both the cell metrics and the screen's cell size are written under the
+// session lock TakeFrame reads, so the race detector must stay quiet and the
+// last frame must report the new metrics.
+func TestResizePixelsMetricsUnderTakeFrame(t *testing.T) {
+	p := startPane(t, "sleep 2", 3)
+	stop := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+				_ = p.TakeFrame(false)
+			}
+		}
+	}()
+
+	var lastW, lastH int
+	for i := 0; i < 50; i++ {
+		cellW := 8 + i%5
+		cellH := 16
+		if err := p.ResizePixels(10, 3, 10*cellW, 3*cellH); err != nil {
+			t.Fatalf("resize %d: %v", i, err)
+		}
+		w, h := p.CellSize()
+		if w == 0 || h == 0 {
+			t.Fatalf("cell metrics were zero during resize %d", i)
+		}
+		lastW, lastH = cellW, cellH
+	}
+	close(stop)
+	wg.Wait()
+
+	f := p.TakeFrame(true)
+	if f.CellW != lastW || f.CellH != lastH {
+		t.Fatalf("frame metrics = %dx%d, want %dx%d", f.CellW, f.CellH, lastW, lastH)
+	}
+}
+
+func TestTakeFrameReportsShellProcessCWD(t *testing.T) {
+	if _, err := proccwd.Get(os.Getpid()); err != nil {
+		t.Skipf("process cwd unavailable: %v", err)
+	}
+	dir := t.TempDir()
+	want, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	quoted := "'" + strings.ReplaceAll(want, "'", "'\\''") + "'"
+	p := startPane(t, "cd "+quoted+" && sleep 5", 3)
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		f := p.TakeFrame(true)
+		if f.CWD == want {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("frame cwd = %q, want %q", f.CWD, want)
+		}
+		time.Sleep(300 * time.Millisecond)
 	}
 }

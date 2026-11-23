@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"golang.org/x/image/font/gofont/gomono"
+	"golang.org/x/image/font/sfnt"
 
 	"github.com/kiltum/term/internal/fonts"
 	"github.com/kiltum/term/internal/selection"
@@ -1660,5 +1661,97 @@ func TestBlockCursorOpaqueOverTransparentBackground(t *testing.T) {
 	// A neighboring untouched cell stays transparent.
 	if other := r.Image().RGBAAt(2*cw+cw/2, ch/2); other.A != 0 {
 		t.Fatalf("default cell alpha = %d, want 0", other.A)
+	}
+}
+
+// TestGlyphMaskByteBudget pins that the glyph mask cache evicts by bytes, not
+// just entry count, and refuses to cache a single oversized mask.
+func TestGlyphMaskByteBudget(t *testing.T) {
+	r, err := New(16)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+
+	r.glyphLimit = 1024
+	mask := image.NewAlpha(image.Rect(0, 0, 32, 16)) // 512 bytes
+	for i := 0; i < 8; i++ {
+		r.putGlyph(glyphKey{r: rune('a' + i)}, mask)
+	}
+	if r.glyphBytes > r.glyphLimit {
+		t.Fatalf("glyph bytes = %d, limit %d", r.glyphBytes, r.glyphLimit)
+	}
+	if len(r.glyphs) > 2 {
+		t.Fatalf("cached %d masks of 512 bytes in a 1024-byte budget", len(r.glyphs))
+	}
+
+	// A mask larger than the whole budget is drawn but not retained.
+	clear(r.glyphs)
+	clear(r.glyphElems)
+	r.glyphLRU.Init()
+	r.glyphBytes = 0
+	r.putGlyph(glyphKey{r: 'Z'}, image.NewAlpha(image.Rect(0, 0, 64, 64)))
+	if len(r.glyphs) != 0 || r.glyphBytes != 0 {
+		t.Fatalf("oversized glyph mask retained: entries=%d bytes=%d", len(r.glyphs), r.glyphBytes)
+	}
+}
+
+// TestLigatureMaskByteBudget pins that cached run masks are bounded by total
+// bytes, not only by entry count.
+func TestLigatureMaskByteBudget(t *testing.T) {
+	r, err := NewWithOptions(Options{FontPx: 16, Ligatures: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	if r.lig == nil {
+		t.Fatal("ligature state missing")
+	}
+	var buf sfnt.Buffer
+	gid, err := r.lig.sfnt.GlyphIndex(&buf, 'M')
+	if err != nil {
+		t.Fatal(err)
+	}
+	sr := shapedRun{glyphs: []ligatureGlyph{{gid: gid}}}
+
+	// No mask fits the budget: nothing is cached.
+	r.lig.maskLimit = 1
+	for i := 0; i < 4; i++ {
+		if r.ligatureMask(strings.Repeat("x", i+2), sr) == nil {
+			t.Fatalf("run %d produced no mask", i)
+		}
+	}
+	if len(r.lig.masks) != 0 || r.lig.maskBytes != 0 {
+		t.Fatalf("oversized run masks cached: entries=%d bytes=%d", len(r.lig.masks), r.lig.maskBytes)
+	}
+
+	// A budget fitting two masks keeps the total bounded.
+	r.lig.maskLimit = 2 * len(r.ligatureMask("yy", sr).Pix)
+	for i := 0; i < 6; i++ {
+		r.ligatureMask(strings.Repeat("a", i+2), sr)
+	}
+	if r.lig.maskBytes > r.lig.maskLimit {
+		t.Fatalf("ligature mask bytes = %d, limit %d", r.lig.maskBytes, r.lig.maskLimit)
+	}
+	if len(r.lig.masks) > 2 {
+		t.Fatalf("cached %d run masks over a two-mask budget", len(r.lig.masks))
+	}
+}
+
+// TestScaledImageNativeSourceNotCopied pins that a non-RGBA source already at
+// its display size is drawn directly, with no cached full-size copy.
+func TestScaledImageNativeSourceNotCopied(t *testing.T) {
+	r, err := New(16)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	src := image.NewNRGBA(image.Rect(0, 0, 4, 4))
+	got := r.scaledImage(Image{ID: 9, Src: src}, 4, 4)
+	if got != image.Image(src) {
+		t.Fatalf("native-size NRGBA was copied instead of drawn directly")
+	}
+	if len(r.imageCache) != 0 || r.imageBytes != 0 {
+		t.Fatalf("native-size source retained: entries=%d bytes=%d", len(r.imageCache), r.imageBytes)
 	}
 }

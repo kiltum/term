@@ -30,6 +30,12 @@ func (s *Screen) dcsSixel(params, data []byte) {
 	if len(data) > sixelMaxDataBytes {
 		return
 	}
+	// A saturated queue cannot accept this image, so do not decode it. Checking
+	// before parsing stops a burst of oversized sequences from redoing the
+	// canvas and RGBA work only to be dropped at the end.
+	if len(s.events) >= maxPendingEvents || s.pendingImageBytes >= maxPendingImageBytes {
+		return
+	}
 	// P2 selects the background: 0 and 2 paint zero-value pixels with the
 	// current background, 1 leaves them transparent.
 	opaque := sixelBackgroundParam(params) != 1

@@ -51,37 +51,37 @@ func main() {
 			}
 			return
 		case "ls", "list":
-			if err := termcli.List(os.Args[2:]); err != nil {
+			if err := subcommandError(termcli.List(os.Args[2:])); err != nil {
 				fmt.Fprintf(os.Stderr, "term-headless ls: %v\n", err)
 				os.Exit(1)
 			}
 			return
 		case "rename":
-			if err := termcli.Rename(os.Args[2:]); err != nil {
+			if err := subcommandError(termcli.Rename(os.Args[2:])); err != nil {
 				fmt.Fprintf(os.Stderr, "term-headless rename: %v\n", err)
 				os.Exit(1)
 			}
 			return
 		case "cp":
-			if err := termcli.Cp(os.Args[2:]); err != nil {
+			if err := subcommandError(termcli.Cp(os.Args[2:])); err != nil {
 				fmt.Fprintf(os.Stderr, "term-headless cp: %v\n", err)
 				os.Exit(1)
 			}
 			return
 		case "ctl":
-			if err := termcli.Ctl(os.Args[2:]); err != nil {
+			if err := subcommandError(termcli.Ctl(os.Args[2:])); err != nil {
 				fmt.Fprintf(os.Stderr, "term-headless ctl: %v\n", err)
 				os.Exit(1)
 			}
 			return
 		case "mcp":
-			if err := termcli.MCP(os.Args[2:]); err != nil {
+			if err := subcommandError(termcli.MCP(os.Args[2:])); err != nil {
 				fmt.Fprintf(os.Stderr, "term-headless mcp: %v\n", err)
 				os.Exit(1)
 			}
 			return
 		case "tui":
-			if err := termcli.TUI(os.Args[2:]); err != nil {
+			if err := subcommandError(termcli.TUI(os.Args[2:])); err != nil {
 				fmt.Fprintf(os.Stderr, "term-headless tui: %v\n", err)
 				os.Exit(1)
 			}
@@ -107,6 +107,15 @@ func main() {
 	}
 	usage(os.Stderr)
 	os.Exit(2)
+}
+
+// subcommandError treats a subcommand's -h/--help as success: the command has
+// already printed its usage, so it must not exit as a failure.
+func subcommandError(err error) error {
+	if errors.Is(err, flag.ErrHelp) {
+		return nil
+	}
+	return err
 }
 
 func usage(w *os.File) {

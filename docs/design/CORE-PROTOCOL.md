@@ -251,6 +251,16 @@ Client → core:
 | `FILE_PUT` | request_id, session_id, path, mode, size, sha256 | feature `file-transfer`: upload; the core replies `FILE_ACK` and reads `FILE_DATA`. |
 | `FILE_GET` | request_id, session_id, path | feature `file-transfer`: download; the core replies `FILE_BEGIN`, streams `FILE_DATA` and ends with `FILE_ACK{Done}`. |
 | `FILE_ACK`, `FILE_DATA` | request_id, offset, ... | bidirectional transfer acks and chunks; one chunk in flight per direction. |
+
+Relative transfer paths resolve against the session's trusted root: the
+resolved session `dir` when set, otherwise the shell child's absolute cwd
+(libproc/`/proc`), then OSC 7. OSC 7 is normalized at ingestion: a local
+`file://` URI becomes a path, a plain absolute path stays, and anything else (a
+remote-host URI, a relative value, another scheme) is metadata only and never
+becomes a filesystem root.
+The core resolves symlinks for the root and the target's parent, re-checks
+containment, and opens the final component with `O_NOFOLLOW`. Transfer-only
+attachments never enable the damage/snapshot stream.
 | `ATTACH` | session_id, attach_mode, grid/cell size, query_baseline? | reply `ATTACHED` + snapshots |
 | `DETACH` | — | closes this client's attachment; no PTY impact |
 | `CREATE_TAB` | session_id | core creates a tab with one pane |
@@ -297,6 +307,18 @@ Core → client:
 `CLOSE_PANE`, `CLOSE_TAB`, `SHUTDOWN` must never be reachable from a worker
 event or terminal output. Only a client control message or local CLI can issue
 them.
+
+Handoff behavior (ADR 0020): after a valid `HANDOFF_REQUEST` the core stops
+handling new commands, sends `HANDOFF` to attached clients, then quiesces the
+workers. Command handling is serialized against this window: a message that
+arrives while the handoff is in progress is processed only after the handoff
+aborts (the connection closes on success). An aborted handoff clears the pause,
+restores reads and restarts a reader whose old one already stopped, and sends
+`WORKER_RESUME`. The new core bounds its whole adoption phase (state restore,
+`WORKER_ADOPT` and the ack wait) below the old core's 10 s ACK deadline. If
+adoption fails or the ACK cannot be written, it closes the adopted descriptors
+without `WORKER_SHUTDOWN` and does not serve, so the old core can resume the
+workers it still owns.
 
 ## 6. Pane snapshots
 
@@ -382,10 +404,11 @@ The baseline `SessionSummary` (id, name, tab/pane counts, resize-client count) i
 frozen and stays the attach decision input. Identifying *which* session is
 which needs more, so the optional `session-metadata` feature adds it:
 
-- The worker owns the active pane's title (OSC 0/2) and working directory
-  (OSC 7) and reports them in `PANE_STATE`, `PANE_DAMAGE`, `PANE_FULL` and
-  events. The core caches the last reported values only; it never parses
-  terminal output.
+- The worker owns the active pane's title (OSC 0/2) and working directory.
+  The directory is the shell child's actual cwd (libproc on macOS, `/proc` on
+  Linux) when available, with OSC 7 as fallback; it is reported in `PANE_STATE`,
+  `PANE_DAMAGE`, `PANE_FULL` and events. The core caches the last reported
+  values only; it never parses terminal output.
 - `LIST_SESSION_META` returns the cached values, sanitized (C0/C1/bidirectional
   controls stripped, bounded runes) and with an OSC 7 `file://` URI reduced to a
   display path. `RENAME_SESSION` changes only the session's display name.
@@ -490,7 +513,9 @@ continues to parse PTY output. On attach, core requests a full snapshot.
 - `SET_PANE_SIZE` requires a resize-capable attachment (modes 0, 3). The core
   applies the smallest grid requested by any resize-capable client for the
   pane, so a small window cannot clip; detaching a client recomputes it. Cell
-  pixels are a hint from the most recent resize request.
+  pixels are a hint from the most recent resize request. `cols` and `rows` must
+  be within `1..1000` and `1..500`; the decoder and the core reject anything
+  else before it can become the shared minimum.
 - Topology changes (`CREATE_TAB`, `SPLIT_PANE`, `CLOSE_*`, `SET_RATIO`) and
   `SHUTDOWN` require resize capability. Observers and input-only clients can
   read, type and capture but not restructure.

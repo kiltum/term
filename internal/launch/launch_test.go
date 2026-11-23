@@ -1,0 +1,52 @@
+package launch
+
+import (
+	"net"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/kiltum/term/internal/protocol"
+)
+
+func TestAdvertises(t *testing.T) {
+	features := []protocol.Feature{{Name: protocol.FeatureCoreHandoff, Version: 1}}
+	if !advertises(features, protocol.FeatureCoreHandoff) {
+		t.Fatal("core-handoff should be advertised")
+	}
+	if advertises(features, protocol.FeatureFileTransfer) {
+		t.Fatal("file-transfer was not advertised")
+	}
+	if advertises(nil, protocol.FeatureCoreHandoff) {
+		t.Fatal("empty feature list should not advertise anything")
+	}
+}
+
+func TestCoreAlive(t *testing.T) {
+	// Unix socket paths are short; t.TempDir under /var/folders can exceed the
+	// platform limit, so keep the probe socket in the system temp directory.
+	dir, err := os.MkdirTemp("/tmp", "term-launch-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	path := filepath.Join(dir, "core.sock")
+	ln, err := net.Listen("unix", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+
+	if !coreAlive(path) {
+		t.Fatal("listening socket should be alive")
+	}
+	if err := ln.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if coreAlive(path) {
+		t.Fatal("closed socket should not be alive")
+	}
+	if coreAlive(filepath.Join(dir, "missing.sock")) {
+		t.Fatal("missing socket should not be alive")
+	}
+}

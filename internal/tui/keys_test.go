@@ -147,3 +147,61 @@ func TestEncodeTextKittyAllKeys(t *testing.T) {
 		t.Fatalf("kitty text = %q, want CSI-u for h and i", got)
 	}
 }
+
+// TestParseSplitEscapeTimeout pins that a CSI/SS3 fragment flushed by the
+// timeout is consumed whole. Leaving the tail as literal text put stray
+// characters into the pane.
+func TestParseSplitEscapeTimeout(t *testing.T) {
+	cases := []string{"\x1bO", "\x1b[1;5"}
+	for _, p := range cases {
+		items, consumed, incomplete := parse([]byte(p), false)
+		if !incomplete || consumed != 0 || len(items) != 0 {
+			t.Fatalf("%q held = %+v consumed=%d incomplete=%v", p, items, consumed, incomplete)
+		}
+		items, consumed, incomplete = parse([]byte(p), true)
+		if incomplete || consumed != len(p) {
+			t.Fatalf("%q timeout consumed=%d incomplete=%v", p, consumed, incomplete)
+		}
+		if len(items) != 1 || items[0].kind != itemEvent || items[0].ev.key != keyEscape {
+			t.Fatalf("%q timeout = %+v, want one Escape event", p, items)
+		}
+	}
+}
+
+// TestParseSplitEscapeArrivesNextTick pins that a split CSI/SS3 sequence
+// finishes cleanly when the rest arrives on the next tick.
+func TestParseSplitEscapeArrivesNextTick(t *testing.T) {
+	cases := []struct {
+		first, rest string
+		want        keyEvent
+	}{
+		{"\x1bO", "A", keyEvent{key: keyUp}},
+		{"\x1b[1;5", "A", keyEvent{key: keyUp, mods: modCtrl}},
+	}
+	for _, c := range cases {
+		items, consumed, incomplete := parse([]byte(c.first), false)
+		if !incomplete || consumed != 0 || len(items) != 0 {
+			t.Fatalf("%q held = %+v consumed=%d incomplete=%v", c.first, items, consumed, incomplete)
+		}
+		items, consumed, incomplete = parse([]byte(c.first+c.rest), false)
+		if incomplete || consumed != len(c.first)+len(c.rest) {
+			t.Fatalf("%q finished consumed=%d incomplete=%v", c.first, consumed, incomplete)
+		}
+		if len(items) != 1 || items[0].kind != itemEvent || items[0].ev != c.want {
+			t.Fatalf("%q finished = %+v, want %+v", c.first, items, c.want)
+		}
+	}
+}
+
+// TestEncodeEventCtrlFallback pins that the literal text fallback is only used
+// for unmodified runes; Ctrl+; produces nothing instead of a bare ';'.
+func TestEncodeEventCtrlFallback(t *testing.T) {
+	ctrl := keyEvent{key: keyRune, rune: ';', mods: modCtrl}
+	if got := encodeEvent(ctrl, vt.Modes{}); len(got) != 0 {
+		t.Fatalf("ctrl+; encoded %q, want no bytes", got)
+	}
+	plain := keyEvent{key: keyRune, rune: ';'}
+	if got := string(encodeEvent(plain, vt.Modes{})); got != ";" {
+		t.Fatalf("plain ; encoded %q, want %q", got, ";")
+	}
+}

@@ -26,10 +26,9 @@ func buildPresentation(configPath string, cliFontSize int, theme string) (presen
 // changes. A parse or validation failure leaves the previous settings live and
 // is not retried until the file changes again.
 func watchPresentation(configPath string, cliFontSize int, theme string, out chan presentation.Options) {
-	path := configPath
-	if path == "" {
-		path = config.DefaultPath()
-	}
+	// ResolvePath watches the legacy Application Support file when it is the
+	// one Load reads, not the not-yet-created XDG default.
+	path := config.ResolvePath(configPath)
 	if path == "" {
 		return
 	}
