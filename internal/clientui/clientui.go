@@ -16,6 +16,7 @@ import (
 	"log/slog"
 	"strings"
 	"sync"
+	"time"
 
 	"gioui.org/app"
 	"gioui.org/io/clipboard"
@@ -234,6 +235,7 @@ func (m *windowManager) startAttached(conn *client.Conn, ui presentation.Options
 	}
 	st.readOnlyAttach = m.readOnly
 	st.remoteCore = m.remote
+	st.sessionMetadata = conn.Supports(protocol.FeatureSessionMetadata) > 0
 	st.session = attached.SessionID
 	st.applyTopology(attached.Tabs, attached.ActiveTab)
 	// A fast worker can produce a snapshot before ATTACHED reaches us. Replay
@@ -271,8 +273,9 @@ func (m *windowManager) startWindow(st *clientState, ui presentation.Options) {
 		st.setLayoutID(layoutID)
 	}
 
-	go func() {
-		st.eventLoop(w, func(err error) {
+	var dropOnce sync.Once
+	drop := func(err error) {
+		dropOnce.Do(func() {
 			if err != nil {
 				slog.Warn("clientui: window", "err", err)
 			}
@@ -288,7 +291,45 @@ func (m *windowManager) startWindow(st *clientState, ui presentation.Options) {
 			m.maybeDoneLocked()
 			m.mu.Unlock()
 		})
-	}()
+	}
+	go st.eventLoop(w, drop)
+	go m.watchClose(st, drop)
+}
+
+// closeWatchGrace is the time a closing window gets to report ClosingEvent or
+// DestroyEvent. macOS occasionally orders a window out without either; without
+// this fallback the window stays "live" forever and the process survives with
+// no usable window.
+var closeWatchGrace = 3 * time.Second
+
+// watchClose drops a window whose close never produced a Gio event. It only
+// accounts for the window; the event loop keeps draining until the process
+// exits or Gio finally destroys it.
+func (m *windowManager) watchClose(st *clientState, drop func(error)) {
+	ticker := time.NewTicker(250 * time.Millisecond)
+	defer ticker.Stop()
+	var closingSince time.Time
+	for {
+		select {
+		case <-st.done:
+			return
+		case <-ticker.C:
+			if !st.closing.Load() {
+				closingSince = time.Time{}
+				continue
+			}
+			if closingSince.IsZero() {
+				closingSince = time.Now()
+				continue
+			}
+			if time.Since(closingSince) < closeWatchGrace {
+				continue
+			}
+			slog.Warn("clientui: window close did not complete; dropping it")
+			drop(nil)
+			return
+		}
+	}
 }
 
 // maybeDoneLocked closes the process done channel once no window is live and no

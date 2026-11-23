@@ -6,6 +6,17 @@ candidates tagged `-rc.N`.
 
 ## [Unreleased]
 
+## [1.1.2] - 2026-11-23
+
+### Fixed
+
+- New windows ask the core for the focused pane's live working directory
+  instead of trusting the last rendered frame, so a silent `cd` no longer makes
+  the next window start in the old directory. This also covers remote cores.
+- A window whose close never produces a Gio `ClosingEvent`/`DestroyEvent` is
+  dropped after a short grace period, so the process cannot survive with no
+  usable window.
+
 ## [1.1.1] - 2026-11-23
 
 ### Added

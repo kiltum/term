@@ -6,7 +6,8 @@
 #
 # Without arguments it finds every running term/term-gl/term-headless process.
 # SIGUSR1 (Go goroutine stacks) is sent only to diagnostic builds, which print
-# "diag" in `term -version`; a release package is left untouched.
+# "diag" in `term -version`; a release package is left untouched. Native samples
+# are collected for the GUI, core and worker processes.
 
 set -eu
 
@@ -14,8 +15,8 @@ usage() {
 	cat <<'EOF'
 Usage: term-hang-report.sh [PID ...]
 
-Collects process state, Go stacks (diagnostic builds only), native samples,
-versions and recent macOS hang reports into one archive.
+Collects process state, Go stacks (diagnostic builds only), native samples of
+the GUI/core/workers, versions and recent macOS hang reports into one archive.
 
 Without a PID it finds every running term/term-gl/term-headless process.
 The archive path is printed last; send that file to the term developer.
@@ -101,17 +102,6 @@ is_diag() {
 	esac
 }
 
-is_gui() {
-	args=$(proc_args "$1")
-	[ -n "$args" ] || return 1
-	second=$(printf '%s\n' "$args" | awk '{print $2}')
-	case "${second:-}" in
-	__core | __worker | __remote-proxy | tui | ctl | mcp | ls | attach | rename | icat | install-cli | uninstall-cli | input-source | help | version | -version)
-		return 1
-		;;
-	esac
-	return 0
-}
 
 # --- system and process state ---------------------------------------------
 
@@ -201,15 +191,13 @@ done
 if command -v sample >/dev/null 2>&1; then
 	sampled=""
 	for pid in $pids; do
-		if is_gui "$pid"; then
-			if sample "$pid" 3 -file "$report/sample-$pid.txt" >/dev/null 2>&1; then
-				sampled="$sampled $pid"
-			else
-				echo "pid $pid: sample failed" >>"$report/notes.txt"
-			fi
+		if sample "$pid" 3 -file "$report/sample-$pid.txt" >/dev/null 2>&1; then
+			sampled="$sampled $pid"
+		else
+			echo "pid $pid: sample failed" >>"$report/notes.txt"
 		fi
 	done
-	[ -n "$sampled" ] || echo "no GUI process found to sample" >>"$report/notes.txt"
+	[ -n "$sampled" ] || echo "no process could be sampled" >>"$report/notes.txt"
 else
 	echo "sample(1) is not available; no native stacks collected" >>"$report/notes.txt"
 fi

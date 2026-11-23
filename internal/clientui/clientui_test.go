@@ -497,6 +497,53 @@ func TestClientFeaturesIncludeSessionConfig(t *testing.T) {
 	}
 }
 
+func TestCloseWatchdogDropsStuckWindow(t *testing.T) {
+	old := closeWatchGrace
+	closeWatchGrace = 20 * time.Millisecond
+	t.Cleanup(func() { closeWatchGrace = old })
+
+	st := newClientState(&fakeConn{}, presentation.Options{})
+	st.closing.Store(true)
+	dropped := make(chan struct{}, 1)
+	m := &windowManager{}
+	go m.watchClose(st, func(error) { dropped <- struct{}{} })
+	select {
+	case <-dropped:
+	case <-time.After(2 * time.Second):
+		t.Fatal("stuck closing window was not dropped")
+	}
+}
+
+func TestNewWindowUsesLiveCoreCWD(t *testing.T) {
+	fake := &fakeConn{}
+	opened := make(chan string, 1)
+	st := newClientState(fake, presentation.Options{NewWindow: func(dir string) { opened <- dir }})
+	st.applyTopology(sampleTabs(), 10)
+	st.session = 7
+	st.sessionMetadata = true
+
+	st.runAction(layout.Context{}, keybind.ActionNewWindow)
+	if len(fake.sent) != 1 {
+		t.Fatalf("sent %d messages, want LIST_SESSION_META", len(fake.sent))
+	}
+	if _, ok := fake.sent[0].(*protocol.ListSessionMeta); !ok {
+		t.Fatalf("sent %T, want LIST_SESSION_META", fake.sent[0])
+	}
+
+	st.handleMessage(&protocol.SessionMetaList{Sessions: []protocol.SessionMeta{{
+		Summary: protocol.SessionSummary{ID: 7},
+		CWD:     "/work/now",
+	}}})
+	select {
+	case dir := <-opened:
+		if dir != "/work/now" {
+			t.Fatalf("new window dir = %q, want /work/now", dir)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("new window was not opened")
+	}
+}
+
 func TestCreateAttachedPassesWorkingDirectory(t *testing.T) {
 	cli, srv := net.Pipe()
 	t.Cleanup(func() {

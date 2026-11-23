@@ -800,16 +800,16 @@ func (st *clientState) runAction(gtx layout.Context, action keybind.Action) {
 	case keybind.ActionClearSearch:
 		st.clearSearch()
 	case keybind.ActionNewWindow:
-		if st.opts.NewWindow != nil {
-			dir := ""
-			if p := st.activePane(); p != nil {
-				if st.remoteCore {
-					dir = cwd.PathAnyHost(p.mirror.CWD())
-				} else {
-					dir = cwd.Path(p.mirror.CWD())
-				}
+		if st.opts.NewWindow != nil && !st.newWindowPending {
+			if st.sessionMetadata && st.session != 0 && st.conn != nil {
+				// Ask the core for the live cwd: a silent `cd` produces no
+				// terminal frame, so the mirror can be stale. The metadata
+				// reply opens the window with the shell's actual directory.
+				st.newWindowPending = true
+				st.send(&protocol.ListSessionMeta{})
+			} else {
+				st.opts.NewWindow(st.newWindowCWD())
 			}
-			st.opts.NewWindow(dir)
 		}
 	case keybind.ActionThemeMenu:
 		st.toggleThemeMenu()
@@ -832,6 +832,18 @@ func (st *clientState) switchTab(step int) {
 // activateTab selects a tab. On a shared session the view is this client's;
 // the core message only updates the preview hint, and only a resize-capable
 // attachment may send it. A legacy client leaves the switch to the core.
+// newWindowCWD is the fallback for a core without session-metadata.
+func (st *clientState) newWindowCWD() string {
+	p := st.activePane()
+	if p == nil {
+		return ""
+	}
+	if st.remoteCore {
+		return cwd.PathAnyHost(p.mirror.CWD())
+	}
+	return cwd.Path(p.mirror.CWD())
+}
+
 func (st *clientState) activateTab(idx int) {
 	if idx < 0 || idx >= len(st.tabs) {
 		return

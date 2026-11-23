@@ -604,12 +604,14 @@ type clientState struct {
 	// Reconnect state (ADR 0020). connDone stops the reader of an abandoned
 	// connection; reconnectCh receives a new attachment from the keep-alive
 	// goroutine. These fields are only touched by the event loop.
-	connDone        chan struct{}
-	reconnecting    bool
-	reconnectGaveUp bool
-	reconnectCh     chan attachResult
-	readOnlyAttach  bool
-	remoteCore      bool
+	connDone         chan struct{}
+	reconnecting     bool
+	reconnectGaveUp  bool
+	reconnectCh      chan attachResult
+	readOnlyAttach   bool
+	remoteCore       bool
+	sessionMetadata  bool
+	newWindowPending bool
 }
 
 func newClientState(conn coreConn, opts presentation.Options) *clientState {
@@ -1098,6 +1100,20 @@ func (st *clientState) handleMessage(m protocol.Message) {
 	case *protocol.Attached:
 		st.session = m.SessionID
 		st.applyTopology(m.Tabs, m.ActiveTab)
+	case *protocol.SessionMetaList:
+		if st.newWindowPending {
+			st.newWindowPending = false
+			dir := st.newWindowCWD()
+			for _, meta := range m.Sessions {
+				if meta.Summary.ID == st.session && meta.CWD != "" {
+					dir = meta.CWD
+					break
+				}
+			}
+			if st.opts.NewWindow != nil {
+				st.opts.NewWindow(dir)
+			}
+		}
 	case *protocol.Topology:
 		if m.SessionID == st.session {
 			st.applyTopology(m.Tabs, m.ActiveTab)
