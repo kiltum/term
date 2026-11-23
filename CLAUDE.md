@@ -20,9 +20,10 @@ fonts, theme and policy. There are two client shapes: the Gio GUI and the ANSI
 text client (`term tui` / `term-headless tui`), which shares the core protocol,
 `internal/client` mirror and `internal/input` encoding but renders the active
 pane to the current terminal. With several sessions it shows a text picker;
-a session already controlled by another client attaches read-only (observer)
-rather than failing. The TUI intentionally has no images, mouse, selection or
-scrollback browsing. **Read the design before touching session/UI ownership:**
+with a shared-session core a session already controlled by another client
+accepts an input-only attachment so the TUI can type without changing the
+geometry; an older core falls back to read-only observation. The TUI
+intentionally has no images, mouse, selection or scrollback browsing. **Read the design before touching session/UI ownership:**
 
 - `docs/ARCHITECTURE.md` — target architecture and current client parity
 - `docs/design/CORE-PROTOCOL.md` — TERM-IPC/1 wire contract
@@ -42,9 +43,11 @@ background/keybindings/policy and render session content themselves.
 
 | Command | Purpose |
 |---|---|
-| `make tools` | install the pinned golangci-lint, gofumpt, goimports, benchstat (once per machine; `make build` does not need them) |
+| `make tools` | install the pinned golangci-lint, gofumpt, goimports, benchstat, nfpm (once per machine; `make build` does not need them) |
 | `make build` | build `bin/term`, the macOS OpenGL fallback `bin/term-gl`, and the pure-Go `bin/term-headless` |
 | `make linux` | cross-build static `bin/linux-<arch>/term-headless` for amd64 and arm64 (`LINUX_ARCHS=arm64` for one) |
+| `make linux-ui` | build the Gio UI for Linux on a Linux host (cgo + X11/Wayland/EGL dev packages) |
+| `make linux-packages` | build `.deb`/`.rpm` in `dist/linux` with nfpm; `UI=0` for headless only, `make deb`/`make rpm` for one format |
 | `make run` | run from source |
 | `make test` | unit + golden tests |
 | `make test-race` | suite under the race detector |
@@ -55,6 +58,7 @@ background/keybindings/policy and render session content themselves.
 | `kill -USR1 <pid>` | diagnostic builds only: write all goroutine stacks to `$TMPDIR/term-stack-<pid>.txt` (GUI, core and workers; see `docs/DEBUGGING.md`) |
 | `scripts/term-hang-report.sh` | one-command hang report: finds term processes, writes stacks/sample/system info and prints one archive |
 | `make package` | build universal unsigned `dist/term.app` and zip (clean user build) |
+| `make dist` | build the macOS zip plus Linux `.deb`/`.rpm` packages for this version into `dist/` (Linux UI package only on a Linux host) |
 | `make local` | build the diagnostic variant in `dist-local/` (`DIAG=1`, `-version` ends with `diag`, SIGUSR1 stack dumps) and install it at `/Applications/term.app` |
 | `make package DIAG=1` | diagnostic bundle for a tester who must capture a hang |
 | `make icons` | regenerate the app-icon assets (needs ImageMagick) |
@@ -72,11 +76,12 @@ background/keybindings/policy and render session content themselves.
 | `term -theme <name\|file>` | use a theme for this run only (same names as the catalogue; reloads keep it) |
 | `term help [cmd]` | top-level CLI help; unknown commands print usage and exit 2 |
 | `term ctl <cmd>` | headless control CLI: `ls`, `new`, `panes`, `send`, `keys`, `capture`, `wait`, `resize`, `close` |
-| `term mcp` | stdio MCP server for local agents (sessions, input, capture, wait) |
+| `term mcp` | stdio MCP server for local agents (sessions, input, capture, wait, screenshot, upload/download) |
 | `term attach --ssh host [id]` | attach the local client to a remote core over SSH stdio |
 | `term ls --ssh host` | list a remote core's sessions over SSH |
 | `term ls` | list live sessions (id, tabs, panes, attached/free) |
 | `term attach [id]` | attach a UI window to a live session; no id picks the newest free one |
+| `term cp [--ssh host] SRC :DST` | copy one file to/from a session host; `:` is the session cwd |
 | `term icat <image>...` | display images/GIFs inline through the kitty graphics protocol |
 | `term tui [id]` | attach in the current terminal with a text UI (no GPU; servers, serial paths, low-memory hosts) |
 | `term input-source [--watch]` | print the active macOS keyboard layout id and name (keys for `[cursor.layout-colors]`) |
@@ -189,6 +194,22 @@ Run flags: `-e <command>`, `-config <path>`, `-font-size <sp>`, `-theme <name|fi
   to clients that negotiated the feature. Per-report events are not used. BEL stays a
   one-shot attention request; status changes never trigger bells or
   notifications (ADR 0018).
+- Graceful core handoff (ADR 0020): a new binary's `__takeover` sends
+  `HANDOFF_REQUEST`, the old core quiesces workers and passes the listener and
+  worker fds with `SCM_RIGHTS`, and the new core adopts them before `HANDOFF_ACK`.
+  The old core must never return early, kill workers or unlink the socket after
+  a successful handoff (`SetUnlinkOnClose(false)` + `finishHandoff`); a failed
+  attempt resumes workers. The worker protocol is now a compatibility contract:
+  old core ↔ new worker and new core ↔ old worker both happen after an update.
+  Clients reconnect on `HANDOFF`; worker code stays until the pane exits.
+- Direct file transfer (ADR 0022) runs on its own `AttachTransfer` connection,
+  scoped to the session cwd, one file, per-chunk acks, size+hash verify and
+  atomic rename. It is never triggerable by terminal output. The transfer-only
+  mode receives no snapshots and does not count as a pane viewer.
+- Session config reload is core-owned: `watchSessionConfig` updates new-pane
+  defaults and live scrollback (`WORKER_SET_SCROLLBACK`), while explicit
+  `CREATE_SESSION_EX` configs are kept. `GET_SESSION_CONFIG` returns the
+  resolved config.
 - `SessionSummary` and the 1.0 message layouts are frozen. Session titles,
   working directories, previews and renames travel in the optional
   `session-metadata` feature (`LIST_SESSION_META`, `SESSION_META_LIST`,
@@ -209,11 +230,15 @@ Run flags: `-e <command>`, `-config <path>`, `-font-size <sp>`, `-theme <name|fi
   `term ls`/`attach`/`rename`, with other flags via `--ssh-arg`. Never add a
   network listener or weaken known_hosts. Each window opens its own ssh until
   multiplexing lands.
-- Control clients obey the one-controller rule: a session has one writer.
-  `term ctl`/`term mcp` write only to sessions they created or explicitly
-  control; attaching to a UI-owned session is observer-only. `CREATE_SESSION_EX`
-  (`session-config`) is optional and must stay feature-negotiated. Captured
-  terminal text is untrusted data and is never executed. `DELETE_SESSION`
+- Attachments carry separate input and resize capabilities (ADR 0021,
+  feature `shared-session`): `PANE_INPUT` requires input, topology and
+  `SET_PANE_SIZE` require resize. Several clients may type; the session grid is
+  the smallest grid requested by any resize-capable client. The active tab and
+  pane are per-client view (`clientState.sharedSession`); the core keeps only a
+  preview hint. Old clients keep modes 0/1 and the one-controller behavior.
+  `CREATE_SESSION_EX` (`session-config`) is optional and must stay
+  feature-negotiated. Captured terminal text is untrusted data and is never
+  executed. `DELETE_SESSION`
   (`session-delete`, ADR 0019) is the single deliberate exception: the picker
   may force-remove any session, killing its workers and detaching attached
   clients. Keep it feature-gated, confirmed (`d` then `y`), and never reachable
@@ -228,7 +253,12 @@ Run flags: `-e <command>`, `-config <path>`, `-font-size <sp>`, `-theme <name|fi
   `go w.Perform(...)` / `go w.Option(...)`. Never return from the window event
   loop before its `DestroyEvent` either: a live NSWindow without a receiving
   loop makes `gio_onDestroy` block in `FlushEvents` (observed as a beachball).
-  Close by retrying `go w.Perform(system.ActionClose)` until DestroyEvent.
+  Close only through `clientState.requestClose`: it sets `closing`, waits for
+  the frame handshake to finish, then retries `Perform(ActionClose)`. The loop
+  stops drawing once closing is set and keeps draining until `DestroyEvent`;
+  the manager drops the window on `ClosingEvent` so a Gio window that never
+  destroys cannot keep the process alive. Never return from the loop before
+  `DestroyEvent`.
 - Renderer pixels and `FrameEvent.Size` are device pixels. Size the grid from
   `gtx.Constraints.Max` (inset-adjusted), not raw logical units.
 - Apply themes and scrollback in `session.Config.Init`, before the reader starts.

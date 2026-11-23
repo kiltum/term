@@ -6,6 +6,7 @@ package launch
 import (
 	"errors"
 	"fmt"
+	"log/slog"
 	"net"
 	"os"
 	"os/exec"
@@ -13,6 +14,8 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/kiltum/term/internal/client"
+	"github.com/kiltum/term/internal/protocol"
 	"github.com/kiltum/term/internal/transport"
 )
 
@@ -54,7 +57,11 @@ func ensureCore(configPath string, extraArgs []string, owned bool) (string, func
 		return "", func() {}, err
 	}
 	if !owned && coreAlive(path) {
-		return path, func() {}, nil
+		maybeUpgradeCore(path, configPath)
+		if coreAlive(path) {
+			return path, func() {}, nil
+		}
+		// The old core exited during a failed upgrade; start a fresh one.
 	}
 	exe, err := os.Executable()
 	if err != nil {
@@ -132,6 +139,81 @@ func openCoreLog() *os.File {
 		return nil
 	}
 	return f
+}
+
+// maybeUpgradeCore replaces a running older core with this binary through the
+// graceful handoff. It is best-effort: on any failure the running core stays
+// and clients use its older protocol baseline.
+func maybeUpgradeCore(path, configPath string) {
+	ok, err := coreHello(path)
+	if err != nil {
+		return
+	}
+	if ok.Minor >= protocol.MinorVersion {
+		return
+	}
+	if !advertises(ok.Features, protocol.FeatureCoreHandoff) {
+		slog.Warn("term: running core is older and predates handoff; restart it when its sessions end",
+			"core", ok.CoreVersion, "minor", ok.Minor)
+		return
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		slog.Warn("term: locate executable for core upgrade", "err", err)
+		return
+	}
+	args := []string{"__takeover", "--socket", path}
+	if configPath != "" {
+		args = append(args, "-config", configPath)
+	}
+	cmd := exec.Command(exe, args...)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	out := openCoreLog()
+	if out != nil {
+		defer func() { _ = out.Close() }()
+		cmd.Stdout = out
+		cmd.Stderr = out
+	}
+	if err := cmd.Start(); err != nil {
+		slog.Warn("term: start core takeover", "err", err)
+		return
+	}
+	_ = cmd.Process.Release()
+
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		if next, err := coreHello(path); err == nil && next.Minor >= protocol.MinorVersion {
+			slog.Info("term: core upgraded", "from", ok.CoreVersion, "to", next.CoreVersion)
+			return
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	slog.Warn("term: core upgrade did not finish; continuing on the running core", "core", ok.CoreVersion)
+}
+
+// coreHello performs the protocol handshake without attaching to a session.
+func coreHello(path string) (*protocol.HelloOK, error) {
+	c, err := client.Dial(path, protocol.Hello{
+		ClientName: "term-launch",
+		AttachMode: protocol.AttachObserver,
+		Grid:       protocol.GridSize{Cols: 1, Rows: 1},
+		CellPx:     protocol.CellSize{W: 1, H: 1},
+	})
+	if err != nil {
+		return nil, err
+	}
+	ok := c.HelloOK()
+	_ = c.Close()
+	return &ok, nil
+}
+
+func advertises(features []protocol.Feature, name string) bool {
+	for _, f := range features {
+		if f.Name == name {
+			return true
+		}
+	}
+	return false
 }
 
 // coreAlive probes the Unix socket without performing a protocol handshake.

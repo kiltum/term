@@ -3,7 +3,8 @@
 Status: **implemented (M6) for the local client/core/worker path**. The v1
 in-process implementation has been removed.
 `CREATE_SESSION_EX`, `observer-client`, `session-config`, `session-metadata`,
-`program-status` and `session-delete` are implemented; the registry below marks planned
+`program-status`, `session-delete`, `shared-session`, `core-handoff` and
+direct file transfer are implemented. The registry below marks planned
 features explicitly.
 
 This document defines the local protocol between the headless core, UI clients
@@ -107,6 +108,9 @@ HELLO {
   limits: Limits            // what this client can receive
   client_id: u64            0 = assign one
   attach_mode: u8           0 = controller, 1 = observer
+                            (2 = input, 3 = interactive are ATTACH-only and
+                            gated by shared-session; 4 = transfer is
+                            ATTACH-only and gated by file-transfer)
   grid: {cols: u16, rows: u16}
   cell_px: {w: u16, h: u16}
   query_baseline: optional QueryBaseline
@@ -117,7 +121,7 @@ HELLO {
 `QueryBaseline` is the client's base default fg/bg/cursor, base palette and
 default cursor style/blink for answering application color and cursor queries.
 It is not used to render other clients or stored as UI config. An observer may
-omit it; the controller should provide it.
+omit it; a resize-capable client should provide it.
 
 ```text
 HELLO_OK {
@@ -157,13 +161,16 @@ change gets a new name or a new major.
 | Feature | Direction | First shipped | Gates |
 |---|---|---|---|
 | `observer-client` | client → core | 1.0 (implemented) | attach mode observer, read-only snapshots |
-| `session-config` | client → core | 1.0 (implemented) | `CREATE_SESSION_EX`, per-session worker config |
+| `session-config` | client → core | 1.0 (implemented; v2) | `CREATE_SESSION_EX`, per-session worker config; v2 adds `GET_SESSION_CONFIG`/`SESSION_CONFIG` so clients read the resolved config |
 | `inline-images` | core → client | 1.0 (implemented) | `EVENT` kind image: inline put/delete/move/frame/animate/virtual payloads |
 | `session-metadata` | both | 1.1 (implemented) | `LIST_SESSION_META`/`SESSION_META_LIST`, `RENAME_SESSION`/`SESSION_RENAMED`; active-pane title, working directory and bounded preview. Feature version 2 appends a trailing `u64 core_generation` to `SESSION_META_LIST` so control clients can detect ids from a previous core epoch (session ids are per-epoch counters); a v1 payload carries none and v1 decoders reject trailing bytes, so the core gates the field on the negotiated feature version |
 | `program-status` | both | 1.2 (implemented) | OSC 7501 `PANE_PROGRAM`/`SESSION_PROGRAM_LIST` full-state messages and aggregates |
 | `session-delete` | both | 1.3 (implemented) | `DELETE_SESSION` force-removes a session and kills every pane process, regardless of controller/observer attachments. The requester receives `SESSION_CLOSED`; attached clients are detached and close. Picker recovery path for a wedged session; destructive and never reachable from terminal output |
+| `shared-session` | both | 1.4 (implemented) | `ATTACH` modes 2 (input only) and 3 (interactive), multiple input-capable or resize-capable clients per session, per-client view, smallest-grid geometry (ADR 0021). Old clients keep modes 0/1 and the one-controller behavior |
+| `core-handoff` | both | 1.4 (implemented) | `HANDOFF`, `HANDOFF_REQUEST`, `HANDOFF_STATE`, `HANDOFF_ACK`/`HANDOFF_ABORT`; worker `WORKER_QUIESCE`/`QUIESCED`/`ADOPT`/`ADOPTED`/`RESUME`/`PING`/`PONG` (ADR 0020) |
+| `file-transfer` | both | 1.4 (implemented) | `FILE_PUT`/`FILE_GET`/`FILE_BEGIN`/`FILE_DATA`/`FILE_ACK` on a transfer-only attachment (ADR 0022) |
+| `presentation-defaults` | core → client | planned | optional base palette/cursor/font-size defaults for clients with no local config |
 | `agent-status` | core → client | reserved | unused placeholder from the 1.0 baseline; superseded by `program-status`, kept so the baseline event kind stays stable |
-| `file-transfer` | both | 1.2 (planned) | transfer commands and data frames |
 | `remote-attach` | client → core | future major/minor | authenticated remote handshake |
 
 The baseline 1.0 message set is the tables below; it is not feature-gated. A
@@ -220,8 +227,10 @@ Workers never load config files.
 - **Tab**: a split tree of panes. `TabID`.
 - **Pane**: one PTY and one `vt.Screen`. `PaneID`.
 - **Client**: one UI connection. `ClientID`.
-- **Controller**: the single client allowed to resize and provide input. Other
-  clients are observers in stage 1.
+- **Controller**: the resize-capable attachment used for the session grid and
+  query baseline. With `shared-session` several interactive clients may attach;
+  the smallest requested grid wins and input comes from every input-capable
+  client. Without the feature, one controller and any number of observers.
 - IDs are assigned by core, never reused within a core lifetime. A restarted
   core starts a new epoch; clients must not assume cross-core identity.
 
@@ -238,6 +247,10 @@ Client → core:
 | `LIST_SESSION_META` | preview cols/rows | feature `session-metadata`: the baseline `SESSION_LIST` summary is frozen, so richer identification data uses its own request. Non-zero cols/rows also ask for a bounded preview of each session's active pane. |
 | `RENAME_SESSION` | session_id, name | feature `session-metadata`: change a session's display name. Metadata only; panes, PTYs and terminal state are untouched. Accepted from the session's controller or while the session is free; a disconnected renamer briefly attaches as controller. |
 | `DELETE_SESSION` | session_id | feature `session-delete`: force-destroys a session and every pane process, even when another client controls it. Unlike `CLOSE_TAB` it does not require the controller role. The core acks the requester with `SESSION_CLOSED` and broadcasts the same message to attached clients. |
+| `GET_SESSION_CONFIG` | session_id | feature `session-config` v2: return the resolved worker config a new pane in the session would use. |
+| `FILE_PUT` | request_id, session_id, path, mode, size, sha256 | feature `file-transfer`: upload; the core replies `FILE_ACK` and reads `FILE_DATA`. |
+| `FILE_GET` | request_id, session_id, path | feature `file-transfer`: download; the core replies `FILE_BEGIN`, streams `FILE_DATA` and ends with `FILE_ACK{Done}`. |
+| `FILE_ACK`, `FILE_DATA` | request_id, offset, ... | bidirectional transfer acks and chunks; one chunk in flight per direction. |
 | `ATTACH` | session_id, attach_mode, grid/cell size, query_baseline? | reply `ATTACHED` + snapshots |
 | `DETACH` | — | closes this client's attachment; no PTY impact |
 | `CREATE_TAB` | session_id | core creates a tab with one pane |
@@ -246,21 +259,21 @@ Client → core:
 | `CLOSE_TAB` | tab_id | destructive |
 | `MOVE_PANE` | pane_id, target_tab_id, direction/ratio | optional in M6.1 |
 | `SET_RATIO` | node_id, ratio | core validates clamps |
-| `SET_ACTIVE_PANE` | pane_id | per session; controller only |
+| `SET_ACTIVE_PANE` | pane_id | per session hint; resize-capable clients. Shared clients keep their own view and send this only to update the preview hint |
 | `SET_CONTROLLER` | client_id | core policy; explicit promotion |
-| `SET_PANE_SIZE` | pane_id, cols, rows, cell_px | controller only; core orders VT then PTY resize |
+| `SET_PANE_SIZE` | pane_id, cols, rows, cell_px | resize-capable only; core applies the smallest requested grid across attachments and orders VT then PTY resize |
 | `PANE_INPUT` | pane_id, bytes | encoded key/mouse/paste bytes from client |
 | `PANE_FOCUS` | pane_id, focused bool | reserved for wire compatibility; clients encode focus as input bytes (`CSI I`/`CSI O`) |
-| `SET_QUERY_BASELINE` | colors, default cursor style/blink | controller only; used only for terminal query replies |
+| `SET_QUERY_BASELINE` | colors, default cursor style/blink | resize-capable only; used only for terminal query replies |
 | `PANE_SCROLL_REQUEST` | pane_id, first_doc_row, max_rows | for search/clipboard history; requires attachment to the pane's session |
 | `POLICY_REPLY` | request_id, allowed, data? | clipboard/notification confirmation |
-| `SHUTDOWN` | mode=all | explicit destructive shutdown; requires a controller of an attached session |
+| `SHUTDOWN` | mode=all | explicit destructive shutdown; requires a resize-capable attachment |
 
 Core → client:
 
 | Message | Fields | Notes |
 |---|---|---|
-| `SESSION_LIST` | summaries | includes attached controller count |
+| `SESSION_LIST` | summaries | `Controllers` counts resize-capable attachments |
 | `ATTACHED` | session_id, tabs, active_tab, pane IDs | then full snapshots |
 | `TOPOLOGY` | session_id, tabs, active_tab | on change |
 | `PANE_CHANGED` | pane_id, state running/exited/crashed, exit code | liveness |
@@ -270,13 +283,16 @@ Core → client:
 | `PANE_STATE` | pane_id, cursor/modes/palette/cursor-style/title/cwd | deltas |
 | `PANE_HISTORY` | pane_id, rows | response to scroll request |
 | `EVENT` | pane_id, kind, payload | title/bell/notify/clipboard/OSC50/OSC22/image/cwd (program status uses `PANE_PROGRAM`) |
-| `POLICY_REQUEST` | request_id, kind, payload | to controller; timeout enforced |
+| `POLICY_REQUEST` | request_id, kind, payload | to the primary resize client; timeout enforced |
 | `SESSION_CLOSED` | session_id, reason | client closes window or shows empty state; also the acknowledgement to a `DELETE_SESSION` requester |
 | `SESSION_META_LIST` | entries (+ trailing `core_generation` u64 at `session-metadata` v2) | feature `session-metadata`: reply to `LIST_SESSION_META`; each entry carries the summary plus active pane id, sanitized title, display directory and optional preview. The trailing generation (omitted at v1) identifies the core epoch; a zero means unknown and the epoch guard is disabled |
 | `SESSION_RENAMED` | session_id, name | feature `session-metadata`: broadcast to every client that negotiated the feature, so open pickers and listings update |
 | `SESSION_PROGRAM_LIST` | entries | feature `program-status`: reply to `LIST_SESSION_PROGRAM`; each entry carries a session id, whether any record exists, the most urgent state/kind/app/title/msg and counts by state |
 | `PANE_PROGRAM` | pane_id, seq, records | feature `program-status`: replaces a pane's complete OSC 7501 record set. `seq` is a monotonic per-pane core counter; a client ignores a state whose seq is older than the last one it applied, so attach replay cannot resurrect a cleared record. |
 | `ERROR` | code, message, request_id? | protocol or command failure |
+| `SESSION_CONFIG` | session_id, config | reply to `GET_SESSION_CONFIG` |
+| `HANDOFF` | retry_after_ms, reason | feature `core-handoff`: the core is being replaced; reconnect and reattach |
+| `HANDOFF_REQUEST`, `HANDOFF_STATE`, `HANDOFF_ACK`, `HANDOFF_ABORT` | version / state blob / reason | takeover connection, first frame before HELLO; listener and worker fds travel with `HANDOFF_STATE` via `SCM_RIGHTS` |
 
 `CLOSE_PANE`, `CLOSE_TAB`, `SHUTDOWN` must never be reachable from a worker
 event or terminal output. Only a client control message or local CLI can issue
@@ -329,8 +345,9 @@ Each cell carries:
 
 A client mirror applies rows and state to its own renderer. The wire must not
 depend on a particular font or cell width; a client with a different font still
-receives a grid sized by the controller. Cell width in the grid is terminal
-state; pixel metrics are controller hints for renderer layout and XTWINOPS.
+receives a grid sized by the session's geometry policy (the smallest
+resize-capable client under shared-session). Cell width in the grid is terminal
+state; pixel metrics are hints for renderer layout and XTWINOPS.
 
 ### Color state
 
@@ -352,15 +369,16 @@ client default.
 
 ### Query baseline
 
-The controller client pushes `QueryBaseline` in `HELLO`/`ATTACH` and on theme
-reload. Core stores it for `OSC 4/10/11/12;?` replies. On controller detach,
+A resize-capable client pushes `QueryBaseline` in `HELLO`/`ATTACH` and on theme
+reload; with several, the newest wins. Core stores it for `OSC 4/10/11/12;?`
+replies. On the last resize client detaching,
 core keeps the last baseline (bounded) or falls back to canonical xterm. This
 is the only presentation-derived value that affects terminal replies; it is
 not rendering config.
 
 ### Session metadata and previews
 
-The baseline `SessionSummary` (id, name, tab/pane counts, controller count) is
+The baseline `SessionSummary` (id, name, tab/pane counts, resize-client count) is
 frozen and stays the attach decision input. Identifying *which* session is
 which needs more, so the optional `session-metadata` feature adds it:
 
@@ -427,11 +445,13 @@ Core ↔ worker uses the same framing with worker-specific types. Core sends:
 - `WORKER_HISTORY_REQUEST{pane_id, first, count}`;
 - `WORKER_POLICY_REPLY{request_id, allowed, data}`;
 - `WORKER_SET_INTEREST{pane_id, want_damage bool}`;
-- `WORKER_QUERY_BASELINE{pane_id, baseline}` — the controller's base colours,
+- `WORKER_QUERY_BASELINE{pane_id, baseline}` — the resize client's base colours,
   palette and cursor defaults for query replies; sent after `WORKER_INIT` and
   on `SET_QUERY_BASELINE`;
 - `WORKER_PREVIEW_REQUEST{pane_id, request_id, cols, rows}`;
-- `WORKER_SHUTDOWN`.
+- `WORKER_SHUTDOWN`;
+- `WORKER_QUIESCE`, `WORKER_ADOPT`, `WORKER_RESUME` for a graceful core handoff;
+- `WORKER_PING` (liveness) and `WORKER_SET_SCROLLBACK` (config reload).
 
 Worker sends:
 
@@ -442,7 +462,8 @@ Worker sends:
 - `WORKER_PREVIEW{pane_id, request_id, preview}` — a bounded sampled visible grid;
 - `WORKER_PROGRAM{pane_id, records}` — the complete OSC 7501 record set after a change; full state, sent at most once per output frame, not per report;
 - `WORKER_EXIT{status, signal}`;
-- `WORKER_ERROR{code, message}`.
+- `WORKER_ERROR{code, message}`;
+- `WORKER_QUIESCED`, `WORKER_ADOPTED`, `WORKER_PONG`.
 
 The core relays relevant state/events to clients; it does not parse cells.
 `SET_INTEREST` lets a detached session stop streaming damage while the worker
@@ -459,16 +480,27 @@ continues to parse PTY output. On attach, core requests a full snapshot.
   is dropped and a full snapshot is queued instead.
 - A slow client cannot block pane parsing or the shell. It may be detached or
   throttled; observability records dropped/coalesced frames.
-- Policy requests have a timeout. No attached controller → deny/cancel
+- Policy requests have a timeout. No attached resize client → deny/cancel
   immediately for clipboard; ignore bell/notification; store title/cwd.
 
-## 9. Resize, input and controller rules
+## 9. Resize, input and shared-session rules
 
-- Only the controller may `SET_PANE_SIZE`, `PANE_INPUT` or change active pane.
+- `PANE_INPUT` requires an input-capable attachment (modes 0, 2, 3). Several
+  clients may type; bytes interleave between messages, never inside one.
+- `SET_PANE_SIZE` requires a resize-capable attachment (modes 0, 3). The core
+  applies the smallest grid requested by any resize-capable client for the
+  pane, so a small window cannot clip; detaching a client recomputes it. Cell
+  pixels are a hint from the most recent resize request.
+- Topology changes (`CREATE_TAB`, `SPLIT_PANE`, `CLOSE_*`, `SET_RATIO`) and
+  `SHUTDOWN` require resize capability. Observers and input-only clients can
+  read, type and capture but not restructure.
+- Active tab/pane is the client's own view under shared-session. The core keeps
+  the last hint for previews/metadata; clients do not follow another client's
+  view. Legacy clients keep the old core-driven behavior.
 - Core orders resize as today: apply VT dimensions, then PTY winsize (raising
   SIGWINCH), then notify clients of the new grid/generation.
-- Detached sessions keep their last grid. On attach, the controller may resize;
-  observers follow the controller's grid.
+- Detached sessions keep their last grid. On attach, a resize-capable client may
+  resize; read-only clients follow the session grid.
 - Input is already encoded by the client using the mirror's modes. Core does
   not reinterpret bytes and does not expose a command interpreter over the
   pane data path.
@@ -484,7 +516,7 @@ continues to parse PTY output. On attach, core requests a full snapshot.
   allocation from peer lengths.
 - Worker connections are inherited descriptors, not discoverable sockets.
 - A worker may not issue topology/control commands. Core validates every
-  client command against IDs it owns and the controller role.
+  client command against IDs it owns and the input/resize capabilities.
 - Terminal output cannot trigger `SHUTDOWN`, `CLOSE_*`, `SET_CONTROLLER` or
   `PANE_INPUT`.
 - Remote stage adds pairing, authentication, encryption and authorization;
@@ -500,7 +532,9 @@ continues to parse PTY output. On attach, core requests a full snapshot.
 - Integration: real PTY, detach/attach, resize, worker crash, core exit,
   stale socket, policy timeout, image replay, search history, session metadata
   and preview sampling.
-- Two-client: controller/observer, different fonts/themes, query baseline,
+- Two-client: controller/observer, two interactive shared clients, different
+  sizes (smallest grid), different fonts/themes, query baseline,
+  transfer-only attachments,
   promotion.
 - Race detector on core, workers and client mirror.
 - Performance: attach time, output MB/s, input latency, memory per pane,
@@ -548,5 +582,10 @@ client: shows crashed state; other panes continue
 - Full-snapshot size limits and chunking policy for large scrollback.
 - Whether history rows are streamed or fetched in pages by search.
 - Image replay bounds and whether decoded pixels are ever shared.
-- Controller promotion policy for observers.
+- Controller promotion policy is superseded by shared-session capabilities; a
+  legacy `SET_CONTROLLER` remains for old clients.
+- Live worker-code migration (PTY + full screen state) is deferred by ADR 0020;
+  old workers finish their panes.
+- `presentation-defaults` (core-provided palette/font-size fallback for a thin
+  client) remains planned until a client consumes it.
 - Protocol version 1 feature flags for remote/observer readiness.

@@ -75,8 +75,13 @@ make run                # login shell
 ./bin/term tui                # text-mode client in the current terminal
 ./bin/term tui 2              # ... attached to session 2
 ./bin/term tui --ssh me@dev   # ... to a session on a remote core
+./bin/term cp ./build.log :/tmp/            # upload into a session's cwd
+./bin/term cp --ssh me@dev :logs/app.log .  # download from a remote session
 ./bin/term install-cli        # link term and term-headless into PATH
 make linux                     # static Linux term-headless for remote hosts (amd64 + arm64)
+make dist                      # macOS zip + Linux .deb/.rpm packages for testers
+UI=0 make linux-packages       # .deb and .rpm for term-headless (from any machine)
+make linux-packages            # on Linux: .deb/.rpm for term-headless and the UI
 TERM_DEBUG=1 make run        # event-loop debug logging
 ```
 
@@ -91,8 +96,11 @@ Closing a window detaches it; the core and its panes keep running. Additional
 windows (`Cmd+N`) are created inside the same UI process, so macOS shows one
 application. Use `term ls` to see which sessions are attached, then
 `term attach <id>` to choose one explicitly. Without an id, `term` and
-`term attach` join the newest session that has no controller, or create a new
-session when every one is already attached. `Cmd+N` is a new terminal: it
+`term attach` join the newest session that has no resize owner, or create a new
+session when every one is already attached. `term attach <id>` can also join a
+session another window or agent drives: input is shared, resize follows the
+smallest interactive client, and `term attach --read-only <id>` stays an
+observer. `Cmd+N` is a new terminal: it
 always creates a fresh session rather than reattaching to a detached one.
 When several sessions are available, the launch window shows a picker:
 arrows or `j`/`k` choose, Enter attaches, `r` renames, `d` deletes the selected
@@ -102,9 +110,15 @@ window controls, so a wedged program can be removed without entering it),
 
 `term ctl` is the headless control CLI (`ls`, `new`, `panes`, `send`, `keys`,
 `capture`, `wait`, `resize`, `close`); a session it creates keeps running after
-the command exits. `term mcp` exposes the same control plane to local agents
+the command exits. `term cp` moves one file between this machine and a local or
+remote session's working directory over the same SSH target as attach;
+`term mcp` exposes upload/download as tools. A core update is handed over to
+the new binary without ending sessions: clients reconnect and reattach, and a
+running child keeps its original worker until the pane exits. `term mcp` exposes the same control plane to local agents
 over stdio using the Model Context Protocol. A session created through MCP is
-controlled by that server; attaching to a UI-owned session is read-only. The
+controlled by that server; on a shared-session core an agent may attach to a
+UI-owned session with input only (no resize), and an older core makes it
+read-only. The
 tools include `term_screenshot`, which renders a pane's visible grid to PNG with
 the headless software renderer, so an agent can look at the screen without a
 display server or macOS screen-recording permission. An

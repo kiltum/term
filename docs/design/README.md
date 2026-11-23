@@ -9,8 +9,10 @@ reload and a multiple-session picker. Multiple windows live in one UI process.
 The M7 control plane is live through `internal/control`, `term ctl` and the
 stdio `term mcp` adapter (ADR 0016). Remote attach over an SSH stdio tunnel is
 implemented (ADR 0017); the TUI fallback and transport hardening remain.
-Remaining client work is replaying image placements to a client that attaches
-after they were created.
+Shared sessions (ADR 0021), graceful core handoff (ADR 0020) and direct file
+transfer (ADR 0022) are implemented. Remaining client work is replaying image
+placements to a client that attaches after they were created, a UI drag-and-drop
+transfer target, and optional presentation defaults for thin clients.
 
 | Document | Purpose | Status |
 |---|---|---|
@@ -20,6 +22,9 @@ after they were created.
 | [../adr/0015-process-architecture.md](../adr/0015-process-architecture.md) | decision record for the split | proposed |
 | [../adr/0018-program-status-and-attention.md](../adr/0018-program-status-and-attention.md) | OSC 7501 program status and the visual bell | accepted |
 | [../adr/0019-force-session-delete.md](../adr/0019-force-session-delete.md) | force-delete a session from the picker | accepted |
+| [../adr/0020-graceful-core-handoff.md](../adr/0020-graceful-core-handoff.md) | update the core without ending sessions | accepted |
+| [../adr/0021-shared-sessions.md](../adr/0021-shared-sessions.md) | multiple input clients, capabilities, per-client view | accepted |
+| [../adr/0022-direct-file-transfer.md](../adr/0022-direct-file-transfer.md) | `term cp`/MCP transfer over the attach path | accepted |
 | [../ROADMAP.md](../ROADMAP.md) | M6 milestones and parity gates | updated |
 
 ## Review checklist
@@ -29,8 +34,10 @@ after they were created.
 - [ ] Clients render session content with their own theme, fonts and policy.
 - [ ] Application-set colors/cursor state are session state, distinct from
       client defaults and carried with an explicit "set" flag.
-- [ ] One controller per session; observer and multi-client rules are defined
-      in the first protocol version.
+- [x] Input and resize are separate capabilities; multiple input clients are
+      allowed and one geometry policy (smallest interactive grid) is defined.
+- [ ] Handoff preserves session ids, worker PTYs and program state; a failed
+      takeover resumes the old core.
 - [ ] Detaching a client does not kill panes; only a live-pane count of zero
       ends a session/core.
 - [ ] A worker crash is reported as `crashed`, not silently as a detached

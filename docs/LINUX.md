@@ -3,8 +3,9 @@
 The core, workers, renderer, input, control plane, MCP server and Gio client
 build and run on Linux. A **static `term-headless`** binary contains the core,
 workers, SSH proxy and the `ls`/`ctl`/`mcp` CLIs without Gio, X11/Wayland or
-desktop libraries, so a server host can be prepared with one file. macOS remains the packaged distribution; Linux has no
-`.deb`/AppImage yet.
+desktop libraries, so a server host can be prepared with one file. Linux
+`.deb`/`.rpm` packages are available for both the headless companion and the
+Gio UI (the UI package must be built on Linux).
 
 ## Requirements
 
@@ -43,7 +44,9 @@ make linux LINUX_ARCHS=arm64              # just bin/linux-arm64/term-headless
 ```
 
 Copy that file to the server as `term-headless`; no Go toolchain or desktop
-libraries are needed there. The GUI client then uses it by default:
+libraries are needed there.
+
+The GUI client then uses it by default:
 
 ```sh
 term attach --ssh user@server
@@ -52,7 +55,51 @@ term ls --ssh user@server
 term attach --ssh user@server --remote-term /opt/term/term-headless
 ```
 
-Headless and remote workflows work without a display:
+## Packages
+
+`make tools` installs the pinned `nfpm` packager. Then:
+
+```sh
+UI=0 make linux-packages     # headless only; works from any machine
+make linux-packages          # on Linux: headless + the Gio UI for this host
+make deb                     # one format only
+make rpm
+make dist                    # macOS zip + Linux packages together
+LINUX_ARCHS=amd64 make deb   # a single architecture
+```
+
+Artifacts land in `dist/linux/`:
+
+```text
+term-headless_<version>_amd64.deb      term-headless-<version>.x86_64.rpm
+term_<version>_amd64.deb               term-<version>.x86_64.rpm
+```
+
+Install on Debian/Ubuntu:
+
+```sh
+sudo apt install ./term-headless_*.deb
+sudo apt install ./term_*.deb ./term-headless_*.deb   # desktop
+```
+
+On Fedora/openSUSE:
+
+```sh
+sudo dnf install ./term-headless-*.rpm
+sudo dnf install ./term-*.rpm ./term-headless-*.rpm
+```
+
+The headless package is a single static `/usr/bin/term-headless` and has no
+runtime dependencies. The UI package installs `/usr/bin/term`, a desktop entry
+and hicolor icons, and depends on the X11/Wayland/EGL runtime libraries
+(`libx11-6`, `libxkbcommon-x11-0`, `libwayland-client0`, `libwayland-egl1`,
+`libegl1`, …; RPM names `libX11`, `libxkbcommon-x11`, `mesa-libEGL`, …).
+`term-headless` is only a recommendation: the UI binary contains its own local
+core, and the headless package is what a server host needs.
+
+The UI package is only built where `make linux-ui` can succeed: a Linux host
+with the development packages listed above. Cross-building cgo for Linux from
+macOS is not supported; build headless packages there with `UI=0`. Headless and remote workflows work without a display:
 
 ```sh
 ./bin/term-headless ctl new --name build
@@ -92,4 +139,5 @@ after installing the packages above.
   monochrome glyphs.
 - Window opacity is a macOS window property; padding, theme, tab bar,
   background images and per-pane fonts work.
-- No desktop packaging, autostart entry or tray integration yet.
+- No autostart entry, tray integration or AppImage yet. `.deb`/`.rpm` packages
+  exist for the headless companion and (on a Linux build host) the UI.

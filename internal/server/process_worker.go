@@ -1,11 +1,14 @@
 package server
 
 import (
+	"errors"
 	"fmt"
+	"net"
 	"os"
 	"os/exec"
 	"sync"
 	"syscall"
+	"time"
 
 	"golang.org/x/sys/unix"
 
@@ -23,12 +26,20 @@ func NewProcessWorker(protocol.PaneID, protocol.GridSize, protocol.CellSize, pro
 	if err != nil {
 		return nil, fmt.Errorf("server: worker socketpair: %w", err)
 	}
-	parent := os.NewFile(uintptr(fds[0]), "worker-parent")
+	parentFile := os.NewFile(uintptr(fds[0]), "worker-parent")
 	child := os.NewFile(uintptr(fds[1]), "worker-child")
-	if parent == nil || child == nil {
+	if parentFile == nil || child == nil {
 		_ = unix.Close(fds[0])
 		_ = unix.Close(fds[1])
 		return nil, fmt.Errorf("server: worker socketpair files")
+	}
+	// A net.Conn wraps the socketpair with the runtime poller, so the core can
+	// set read deadlines during a handoff pause.
+	parentConn, err := net.FileConn(parentFile)
+	_ = parentFile.Close()
+	if err != nil {
+		_ = child.Close()
+		return nil, fmt.Errorf("server: worker connection: %w", err)
 	}
 	cmd := exec.Command(exe, "__worker")
 	cmd.ExtraFiles = []*os.File{child}
@@ -36,16 +47,16 @@ func NewProcessWorker(protocol.PaneID, protocol.GridSize, protocol.CellSize, pro
 	cmd.Stderr = os.Stderr
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	if err := cmd.Start(); err != nil {
-		_ = parent.Close()
+		_ = parentConn.Close()
 		_ = child.Close()
 		return nil, fmt.Errorf("server: start worker: %w", err)
 	}
 	_ = child.Close()
 
 	w := &processWorker{
-		file: parent,
-		r:    protocol.NewReader(parent, protocol.DefaultLimits()),
-		w:    protocol.NewWriter(parent, protocol.DefaultLimits()),
+		conn: parentConn,
+		r:    protocol.NewReader(parentConn, protocol.DefaultLimits()),
+		w:    protocol.NewWriter(parentConn, protocol.DefaultLimits()),
 		cmd:  cmd,
 		done: make(chan struct{}),
 		stop: make(chan struct{}),
@@ -53,13 +64,13 @@ func NewProcessWorker(protocol.PaneID, protocol.GridSize, protocol.CellSize, pro
 	go func() {
 		_ = cmd.Wait()
 		close(w.done)
-		_ = parent.Close()
+		_ = parentConn.Close()
 	}()
 	return w, nil
 }
 
 type processWorker struct {
-	file *os.File
+	conn net.Conn
 	r    *protocol.Reader
 	w    *protocol.Writer
 	cmd  *exec.Cmd
@@ -81,8 +92,8 @@ func (w *processWorker) Done() <-chan struct{} { return w.done }
 func (w *processWorker) Close() error {
 	w.once.Do(func() {
 		close(w.stop)
-		if w.file != nil {
-			_ = w.file.Close()
+		if w.conn != nil {
+			_ = w.conn.Close()
 		}
 		if w.cmd != nil && w.cmd.Process != nil {
 			_ = w.cmd.Process.Kill()
@@ -90,3 +101,31 @@ func (w *processWorker) Close() error {
 	})
 	return nil
 }
+
+// handoffFD exposes the core side of the worker channel for SCM_RIGHTS during
+// a graceful handoff.
+func (w *processWorker) handoffFD() (int, error) {
+	sc, ok := w.conn.(syscall.Conn)
+	if !ok {
+		return 0, errors.New("server: worker connection has no descriptor")
+	}
+	raw, err := sc.SyscallConn()
+	if err != nil {
+		return 0, err
+	}
+	fd := -1
+	if err := raw.Control(func(f uintptr) { fd = int(f) }); err != nil {
+		return 0, err
+	}
+	if fd < 0 {
+		return 0, errors.New("server: worker connection has no descriptor")
+	}
+	return fd, nil
+}
+
+// pauseReads wakes a blocked Recv so the old core stops competing with the new
+// core for frames on the handed-over descriptor.
+func (w *processWorker) pauseReads() error { return w.conn.SetReadDeadline(time.Now()) }
+
+// resumeReads clears the pause deadline after an aborted handoff.
+func (w *processWorker) resumeReads() error { return w.conn.SetReadDeadline(time.Time{}) }

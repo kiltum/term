@@ -277,6 +277,8 @@ func listFeatures() []protocol.Feature {
 		{Name: protocol.FeatureSessionMetadata, Version: 2},
 		{Name: protocol.FeatureProgramStatus, Version: 1},
 		{Name: protocol.FeatureObserverClient, Version: 1},
+		{Name: protocol.FeatureSharedSession, Version: 1},
+		{Name: protocol.FeatureFileTransfer, Version: 1},
 	}
 }
 

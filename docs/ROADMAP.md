@@ -198,14 +198,28 @@ Design documents:
   chooser (free, attached and `New session` rows) instead of attaching to the
   newest free one.
 - [ ] Image replay to a client that attaches after placements were created.
+- [x] Shared sessions: multiple input-capable clients per session, input vs
+  resize capabilities, the smallest interactive grid, per-client view, and
+  read-only observers (ADR 0021, protocol 1.4).
+- [x] Graceful core handoff: worker quiesce/adopt, state handoff, listener and
+  worker fd transfer, client reconnect (ADR 0020).
+- [ ] TUI and control-client transparent reconnect across a handoff (the GUI
+  reconnects; one-shot ctl commands fail and are retried by the caller).
+- [x] `term attach --read-only` (observer mode) for a desktop window.
+- [ ] `term tui --read-only`.
+- [x] Client writes through a bounded asynchronous writer, so a stalled core or
+  SSH link cannot freeze the UI event loop.
 - [x] Session identification: per-session title and working directory from the
   active pane in the picker and `term ls`, an optional bounded screen preview
   for the selected session, and `term rename`/picker `r` for a user-chosen
   name. New `session-metadata` protocol feature; `SessionSummary` is unchanged.
 - [x] Client presentation reload: `[reload] watch`, `cmd+alt+r` and SIGHUP
   rebuild fonts, theme, padding, opacity, background, tab bar, keybindings and
-  policy without restarting sessions. Core-side session/worker settings
-  (scrollback, shell/env) still need a push path.
+  policy without restarting sessions.
+- [x] Core-side session config reload and `GET_SESSION_CONFIG`; scrollback
+  applies live, shell/env/cwd to new panes.
+- [ ] Optional `presentation-defaults` for clients with no local config.
+- [x] Worker heartbeat probes and a bounded worker input writer.
 - [x] Client synchronized-output batching (mode 2026): hold the last presented
   frame, buffer damage and force a full repaint on reset or the one-second
   safety timeout.
@@ -267,6 +281,11 @@ Post-M6 capabilities, using the core/client boundary.
 - [x] Remote attach over SSH stdio: `term attach --ssh host [id]`, remote
   `term ls --ssh`, a same-user `__remote-proxy`, and local UI rendering of the
   remote session. No listener and no forwarding; SSH does auth/encryption.
+- [x] Direct file transfer over the attach target: `term cp --ssh`, MCP
+  upload/download on a separate connection with per-chunk acks (ADR 0022).
+- [ ] UI drag-and-drop file transfer and a transfer progress panel (needs
+  Gio file-drop events; `term cp` and MCP already cover the operation).
+  TXF/1 (ADR 0014) remains for sessions that end inside tmux/screen.
 - [x] `term-headless`: a CGO-disabled, statically linked pure-Go companion
   with `__core`/`__worker`/`__remote-proxy` and `ls`/`ctl`/`mcp`. It installs
   on a Linux server without Go or X11/Wayland/desktop libraries, and is the
@@ -284,10 +303,10 @@ These are deliberate decisions, not forgotten work.
 
 - **Developer ID signing and notarization** — paused; unsigned macOS builds are
   used internally and distributed manually.
-- **Linux packaging and desktop effects** — paused. Linux builds and runs from
-  source (see `docs/LINUX.md`), but there is no `.deb`/AppImage, desktop entry
-  or tray integration, and notifications/dialogs/open-URL/color-emoji platform
-  effects are still macOS-only.
+- **Linux desktop effects** — paused. Linux builds and runs from source and
+  now ships `.deb`/`.rpm` packages for `term-headless` and the Gio UI (see
+  `docs/LINUX.md`); there is no AppImage, tray integration, autostart entry or
+  desktop notifications/dialogs/open-URL/color-emoji yet.
 
 ## Performance budgets
 

@@ -266,7 +266,10 @@ func (r *Renderer) faceFor(ch rune) font.Face {
 // thickening.
 func (r *Renderer) faceForStyle(ch rune, bold, italic bool) faceChoice {
 	if !bold && !italic {
-		return faceChoice{face: r.face}
+		// Plain text still needs the per-rune fallback: a primary family such
+		// as Courier can lack Cyrillic or CJK glyphs, and returning r.face here
+		// drew its .notdef box instead of the fallback face.
+		return faceChoice{face: r.faceFor(ch)}
 	}
 	key := faceKey{ch: ch, bold: bold, italic: italic}
 	if choice, ok := r.runeStyleFace[key]; ok {

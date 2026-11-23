@@ -4,6 +4,7 @@
 package corecmd
 
 import (
+	"errors"
 	"flag"
 	"log/slog"
 	"os"
@@ -14,6 +15,7 @@ import (
 	"strings"
 	"sync"
 	"syscall"
+	"time"
 
 	"github.com/kiltum/term/internal/config"
 	"github.com/kiltum/term/internal/core"
@@ -33,12 +35,57 @@ func Run(args []string) error {
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	cfg, err := config.Load(*configPath)
+	opts, perUser, err := coreOptions(*configPath, *execCmd, fs.Args())
 	if err != nil {
 		return err
 	}
+	s, err := server.Start(opts)
+	if err != nil {
+		return err
+	}
+	if perUser {
+		go watchSessionConfig(*configPath, s)
+	}
+	return serve(s, perUser)
+}
+
+// Takeover adopts a live core's sessions into this process. The launcher starts
+// it when the binary on disk is newer than the running core (ADR 0020).
+func Takeover(args []string) error {
+	fs := flag.NewFlagSet("__takeover", flag.ContinueOnError)
+	configPath := fs.String("config", "", "config file")
+	execCmd := fs.String("exec", "", "run this command instead of the configured shell")
+	socket := fs.String("socket", "", "core socket to take over")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if *socket == "" {
+		return errors.New("corecmd: takeover needs -socket")
+	}
+	opts, perUser, err := coreOptions(*configPath, *execCmd, fs.Args())
+	if err != nil {
+		return err
+	}
+	s, err := server.Takeover(*socket, opts)
+	if err != nil {
+		return err
+	}
+	if perUser {
+		go watchSessionConfig(*configPath, s)
+	}
+	return serve(s, perUser)
+}
+
+// coreOptions resolves the session/worker settings shared by a fresh core and
+// a takeover. The bool reports whether this is the per-user core (which saves
+// the last working directory).
+func coreOptions(configPath, execCmd string, args []string) (server.Options, bool, error) {
+	cfg, err := config.Load(configPath)
+	if err != nil {
+		return server.Options{}, false, err
+	}
 	sess := cfg.SessionSettings()
-	prog, progArgs := shellCommand(*execCmd, fs.Args(), sess.Shell)
+	prog, progArgs := shellCommand(execCmd, args, sess.Shell)
 	opts := server.Options{
 		CoreVersion: version.Terminal(),
 		Session: protocol.WorkerSessionConfig{
@@ -57,25 +104,87 @@ func Run(args []string) error {
 	}
 	// `-e` is a private run-to-completion core; it must not overwrite the
 	// user's remembered session directory.
-	if *execCmd == "" {
+	perUser := execCmd == ""
+	if perUser {
 		opts.OnSessionDir = saveDirectory
 	}
-	s, err := server.Start(opts)
-	if err != nil {
-		return err
+	return opts, perUser, nil
+}
+
+// watchSessionConfig re-reads the config file and applies the session/worker
+// part to the running core. Presentation settings are the client's business;
+// shell, environment and cwd apply to new panes, scrollback to live workers.
+func watchSessionConfig(configPath string, s *server.Server) {
+	path := configPath
+	if path == "" {
+		path = config.DefaultPath()
 	}
+	if path == "" {
+		return
+	}
+	var lastMod time.Time
+	var lastSize int64
+	first := true
+	for {
+		time.Sleep(time.Second)
+		info, err := os.Stat(path)
+		if err != nil {
+			if !os.IsNotExist(err) {
+				slog.Debug("watch session config", "err", err)
+			}
+			continue
+		}
+		mod, size := info.ModTime(), info.Size()
+		if first {
+			first = false
+			lastMod, lastSize = mod, size
+			continue
+		}
+		if mod.Equal(lastMod) && size == lastSize {
+			continue
+		}
+		lastMod, lastSize = mod, size
+		cfg, err := config.Load(configPath)
+		if err != nil {
+			slog.Warn("reload session config", "err", err)
+			continue
+		}
+		if !cfg.Reload.Watch {
+			continue
+		}
+		s.UpdateSessionConfig(workerConfigFromConfig(cfg))
+		slog.Info("core: session config reloaded")
+	}
+}
+
+// workerConfigFromConfig is the session/worker part of a parsed config.
+func workerConfigFromConfig(cfg config.Config) protocol.WorkerSessionConfig {
+	sess := cfg.SessionSettings()
+	prog, progArgs := shellCommand("", nil, sess.Shell)
+	return protocol.WorkerSessionConfig{
+		Name:       prog,
+		Args:       progArgs,
+		Env:        mergedEnv(sess.Env),
+		Dir:        sess.Shell.WorkingDirectory,
+		Scrollback: uint32(sess.Scrollback),
+	}
+}
+
+// serve waits for the core to exit and persists the last directory for the
+// per-user core.
+func serve(s *server.Server, perUser bool) error {
 	defer func() { _ = s.Close() }()
 	signals := make(chan os.Signal, 1)
 	signal.Notify(signals, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	defer signal.Stop(signals)
 	select {
 	case <-s.Done():
-		if *execCmd == "" {
+		if perUser {
 			saveDirectory(latestSessionDir(s.Workspace()))
 		}
 		return nil
 	case <-signals:
-		if *execCmd == "" {
+		if perUser {
 			saveDirectory(latestSessionDir(s.Workspace()))
 		}
 		return s.Close()

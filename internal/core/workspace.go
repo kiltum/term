@@ -406,15 +406,16 @@ func (w *Workspace) MarkPaneCrashed(paneID PaneID, exitCode int) error {
 	return nil
 }
 
-// AttachClient attaches a client to a session and returns its new ID. A
-// session accepts one controller and any number of observers; attaching a
-// second controller returns ErrControllerExists. Use SetController to promote
-// an attached observer.
+// AttachClient attaches a client to a session and returns its new ID. Legacy
+// controllers (mode AttachController) remain exclusive; shared-session modes
+// (AttachInput, AttachInteractive) may be attached alongside others. The
+// session's controller field names the primary resize client used for query
+// baselines and summaries; additional interactive clients keep their own mode.
 func (w *Workspace) AttachClient(sessionID SessionID, name string, mode AttachMode) (ClientID, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 
-	if mode != AttachController && mode != AttachObserver {
+	if !mode.Valid() {
 		return 0, fmt.Errorf("core: attach client to session %d: %w", sessionID, ErrInvalidAttachMode)
 	}
 	s, ok := w.sessions[sessionID]
@@ -432,7 +433,7 @@ func (w *Workspace) AttachClient(sessionID SessionID, name string, mode AttachMo
 	c := &client{id: id, session: s, name: name, mode: mode}
 	s.clients = append(s.clients, c)
 	w.clients[id] = c
-	if mode == AttachController {
+	if mode.Resize() && s.controller == 0 {
 		s.controller = id
 	}
 	return id, nil
@@ -457,6 +458,14 @@ func (w *Workspace) DetachClient(clientID ClientID) error {
 	}
 	if s.controller == c.id {
 		s.controller = 0
+		// Shared sessions may have other resize-capable clients; the primary
+		// moves to one of them. Observers are never promoted implicitly.
+		for _, other := range s.clients {
+			if other.mode.Resize() {
+				s.controller = other.id
+				break
+			}
+		}
 	}
 	delete(w.clients, c.id)
 	c.session = nil

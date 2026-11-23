@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"gioui.org/app"
+	"gioui.org/io/system"
 
 	"github.com/kiltum/term/internal/client"
 	"github.com/kiltum/term/internal/input"
@@ -538,6 +539,14 @@ type clientState struct {
 	done     chan struct{}
 	closeOne sync.Once
 
+	// closing is set once the window should stop drawing and close; inFrame is
+	// set while the event loop handles a FrameEvent. requestClose waits for
+	// inFrame to clear: Gio's macOS backend deadlocks when a close is serviced
+	// between Event returning and Frame completing, which is exactly what
+	// w.Perform(ActionClose) from a frame handler causes.
+	closing atomic.Bool
+	inFrame atomic.Bool
+
 	sessionClosed bool
 	failed        bool
 	lastMouse     input.MouseButton
@@ -548,6 +557,24 @@ type clientState struct {
 	// themeName is the theme confirmed from the Cmd+I overlay; reloads keep it.
 	themeName string
 	themeMenu *themeMenuState
+
+	// sharedSession is set when the core negotiated shared-session: several
+	// input-capable clients may attach, and this client keeps its own active
+	// tab/pane instead of following the core's hint. attachMode is what this
+	// client asked for; viewInit distinguishes the first topology from later
+	// broadcasts that must not move the user's view.
+	sharedSession bool
+	attachMode    protocol.AttachMode
+	viewInit      bool
+
+	// Reconnect state (ADR 0020). connDone stops the reader of an abandoned
+	// connection; reconnectCh receives a new attachment from the keep-alive
+	// goroutine. These fields are only touched by the event loop.
+	connDone        chan struct{}
+	reconnecting    bool
+	reconnectGaveUp bool
+	reconnectCh     chan attachResult
+	readOnlyAttach  bool
 }
 
 func newClientState(conn coreConn, opts presentation.Options) *clientState {
@@ -568,6 +595,7 @@ func newClientState(conn coreConn, opts presentation.Options) *clientState {
 		keyChords:      make(chan platform.KeyChord, 16),
 		reloadCh:       make(chan presentation.Options, 1),
 		attachCh:       make(chan attachResult, 1),
+		reconnectCh:    make(chan attachResult, 1),
 		bindings:       bindings,
 		colorGlyph:     makeColorGlyph(opts),
 		bellLimiter:    policy.NewBellLimiter(nil),
@@ -709,6 +737,44 @@ func (st *clientState) applyPresentation(opts presentation.Options) {
 	}
 }
 
+// requestClose closes this window and keeps retrying until the close is
+// accepted. The event loop stops drawing once closing is set and returns to
+// w.Event(); only after that does this call Perform. Calling Perform between
+// Event and Frame makes gio_onDestroy wedge the AppKit main thread in
+// FlushEvents, which strands the whole application on the beachball.
+func (st *clientState) requestClose() {
+	if st.win == nil || !st.closing.CompareAndSwap(false, true) {
+		return
+	}
+	go func() {
+		for i := 0; i < 40; i++ {
+			if st.inFrame.Load() {
+				time.Sleep(2 * time.Millisecond)
+				continue
+			}
+			select {
+			case <-st.done:
+				return
+			default:
+			}
+			// Let the loop reach its blocking Event call.
+			time.Sleep(5 * time.Millisecond)
+			st.win.Perform(system.ActionClose)
+			select {
+			case <-st.done:
+				return
+			case <-time.After(200 * time.Millisecond):
+			}
+		}
+		// The close never took; let a later action try again.
+		select {
+		case <-st.done:
+		default:
+			st.closing.Store(false)
+		}
+	}()
+}
+
 // close releases the connection and every rendering resource. It never closes
 // the core; dropping the socket detaches this client.
 func (st *clientState) close() {
@@ -732,25 +798,31 @@ func (st *clientState) close() {
 // closes. It is the only goroutine that calls conn.Read; it never touches
 // clientState's model, only enqueueing messages and waking the window.
 func (st *clientState) startReader(wake func()) {
+	conn, in, readErr := st.conn, st.in, st.readErr
+	stop := st.connDone
 	go func() {
 		for {
-			m, err := st.conn.Read()
+			m, err := conn.Read()
 			if err != nil {
 				select {
 				case <-st.done:
 					return
+				case <-stop:
+					return
 				default:
 				}
 				select {
-				case st.readErr <- err:
+				case readErr <- err:
 				default:
 				}
 				wake()
 				return
 			}
 			select {
-			case st.in <- m:
+			case in <- m:
 			case <-st.done:
+				return
+			case <-stop:
 				return
 			}
 			wake()
@@ -758,9 +830,122 @@ func (st *clientState) startReader(wake func()) {
 	}()
 }
 
+// canReconnect reports whether a transport loss should be retried instead of
+// closing the window. A real session end closes the window.
+func (st *clientState) canReconnect() bool {
+	return st.connect != nil && st.session != 0 && !st.reconnectGaveUp
+}
+
+// beginReconnect abandons the current connection and starts a background
+// reattach. It is called from the event loop on a retryable transport loss,
+// including the HANDOFF notice sent before a core update.
+func (st *clientState) beginReconnect() {
+	if st.reconnecting || !st.canReconnect() || st.picker != nil {
+		return
+	}
+	st.reconnecting = true
+	st.failed = false
+	conn := st.conn
+	if st.connDone != nil {
+		close(st.connDone)
+		st.connDone = nil
+	}
+	st.conn = nil
+	st.in = make(chan protocol.Message, 256)
+	st.readErr = make(chan error, 1)
+	if conn != nil {
+		_ = conn.Close()
+	}
+	opts := st.opts
+	session := st.session
+	connect := st.connect
+	st.invalidate()
+	slog.Debug("clientui: reconnecting to core", "session", session)
+	go func() {
+		var lastErr error
+		for attempt := 0; attempt < 60; attempt++ {
+			if attempt > 0 {
+				select {
+				case <-st.done:
+					return
+				case <-time.After(200 * time.Millisecond):
+				}
+			}
+			conn, attached, pending, err := dialAttach(connect, opts, session, false, st.readOnlyAttach)
+			if err == nil {
+				res := attachResult{conn: conn, attached: attached, pending: pending}
+				select {
+				case st.reconnectCh <- res:
+				case <-st.done:
+					_ = conn.Close()
+				}
+				return
+			}
+			lastErr = err
+		}
+		select {
+		case st.reconnectCh <- attachResult{err: lastErr}:
+		case <-st.done:
+		}
+	}()
+}
+
+// pollReconnect applies a completed reattach on the event loop.
+func (st *clientState) pollReconnect() {
+	select {
+	case res := <-st.reconnectCh:
+		st.reconnecting = false
+		if res.err != nil {
+			slog.Warn("clientui: reconnect failed", "err", res.err)
+			st.reconnectGaveUp = true
+			st.failed = true
+			st.invalidate()
+			return
+		}
+		st.conn = res.conn
+		st.sharedSession = res.conn.Supports(protocol.FeatureSharedSession) > 0
+		st.attachMode = protocol.AttachController
+		if st.sharedSession {
+			st.attachMode = protocol.AttachInteractive
+		}
+		if st.readOnlyAttach {
+			st.attachMode = protocol.AttachObserver
+		}
+		st.connDone = make(chan struct{})
+		st.sessionClosed = false
+		st.failed = false
+		st.reconnectGaveUp = false
+		st.applyTopology(res.attached.Tabs, res.attached.ActiveTab)
+		for _, msg := range res.pending {
+			st.handleMessage(msg)
+		}
+		st.startReader(st.invalidate)
+		st.send(&protocol.SetQueryBaseline{Baseline: queryBaseline(st.opts)})
+		slog.Debug("clientui: reattached after core update", "session", st.session)
+		st.invalidate()
+	default:
+	}
+}
+
 // applyTopology rebuilds the tabs and split trees, preserving mirrors and
 // renderers for pane ids that survive the update.
 func (st *clientState) applyTopology(tabs []protocol.TabTopology, activeTab protocol.TabID) {
+	// On a shared session the user's tab and pane belong to this client: a
+	// broadcast from another client (or this client's own hint) must not move
+	// the view. The first topology after attaching still uses the core hint.
+	var prevTab protocol.TabID
+	if st.sharedSession && st.viewInit && st.activeTab >= 0 && st.activeTab < len(st.tabs) {
+		prevTab = st.tabs[st.activeTab].id
+	}
+	prevPane := make(map[protocol.TabID]protocol.PaneID, len(st.tabs))
+	if st.sharedSession && st.viewInit {
+		for _, t := range st.tabs {
+			if t.active != nil {
+				prevPane[t.id] = t.active.id
+			}
+		}
+	}
+
 	old := st.panes
 	fresh := make(map[protocol.PaneID]*paneState, len(old))
 	out := make([]*tabState, 0, len(tabs))
@@ -768,6 +953,9 @@ func (st *clientState) applyTopology(tabs []protocol.TabTopology, activeTab prot
 		tab := &tabState{id: spec.TabID}
 		tab.root = st.buildNode(spec.Root, fresh)
 		if p := fresh[spec.ActivePane]; p != nil {
+			tab.active = p
+		}
+		if p := fresh[prevPane[spec.TabID]]; p != nil {
 			tab.active = p
 		}
 		if tab.active == nil {
@@ -783,14 +971,23 @@ func (st *clientState) applyTopology(tabs []protocol.TabTopology, activeTab prot
 	st.tabs = out
 	st.panes = fresh
 	st.activeTab = 0
-	if activeTab != 0 {
+	if hint := activeTab; hint != 0 {
 		for i, tab := range out {
-			if tab.id == activeTab {
+			if tab.id == hint {
 				st.activeTab = i
 				break
 			}
 		}
 	}
+	if prevTab != 0 {
+		for i, tab := range out {
+			if tab.id == prevTab {
+				st.activeTab = i
+				break
+			}
+		}
+	}
+	st.viewInit = true
 	if st.focusNotified != nil && fresh[st.focusNotified.id] != st.focusNotified {
 		st.focusNotified = nil
 	}
@@ -1005,7 +1202,7 @@ func (st *clientState) noteUserInput(p *paneState) {
 }
 
 func (st *clientState) sendToPane(p *paneState, data []byte) {
-	if p == nil || len(data) == 0 {
+	if p == nil || len(data) == 0 || !st.attachMode.Input() {
 		return
 	}
 	if p.selSelecting || !p.sel.Empty() {

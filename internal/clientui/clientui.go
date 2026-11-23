@@ -16,13 +16,11 @@ import (
 	"log/slog"
 	"strings"
 	"sync"
-	"time"
 
 	"gioui.org/app"
 	"gioui.org/io/clipboard"
 	"gioui.org/io/event"
 	"gioui.org/io/key"
-	"gioui.org/io/system"
 	"gioui.org/layout"
 	"gioui.org/op"
 	"gioui.org/unit"
@@ -57,6 +55,9 @@ type Options struct {
 	// Connect opens one core connection. Nil dials CorePath over the local Unix
 	// socket; a remote attach supplies an SSH-backed stream here.
 	Connect func(protocol.Hello) (*client.Conn, error)
+	// ReadOnly attaches as an observer: input and resize are ignored. It needs
+	// an explicit session id.
+	ReadOnly bool
 }
 
 type connectFunc func(protocol.Hello) (*client.Conn, error)
@@ -79,7 +80,10 @@ func Run(opts Options) error {
 		}
 	}
 
-	m := &windowManager{connect: connect, ui: uio, done: make(chan struct{}), reloadConfig: opts.ReloadConfig}
+	if opts.ReadOnly && opts.SessionID == 0 {
+		return errors.New("clientui: --read-only needs a session id")
+	}
+	m := &windowManager{connect: connect, ui: uio, readOnly: opts.ReadOnly, done: make(chan struct{}), reloadConfig: opts.ReloadConfig}
 	// Keyboard layout switches update the configured per-layout cursor color.
 	// The platform reads the source on the AppKit main thread and delivers it
 	// on a dispatcher goroutine: calling Window.Invalidate on the main thread
@@ -134,8 +138,9 @@ func Run(opts Options) error {
 // core client with its own connection and session, exactly like a separate
 // process, but they share one AppKit application.
 type windowManager struct {
-	connect connectFunc
-	ui      presentation.Options
+	connect  connectFunc
+	ui       presentation.Options
+	readOnly bool
 	// layoutID is the last keyboard layout reported by the platform, cached
 	// so a window that opens before the first query result still gets it.
 	layoutID string
@@ -159,7 +164,7 @@ func (m *windowManager) open(sessionID protocol.SessionID, create bool) error {
 	m.mu.Lock()
 	ui := m.ui
 	m.mu.Unlock()
-	conn, attached, pending, err := dialAttach(m.connect, ui, sessionID, create)
+	conn, attached, pending, err := dialAttach(m.connect, ui, sessionID, create, m.readOnly)
 	if err != nil {
 		return err
 	}
@@ -188,7 +193,7 @@ func (m *windowManager) openInitial() error {
 		m.openPicker(sessions, meta, programs)
 		return nil
 	}
-	attached, pending, err := attachOn(conn, hello, 0, false)
+	attached, pending, err := attachOn(conn, hello, 0, false, m.readOnly)
 	if err != nil {
 		_ = conn.Close()
 		return err
@@ -205,6 +210,15 @@ func (m *windowManager) startAttached(conn *client.Conn, ui presentation.Options
 	st.quitAll = m.closeAll
 	st.reloadConfig = m.requestReload
 	registerChordClient(st)
+	st.sharedSession = conn.Supports(protocol.FeatureSharedSession) > 0
+	st.attachMode = protocol.AttachController
+	if st.sharedSession {
+		st.attachMode = protocol.AttachInteractive
+	}
+	if m.readOnly {
+		st.attachMode = protocol.AttachObserver
+	}
+	st.readOnlyAttach = m.readOnly
 	st.session = attached.SessionID
 	st.applyTopology(attached.Tabs, attached.ActiveTab)
 	// A fast worker can produce a snapshot before ATTACHED reaches us. Replay
@@ -239,24 +253,25 @@ func (m *windowManager) startWindow(st *clientState, ui presentation.Options) {
 	}
 
 	go func() {
-		err := st.eventLoop(w)
-		if err != nil {
-			slog.Warn("clientui: window", "err", err)
-		}
-		st.close()
-		m.mu.Lock()
-		if err != nil && first && m.firstErr == nil {
-			// A window that cannot start is a startup failure for the first
-			// window; a later window's failure must not end the process.
-			m.firstErr = err
-		}
-		delete(m.windows, st)
-		m.live--
-		last := m.live == 0
-		m.mu.Unlock()
-		if last {
-			m.doneOnce.Do(func() { close(m.done) })
-		}
+		st.eventLoop(w, func(err error) {
+			if err != nil {
+				slog.Warn("clientui: window", "err", err)
+			}
+			st.close()
+			m.mu.Lock()
+			if err != nil && first && m.firstErr == nil {
+				// A window that cannot start is a startup failure for the first
+				// window; a later window's failure must not end the process.
+				m.firstErr = err
+			}
+			delete(m.windows, st)
+			m.live--
+			last := m.live == 0
+			m.mu.Unlock()
+			if last {
+				m.doneOnce.Do(func() { close(m.done) })
+			}
+		})
 	}()
 }
 
@@ -369,13 +384,13 @@ func (m *windowManager) requestReload() {
 // is gone.
 func (m *windowManager) closeAll() {
 	m.mu.Lock()
-	windows := make([]*app.Window, 0, len(m.windows))
-	for _, w := range m.windows {
-		windows = append(windows, w)
+	states := make([]*clientState, 0, len(m.windows))
+	for st := range m.windows {
+		states = append(states, st)
 	}
 	m.mu.Unlock()
-	for _, w := range windows {
-		go w.Perform(system.ActionClose)
+	for _, st := range states {
+		st.requestClose()
 	}
 }
 
@@ -421,6 +436,8 @@ func clientFeatures() []protocol.Feature {
 		{Name: protocol.FeatureInlineImages, Version: 1},
 		{Name: protocol.FeatureProgramStatus, Version: 1},
 		{Name: protocol.FeatureSessionDelete, Version: 1},
+		{Name: protocol.FeatureSharedSession, Version: 1},
+		{Name: protocol.FeatureCoreHandoff, Version: 1},
 	}
 }
 
@@ -430,20 +447,20 @@ func clientFeatures() []protocol.Feature {
 // the caller can replay them once the topology exists.
 // attachOn attaches an already-dialed connection. The caller closes conn on
 // error.
-func attachOn(conn *client.Conn, hello protocol.Hello, sessionID protocol.SessionID, create bool) (*protocol.Attached, []protocol.Message, error) {
-	if create {
+func attachOn(conn *client.Conn, hello protocol.Hello, sessionID protocol.SessionID, create, readOnly bool) (*protocol.Attached, []protocol.Message, error) {
+	if create && !readOnly {
 		return createAttached(conn, hello)
 	}
-	return attachSession(conn, hello, sessionID)
+	return attachSession(conn, hello, sessionID, readOnly)
 }
 
-func dialAttach(connect connectFunc, uio presentation.Options, sessionID protocol.SessionID, create bool) (*client.Conn, *protocol.Attached, []protocol.Message, error) {
+func dialAttach(connect connectFunc, uio presentation.Options, sessionID protocol.SessionID, create, readOnly bool) (*client.Conn, *protocol.Attached, []protocol.Message, error) {
 	hello := clientHello(uio)
 	conn, err := connect(hello)
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	attached, pending, err := attachOn(conn, hello, sessionID, create)
+	attached, pending, err := attachOn(conn, hello, sessionID, create, readOnly)
 	if err != nil {
 		_ = conn.Close()
 		return nil, nil, nil, err
@@ -474,18 +491,30 @@ func chooseSession(sessions []protocol.SessionSummary, want protocol.SessionID) 
 // attachSession joins the requested session, the newest unclaimed one, or
 // creates a new session when the core has none free. An explicit id is never
 // silently replaced with another session.
-func attachSession(conn *client.Conn, hello protocol.Hello, want protocol.SessionID) (*protocol.Attached, []protocol.Message, error) {
+func attachSession(conn *client.Conn, hello protocol.Hello, want protocol.SessionID, readOnly bool) (*protocol.Attached, []protocol.Message, error) {
 	ok := conn.HelloOK()
 	sid, err := chooseSession(ok.Sessions, want)
 	if err != nil {
 		return nil, nil, err
 	}
 	if sid == 0 {
+		if readOnly {
+			return nil, nil, errors.New("clientui: no free session to observe")
+		}
 		return createAttached(conn, hello)
+	}
+	// A shared-session core accepts several interactive clients; an older core
+	// keeps the one-controller rule, where a taken session still fails unless
+	// this is an explicit attach and the caller reports it.
+	mode := protocol.AttachController
+	if readOnly {
+		mode = protocol.AttachObserver
+	} else if conn.Supports(protocol.FeatureSharedSession) > 0 {
+		mode = protocol.AttachInteractive
 	}
 	if err := conn.Send(&protocol.Attach{
 		SessionID:     sid,
-		Mode:          protocol.AttachController,
+		Mode:          mode,
 		Grid:          hello.Grid,
 		CellPx:        hello.CellPx,
 		QueryBaseline: hello.QueryBaseline,
@@ -534,7 +563,13 @@ func waitAttached(conn *client.Conn) (*protocol.Attached, []protocol.Message, er
 	return nil, nil, errors.New("clientui: core did not answer attach")
 }
 
-func (st *clientState) eventLoop(w *app.Window) error {
+// eventLoop runs one window until Gio destroys it. windowClosed runs once as
+// soon as the window starts closing, so the manager can drop it even when Gio
+// never delivers a DestroyEvent (macOS can keep a closed NSWindow alive). The
+// loop must not return before the window is gone: a Gio window without a
+// receiving event loop makes gio_onDestroy block the AppKit main thread in
+// FlushEvents, which strands the whole application on the beachball.
+func (st *clientState) eventLoop(w *app.Window, windowClosed func(error)) {
 	var ops op.Ops
 	tag := new(int)
 	st.tag = tag
@@ -545,37 +580,44 @@ func (st *clientState) eventLoop(w *app.Window) error {
 		titleApplied   bool
 		opacityDone    = st.opts.Opacity >= 1
 		iconDone       = len(st.opts.AppIcon) == 0
-		closingWindow  bool
 		chordInstalled bool
 		menuInstalled  bool
+		fatalErr       error
+		closed         bool
 	)
+	gone := func(err error) {
+		if closed {
+			return
+		}
+		closed = true
+		windowClosed(err)
+	}
 
 	for {
 		switch e := w.Event().(type) {
 		case app.DestroyEvent:
-			if e.Err != nil {
-				return e.Err
+			if e.Err != nil && fatalErr == nil {
+				fatalErr = e.Err
 			}
-			return nil
+			gone(fatalErr)
+			return
 		case *app.ClosingEvent:
-			// The close is confirmed; macOS closes the window and delivers a
-			// DestroyEvent. Keep the event loop alive: Gio's main thread blocks
-			// in gio_onDestroy while delivering that DestroyEvent, so returning
-			// here would beachball the application.
+			// The window is going away. Keep receiving events until Gio
+			// delivers DestroyEvent (if it ever does), but stop drawing.
+			gone(fatalErr)
 			continue
 
 		case app.FrameEvent:
-			gtx := app.NewContext(&ops, e)
-			if closingWindow {
-				// performClose can be a no-op while the window is not yet on
-				// screen. Keep retrying until Gio delivers DestroyEvent; do not
-				// return here. A Gio window without a receiving event loop makes
-				// gio_onDestroy block in FlushEvents when it is finally destroyed,
-				// which strands the whole application on the beachball.
-				go w.Perform(system.ActionClose)
-				gtx.Execute(op.InvalidateCmd{At: gtx.Now.Add(250 * time.Millisecond)})
+			if closed || st.closing.Load() {
+				// The window is closing: complete the frame handshake and
+				// return to Event, where Gio can deliver the destroy.
+				e.Frame(new(op.Ops))
+				continue
 			}
+			st.inFrame.Store(true)
+			gtx := app.NewContext(&ops, e)
 			st.drainReload()
+			st.pollReconnect()
 			st.pollAttach()
 			st.pollPicker()
 
@@ -627,18 +669,26 @@ func (st *clientState) eventLoop(w *app.Window) error {
 				})
 			}
 
-			if closeNow := st.processMessages(); closeNow && !closingWindow {
-				closingWindow = true
-				slog.Debug("clientui: closing window after session end")
-				// Perform blocks until the window loop services the action, and
-				// this is that loop, so schedule it instead of calling it inline.
-				// The retry above covers a close requested before the window is
-				// visible; the DestroyEvent ends the event loop.
-				go w.Perform(system.ActionClose)
-				gtx.Execute(op.InvalidateCmd{At: gtx.Now.Add(250 * time.Millisecond)})
+			if closeNow := st.processMessages(); closeNow {
+				if st.sessionClosed || !st.canReconnect() {
+					slog.Debug("clientui: closing window after session end")
+					st.requestClose()
+				} else {
+					st.beginReconnect()
+				}
 			}
 			if err := st.layout(gtx); err != nil {
-				return err
+				// A renderer that cannot be created cannot be drawn; close the
+				// window only after completing this frame's handshake, and keep
+				// the loop receiving until Gio destroys it.
+				if fatalErr == nil {
+					fatalErr = err
+				}
+				slog.Warn("clientui: window render failed; closing", "err", err)
+				st.requestClose()
+				e.Frame(gtx.Ops)
+				st.inFrame.Store(false)
+				continue
 			}
 			st.pollClipboardAsk()
 			st.pollSearchPrompt()
@@ -670,6 +720,7 @@ func (st *clientState) eventLoop(w *app.Window) error {
 			}
 
 			e.Frame(gtx.Ops)
+			st.inFrame.Store(false)
 		}
 	}
 }
@@ -737,6 +788,9 @@ func (st *clientState) layout(gtx layout.Context) error {
 		if cols != p.sentCols || rows != p.sentRows || cw != p.sentCellW || ch != p.sentCellH {
 			p.sentCols, p.sentRows = cols, rows
 			p.sentCellW, p.sentCellH = cw, ch
+			if !st.attachMode.Resize() {
+				continue
+			}
 			st.send(&protocol.SetPaneSize{
 				PaneID: p.id,
 				Cols:   uint16(cols),

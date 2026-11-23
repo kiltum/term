@@ -198,6 +198,11 @@ func TestFallbackFaceSelection(t *testing.T) {
 	if got := r.faceFor('A'); got != r.face {
 		t.Fatal("covered rune did not use the primary face")
 	}
+	// Plain (non-bold) text must take the same fallback path; otherwise a
+	// primary font without Cyrillic draws its .notdef box.
+	if plain := r.faceForStyle(0x1D5C1, false, false); plain.face == r.face {
+		t.Fatal("plain styled text bypassed the fallback face")
+	}
 	// The fallback mask must actually contain ink.
 	mask := r.rasterize(r.faceFor(0x1D5C1), "", 0x1D5C1, 1)
 	ink := false

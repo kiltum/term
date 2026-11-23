@@ -82,13 +82,20 @@ func Run(opts Options) error {
 			return client.Dial(path, hello)
 		}
 	}
-	conn, err := connectFn(protocol.Hello{
-		AttachMode: protocol.AttachController,
-		Grid:       protocol.GridSize{Cols: uint16(cols), Rows: uint16(rows)},
-		CellPx:     protocol.CellSize{W: 8, H: 16},
-		ClientName: "term-tui",
-		Features:   []protocol.Feature{{Name: protocol.FeatureSessionMetadata, Version: 2}},
-	})
+	hello := func(cols, rows int) protocol.Hello {
+		return protocol.Hello{
+			AttachMode: protocol.AttachController,
+			Grid:       protocol.GridSize{Cols: uint16(cols), Rows: uint16(rows)},
+			CellPx:     protocol.CellSize{W: 8, H: 16},
+			ClientName: "term-tui",
+			Features: []protocol.Feature{
+				{Name: protocol.FeatureSessionMetadata, Version: 2},
+				{Name: protocol.FeatureSharedSession, Version: 1},
+				{Name: protocol.FeatureCoreHandoff, Version: 1},
+			},
+		}
+	}
+	conn, err := connectFn(hello(cols, rows))
 	if err != nil {
 		return err
 	}
@@ -159,12 +166,13 @@ func Run(opts Options) error {
 	var (
 		attached *protocol.Attached
 		pending  []protocol.Message
-		observer bool
+		mode     protocol.AttachMode
 	)
 	if create {
 		attached, pending, err = createSession(conn, cols, rows)
+		mode = protocol.AttachController
 	} else {
-		attached, pending, observer, err = attachSession(conn, target)
+		attached, pending, mode, err = attachSession(conn, target)
 	}
 	if err != nil {
 		return finish(err)
@@ -173,12 +181,17 @@ func Run(opts Options) error {
 	if pane == 0 {
 		return finish(errors.New("tui: session has no pane"))
 	}
+	target = attached.SessionID
 
-	st := &state{conn: conn, pane: pane, mirror: client.NewMirror(cols, rows), dirty: true, observer: observer}
+	st := &state{
+		conn: conn, pane: pane, mirror: client.NewMirror(cols, rows), dirty: true,
+		readOnly:  mode == protocol.AttachObserver,
+		canResize: mode.Resize(),
+	}
 	for _, msg := range pending {
 		st.apply(msg)
 	}
-	if !observer {
+	if st.canResize {
 		sendSize(conn, pane, cols, rows)
 	}
 
@@ -204,19 +217,60 @@ loop:
 	for {
 		select {
 		case err := <-quit:
-			runErr = err
-			break loop
+			if !errors.Is(err, errTUILost) || target == 0 {
+				runErr = err
+				break loop
+			}
+			// The core is being replaced (or the link blipped): reconnect and
+			// reattach to the same session with a fresh mirror (ADR 0020).
+			newConn, newAttached, newPending, newMode, rerr := reconnectTUI(
+				connectFn, hello(cols, rows), target,
+			)
+			if rerr != nil {
+				runErr = err
+				break loop
+			}
+			_ = conn.Close()
+			conn = newConn
+			pending = newPending
+			pane = activePane(newAttached)
+			if pane == 0 {
+				runErr = errors.New("tui: session has no pane")
+				break loop
+			}
+			st = &state{
+				conn: conn, pane: pane, mirror: client.NewMirror(cols, rows), dirty: true,
+				readOnly:  newMode == protocol.AttachObserver,
+				canResize: newMode.Resize(),
+			}
+			for _, msg := range pending {
+				st.apply(msg)
+			}
+			if st.canResize {
+				sendSize(conn, pane, cols, rows)
+			}
+			wg.Add(1)
+			go func(s *state) {
+				defer wg.Done()
+				if err := readConn(s, quit); err != nil {
+					select {
+					case quit <- err:
+					case <-done:
+					}
+				}
+			}(st)
+			continue
 		case <-interrupt:
 			break loop
 		case <-winch:
 			cols, rows = clampGrid(termSize(out))
-			if !st.observer {
+			if st.canResize {
 				st.resizeMirror(cols, rows)
 				sendSize(conn, pane, cols, rows)
 			}
 		case batch := <-items:
 			for _, it := range batch {
-				if st.observer {
+				if st.readOnly {
 					// The pane belongs to another controller; only detaching
 					// is meaningful here.
 					if it.kind == itemEvent && it.ev.mods == modCtrl && it.ev.key == keyRune && it.ev.rune == 'q' {
@@ -256,7 +310,7 @@ loop:
 				break
 			}
 			status := prompt
-			if status == "" && st.observer {
+			if status == "" && st.readOnly {
 				status = "read-only: another client controls this session · Ctrl+Q detach"
 			}
 			st.mu.Lock()
@@ -296,9 +350,11 @@ type state struct {
 	dirty  bool
 	ended  bool
 	reason string
-	// observer marks a read-only attachment: another client controls the
-	// session, so input and resize are ignored.
-	observer bool
+	// readOnly marks an observer attachment: input and resize are ignored.
+	// canResize is false for a shared input-only attachment (another client
+	// owns the geometry), which may still type.
+	readOnly  bool
+	canResize bool
 }
 
 func (s *state) markDirty() {
@@ -361,11 +417,13 @@ func (s *state) apply(m protocol.Message) {
 }
 
 // readConn serves messages from the core until it closes.
+var errTUILost = errors.New("tui: connection lost")
+
 func readConn(s *state, _ chan<- error) error {
 	for {
 		msg, err := s.conn.Read()
 		if err != nil {
-			return fmt.Errorf("tui: connection lost: %w", err)
+			return fmt.Errorf("%w: %w", errTUILost, err)
 		}
 		switch m := msg.(type) {
 		case *protocol.PolicyRequest:
@@ -381,6 +439,31 @@ func readConn(s *state, _ chan<- error) error {
 			}
 		}
 	}
+}
+
+// reconnectTUI redials and reattaches after a transport loss. A core handoff
+// usually completes in well under a second; six seconds of retries covers a
+// slow restart while keeping Ctrl+Q responsive afterwards.
+func reconnectTUI(connect func(protocol.Hello) (*client.Conn, error), hello protocol.Hello, target protocol.SessionID) (*client.Conn, *protocol.Attached, []protocol.Message, protocol.AttachMode, error) {
+	var lastErr error
+	for attempt := 0; attempt < 30; attempt++ {
+		if attempt > 0 {
+			time.Sleep(200 * time.Millisecond)
+		}
+		conn, err := connect(hello)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		attached, pending, mode, err := attachSession(conn, target)
+		if err != nil {
+			_ = conn.Close()
+			lastErr = err
+			continue
+		}
+		return conn, attached, pending, mode, nil
+	}
+	return nil, nil, nil, 0, lastErr
 }
 
 // readInput decodes terminal input and delivers batches to the event loop.
@@ -454,29 +537,42 @@ func readInput(in *os.File, items chan<- []item, quit chan<- error, done <-chan 
 	}
 }
 
-// attachSession joins an existing session. When another client controls it,
-// the TUI attaches as an observer: it can watch the session but cannot send
-// input or resize it.
-func attachSession(conn *client.Conn, sid protocol.SessionID) (*protocol.Attached, []protocol.Message, bool, error) {
+// attachSession joins an existing session. A free session is taken as the
+// controller. When another client owns it, a shared-session core accepts an
+// input-only attachment so the user can type without changing the remote
+// window's size; an older core falls back to read-only observation.
+func attachSession(conn *client.Conn, sid protocol.SessionID) (*protocol.Attached, []protocol.Message, protocol.AttachMode, error) {
 	if err := conn.Send(&protocol.Attach{SessionID: sid, Mode: protocol.AttachController}); err != nil {
-		return nil, nil, false, fmt.Errorf("tui: attach: %w", err)
+		return nil, nil, 0, fmt.Errorf("tui: attach: %w", err)
 	}
 	attached, pending, err := waitAttached(conn)
 	if err == nil {
-		return attached, pending, false, nil
+		return attached, pending, protocol.AttachController, nil
 	}
 	var perr *protocol.Error
 	if !errors.As(err, &perr) || perr.Code != protocol.CodeNotController {
-		return nil, nil, false, err
+		return nil, nil, 0, err
+	}
+	if conn.Supports(protocol.FeatureSharedSession) > 0 {
+		if err := conn.Send(&protocol.Attach{SessionID: sid, Mode: protocol.AttachInput}); err != nil {
+			return nil, nil, 0, fmt.Errorf("tui: shared attach: %w", err)
+		}
+		attached, pending, err = waitAttached(conn)
+		if err == nil {
+			return attached, pending, protocol.AttachInput, nil
+		}
+		if !errors.As(err, &perr) || perr.Code != protocol.CodeNotController {
+			return nil, nil, 0, err
+		}
 	}
 	if err := conn.Send(&protocol.Attach{SessionID: sid, Mode: protocol.AttachObserver}); err != nil {
-		return nil, nil, false, fmt.Errorf("tui: observe: %w", err)
+		return nil, nil, 0, fmt.Errorf("tui: observe: %w", err)
 	}
 	attached, pending, err = waitAttached(conn)
 	if err != nil {
-		return nil, nil, false, err
+		return nil, nil, 0, err
 	}
-	return attached, pending, true, nil
+	return attached, pending, protocol.AttachObserver, nil
 }
 
 func createSession(conn *client.Conn, cols, rows int) (*protocol.Attached, []protocol.Message, error) {

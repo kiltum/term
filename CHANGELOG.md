@@ -6,6 +6,47 @@ candidates tagged `-rc.N`.
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-11-23
+
+### Added
+
+- Shared sessions (`shared-session`): a session can have several input-capable
+  clients, so a GUI, a TUI and an agent can type into the same shell
+  (`screen -x` style) instead of one taking the keyboard. Input and resize are
+  separate capabilities; the session grid follows the smallest interactive
+  client, and the active tab/pane is per client. Observers stay read-only.
+  Protocol minor 1.4; old clients keep the one-controller behavior. See
+  ADR 0021. `term attach --read-only <id>` keeps a desktop window as an
+  observer.
+- The client connection writes through a bounded writer goroutine: a stalled
+  core or SSH link no longer blocks the UI event loop; a peer that stops
+  draining is dropped with a clear error.
+
+- Graceful core updates: the new binary takes over a running core through
+  worker quiesce/adopt, state transfer and descriptor handoff; sessions, PTYs
+  and their children survive, clients reconnect and reattach, and a failed
+  takeover resumes the old core. Running workers keep their old code until
+  their pane exits. See ADR 0020. The first update across the pre-handoff
+  boundary (v1.0.7 and older cores) still needs its sessions to end once; every
+  later update is seamless.
+- Direct file transfer: `term cp [--ssh host] SRC :DST` moves one file to or
+  from a session's working directory over the attach target; MCP gains
+  `term_upload`/`term_download`. Chunks are acknowledged, size and SHA-256
+  verified, and the destination is renamed atomically. See ADR 0022.
+- Core-side session config reload: shell/env/cwd apply to new panes and
+  scrollback changes reach live workers; `GET_SESSION_CONFIG` returns the
+  resolved config. Per-session `CREATE_SESSION_EX` overrides are preserved.
+- Worker liveness probes and a bounded worker input writer: a full PTY no
+  longer blocks resize, snapshot or shutdown handling, and a wedged worker is
+  logged instead of looking forever busy.
+- Linux packages: `make linux-packages` (or `make deb` / `make rpm`) builds
+  `.deb` and `.rpm` artifacts with the pinned `nfpm`. `term-headless` is a
+  static, dependency-free package; `term` installs the Gio UI, desktop entry
+  and hicolor icons and depends on the X11/Wayland/EGL runtime libraries. The
+  UI package is built on Linux (`make linux-ui`); headless packages build from
+  any host with `UI=0`. `make dist` puts the macOS zip and the Linux packages
+  for the current version in `dist/`.
+
 ### Security
 
 - Session-scoped authorization for every client command: a controller of one
@@ -28,10 +69,18 @@ candidates tagged `-rc.N`.
 
 ### Fixed
 
-- Window close no longer strands Gio. The event loop keeps running until the
-  DestroyEvent instead of returning on a 1.5 s timer, and the session-end
-  close is scheduled off the frame loop; returning early left a window whose
-  `gio_onDestroy` then blocked the main thread in `FlushEvents`.
+- Plain (non-bold, non-italic) text now uses the per-rune fallback chain. A
+  primary family without Cyrillic or CJK glyphs (for example macOS Courier)
+  used to draw its .notdef box for every such rune; the fallback font is used
+  instead, as it already was for bold and italic text.
+
+- Window close no longer strands Gio. Every close goes through one closer that
+  waits until the event loop is waiting in `Event`, because calling
+  `Perform(ActionClose)` between `Event` and `Frame` deadlocks Gio's macOS
+  backend. On `ClosingEvent` the loop stops drawing but keeps receiving until
+  the `DestroyEvent`, and the window is dropped from the manager immediately,
+  so a closed window cannot keep the process alive. A renderer failure now
+  closes the window instead of returning from the loop and orphaning it.
 - Holding a character key now auto-repeats into the terminal instead of opening
   macOS's accented-variants picker. The app disables
   `ApplePressAndHoldEnabled` in its own preferences before the input context
@@ -323,6 +372,11 @@ candidates tagged `-rc.N`.
 
 ### Fixed
 
+- Plain (non-bold, non-italic) text now uses the per-rune fallback chain. A
+  primary family without Cyrillic or CJK glyphs (for example macOS Courier)
+  used to draw its .notdef box for every such rune; the fallback font is used
+  instead, as it already was for bold and italic text.
+
 - The Dock and app-switcher icon now uses the macOS icon grid (824×824 artwork
   centered on a 1024×1024 canvas), so it renders at the same visual size as
   other applications. `make icons` regenerates the PNG, `.icns`, `.ico` and
@@ -396,6 +450,11 @@ candidates tagged `-rc.N`.
   a one-command local upgrade.
 
 ### Fixed
+
+- Plain (non-bold, non-italic) text now uses the per-rune fallback chain. A
+  primary family without Cyrillic or CJK glyphs (for example macOS Courier)
+  used to draw its .notdef box for every such rune; the fallback font is used
+  instead, as it already was for bold and italic text.
 
 - A Finder/Dock launch now starts sessions in the user's home directory instead
   of `/`, and uses the account shell from the directory service when `SHELL`

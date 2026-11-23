@@ -126,7 +126,7 @@ func (st *clientState) beginAttach(sid protocol.SessionID, create bool) {
 	st.invalidate()
 	opts := st.opts
 	go func() {
-		conn, attached, pending, err := dialAttach(st.connect, opts, sid, create)
+		conn, attached, pending, err := dialAttach(st.connect, opts, sid, create, false)
 		result := attachResult{conn: conn, attached: attached, pending: pending, err: err}
 		select {
 		case st.attachCh <- result:
@@ -154,6 +154,11 @@ func (st *clientState) pollAttach() {
 			return
 		}
 		st.conn = res.conn
+		st.sharedSession = res.conn.Supports(protocol.FeatureSharedSession) > 0
+		st.attachMode = protocol.AttachController
+		if st.sharedSession {
+			st.attachMode = protocol.AttachInteractive
+		}
 		st.session = res.attached.SessionID
 		st.applyTopology(res.attached.Tabs, res.attached.ActiveTab)
 		for _, msg := range res.pending {
@@ -430,7 +435,7 @@ func (st *clientState) handlePickerKey(e key.Event) {
 		return
 	}
 	if e.Name == key.NameEscape {
-		st.requestWindowClose()
+		st.requestClose()
 		return
 	}
 	if p.loading || p.renameBusy || p.deleteBusy {

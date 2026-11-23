@@ -68,9 +68,23 @@ func main() {
 		}
 		return
 	}
+	if len(os.Args) > 1 && os.Args[1] == "__takeover" {
+		if err := corecmd.Takeover(os.Args[2:]); err != nil {
+			fmt.Fprintf(os.Stderr, "term takeover: %v\n", err)
+			os.Exit(1)
+		}
+		return
+	}
 	if len(os.Args) > 1 && os.Args[1] == "ctl" {
 		if err := runCtl(os.Args[2:]); err != nil && !errors.Is(err, flag.ErrHelp) {
 			fmt.Fprintf(os.Stderr, "term ctl: %v\n", err)
+			os.Exit(1)
+		}
+		return
+	}
+	if len(os.Args) > 1 && os.Args[1] == "cp" {
+		if err := termcli.Cp(os.Args[2:]); err != nil && !errors.Is(err, flag.ErrHelp) {
+			fmt.Fprintf(os.Stderr, "term cp: %v\n", err)
 			os.Exit(1)
 		}
 		return
@@ -164,6 +178,7 @@ func main() {
 	dumpConfig := flag.Bool("dump-config", false, "print the effective configuration and exit")
 	listThemes := flag.Bool("list-themes", false, "list the embedded theme names and exit")
 	sshHost := flag.String("ssh", "", "attach to a core on a remote host over SSH")
+	readOnly := flag.Bool("read-only", false, "attach as an observer (no input or resize); needs a session id")
 	sshPort := flag.Int("ssh-port", 0, "remote SSH port (0 = ssh config)")
 	jump := flag.String("J", "", "ssh ProxyJump host(s), like ssh -J")
 	remoteTerm := flag.String("remote-term", "term-headless", "remote headless executable or path")
@@ -222,9 +237,10 @@ func main() {
 		os.Exit(2)
 	}
 	if flag.NArg() > 0 {
-		// `term attach --ssh host 3` and `term --ssh host 3` put the session id
-		// after flags; accept that form as well as the positional one.
-		if remoteMode && attachID == 0 && flag.NArg() == 1 {
+		// `term attach --ssh host 3`, `term attach --read-only 3` and
+		// `term --ssh host 3` put the session id after flags; accept that form
+		// as well as the positional one.
+		if (remoteMode || attachRequested) && attachID == 0 && flag.NArg() == 1 {
 			id, err := parseSessionID(flag.Arg(0))
 			if err != nil {
 				fmt.Fprintf(os.Stderr, "term: %v\n", err)
@@ -317,6 +333,7 @@ func main() {
 	go func() {
 		runOpts := clientui.Options{
 			SessionID:      attachID,
+			ReadOnly:       *readOnly,
 			UI:             opts,
 			Reload:         reloadCh,
 			ReloadRequests: reloadRequests,

@@ -174,3 +174,47 @@ func TestNewStreamHandshake(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// TestSendDoesNotBlockOnSlowPeer pins the UI-facing contract: Send enqueues and
+// returns while the transport is wedged, and a peer that never drains is
+// dropped instead of freezing the caller.
+func TestSendDoesNotBlockOnSlowPeer(t *testing.T) {
+	cli, srv := net.Pipe()
+	defer srv.Close()
+	go func() {
+		r := protocol.NewReader(srv, protocol.DefaultLimits())
+		w := protocol.NewWriter(srv, protocol.DefaultLimits())
+		if _, err := r.ReadMessage(); err != nil {
+			return
+		}
+		_ = w.WriteMessage(&protocol.HelloOK{
+			Major:    protocol.MajorVersion,
+			Minor:    protocol.MinorVersion,
+			Limits:   protocol.DefaultLimits(),
+			ClientID: 1,
+		})
+		// Stop reading: the client's writer will block in the pipe.
+	}()
+	c, err := NewConn(cli, protocol.Hello{ClientName: "slow", AttachMode: protocol.AttachObserver})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+
+	start := time.Now()
+	for i := 0; i < sendQueue; i++ {
+		if err := c.Send(&protocol.ListSessions{}); err != nil {
+			t.Fatalf("Send %d: %v", i, err)
+		}
+	}
+	var sendErr error
+	for i := 0; i < 100 && sendErr == nil; i++ {
+		sendErr = c.Send(&protocol.ListSessions{})
+	}
+	if !errors.Is(sendErr, ErrSlowConnection) {
+		t.Fatalf("Send after full queue = %v, want ErrSlowConnection", sendErr)
+	}
+	if elapsed := time.Since(start); elapsed > 100*time.Millisecond {
+		t.Fatalf("Send blocked for %v", elapsed)
+	}
+}

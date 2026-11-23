@@ -184,6 +184,50 @@ const (
 	// pane worker so terminal colour/cursor queries answer from the client's
 	// theme rather than the core's built-in defaults.
 	TypeWorkerQueryBaseline MessageType = 84
+	// TypeWorkerQuiesce asks a worker to stop sending frames at a boundary so
+	// its channel can be handed to another core (ADR 0020).
+	TypeWorkerQuiesce MessageType = 85
+	// TypeWorkerQuiesced acknowledges that no more frames will be written.
+	TypeWorkerQuiesced MessageType = 86
+	// TypeWorkerAdopt transfers ownership of a quiesced worker to a new core.
+	TypeWorkerAdopt MessageType = 87
+	// TypeWorkerAdopted acknowledges adoption and resumes output.
+	TypeWorkerAdopted MessageType = 88
+	// TypeWorkerResume cancels a quiesce when a handoff is aborted.
+	TypeWorkerResume MessageType = 89
+	// TypeWorkerPing and TypeWorkerPong are liveness probes.
+	TypeWorkerPing MessageType = 90
+	TypeWorkerPong MessageType = 91
+	// TypeWorkerSetScrollback changes a live pane's retained scrollback after a
+	// session config reload.
+	TypeWorkerSetScrollback MessageType = 92
+	// TypeHandoff tells clients that the core is being replaced and they
+	// should reconnect (ADR 0020).
+	TypeHandoff MessageType = 47
+	// TypeHandoffRequest asks a core to hand its sessions to a takeover
+	// process. It is the first frame on a fresh connection, before HELLO.
+	TypeHandoffRequest MessageType = 48
+	// TypeHandoffState carries the workspace blob; the listener and worker
+	// descriptors travel as SCM_RIGHTS ancillary data.
+	TypeHandoffState MessageType = 49
+	// TypeHandoffAck confirms that the takeover adopted every worker.
+	TypeHandoffAck MessageType = 50
+	// TypeHandoffAbort cancels a handoff and resumes the old core.
+	TypeHandoffAbort MessageType = 51
+	// TypeGetSessionConfig asks for a session's resolved worker config.
+	TypeGetSessionConfig MessageType = 52
+	// TypeSessionConfig is the resolved config reply.
+	TypeSessionConfig MessageType = 53
+	// TypeFilePut starts an upload into a session directory.
+	TypeFilePut MessageType = 54
+	// TypeFileGet starts a download from a session directory.
+	TypeFileGet MessageType = 55
+	// TypeFileBegin announces a download's size and mode.
+	TypeFileBegin MessageType = 56
+	// TypeFileData carries one file chunk in either direction.
+	TypeFileData MessageType = 57
+	// TypeFileAck acknowledges a chunk, completion or failure.
+	TypeFileAck MessageType = 58
 )
 
 // messageTypeNames maps a registered type to its protocol name. It is immutable
@@ -254,6 +298,26 @@ var messageTypeNames = map[MessageType]string{
 	TypeWorkerPreview:         "WORKER_PREVIEW",
 	TypeWorkerProgram:         "WORKER_PROGRAM",
 	TypeWorkerQueryBaseline:   "WORKER_QUERY_BASELINE",
+	TypeWorkerQuiesce:         "WORKER_QUIESCE",
+	TypeWorkerQuiesced:        "WORKER_QUIESCED",
+	TypeWorkerAdopt:           "WORKER_ADOPT",
+	TypeWorkerAdopted:         "WORKER_ADOPTED",
+	TypeWorkerResume:          "WORKER_RESUME",
+	TypeWorkerPing:            "WORKER_PING",
+	TypeWorkerPong:            "WORKER_PONG",
+	TypeWorkerSetScrollback:   "WORKER_SET_SCROLLBACK",
+	TypeHandoff:               "HANDOFF",
+	TypeHandoffRequest:        "HANDOFF_REQUEST",
+	TypeHandoffState:          "HANDOFF_STATE",
+	TypeHandoffAck:            "HANDOFF_ACK",
+	TypeHandoffAbort:          "HANDOFF_ABORT",
+	TypeGetSessionConfig:      "GET_SESSION_CONFIG",
+	TypeSessionConfig:         "SESSION_CONFIG",
+	TypeFilePut:               "FILE_PUT",
+	TypeFileGet:               "FILE_GET",
+	TypeFileBegin:             "FILE_BEGIN",
+	TypeFileData:              "FILE_DATA",
+	TypeFileAck:               "FILE_ACK",
 }
 
 // Valid reports whether the type is registered in the protocol.
@@ -399,24 +463,34 @@ func (w *Writer) WriteFrame(messageType MessageType, payload []byte) error {
 	if !messageType.Valid() {
 		return fmt.Errorf("%w: %d", ErrUnknownMessage, uint8(messageType))
 	}
-	frameLen := uint64(len(payload)) + MinFrameLen
-	if frameLen > uint64(w.maxFrame) {
-		return fmt.Errorf("%w: length %d exceeds limit %d", ErrFrameTooLarge, frameLen, w.maxFrame)
+	frame, err := EncodeFrame(messageType, payload, w.maxFrame)
+	if err != nil {
+		return err
 	}
-
-	var header [HeaderLen]byte
-	binary.LittleEndian.PutUint32(header[:4], uint32(frameLen))
-	header[4] = byte(messageType)
-
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if err := writeFull(w.w, header[:]); err != nil {
-		return fmt.Errorf("protocol: write frame header: %w", err)
-	}
-	if err := writeFull(w.w, payload); err != nil {
-		return fmt.Errorf("protocol: write frame payload: %w", err)
+	if err := writeFull(w.w, frame); err != nil {
+		return fmt.Errorf("protocol: write frame: %w", err)
 	}
 	return nil
+}
+
+// EncodeFrame builds one frame (header and payload) for a transport that needs
+// to send ancillary data with it, such as the handoff descriptor transfer.
+func EncodeFrame(messageType MessageType, payload []byte, maxFrame uint32) ([]byte, error) {
+	if !messageType.Valid() {
+		return nil, fmt.Errorf("%w: %d", ErrUnknownMessage, uint8(messageType))
+	}
+	limit := effectiveMaxFrame(maxFrame)
+	frameLen := uint64(len(payload)) + MinFrameLen
+	if frameLen > uint64(limit) {
+		return nil, fmt.Errorf("%w: length %d exceeds limit %d", ErrFrameTooLarge, frameLen, limit)
+	}
+	frame := make([]byte, HeaderLen+len(payload))
+	binary.LittleEndian.PutUint32(frame[:4], uint32(frameLen))
+	frame[4] = byte(messageType)
+	copy(frame[HeaderLen:], payload)
+	return frame, nil
 }
 
 // WriteMessage encodes and writes a message.

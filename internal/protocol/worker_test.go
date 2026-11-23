@@ -107,6 +107,20 @@ func workerMessages() []Message {
 			Cursor: RGB{R: 7, G: 8, B: 9}, CursorStyle: 2, CursorBlink: true,
 		}},
 		&WorkerQueryBaseline{PaneID: 12},
+		&WorkerQuiesce{Generation: 9},
+		&WorkerQuiesced{Generation: 9},
+		&WorkerAdopt{
+			Generation: 9,
+			Major:      MajorVersion,
+			Minor:      MinorVersion,
+			Features:   []Feature{{Name: FeatureObserverClient, Version: 1}},
+			Limits:     DefaultLimits(),
+		},
+		&WorkerAdopted{Generation: 9, PaneID: 12},
+		&WorkerResume{Generation: 9},
+		&WorkerPing{Sequence: 3},
+		&WorkerPong{Sequence: 3},
+		&WorkerSetScrollback{PaneID: 12, Scrollback: 5000},
 	}
 	for _, event := range sampleWorkerEvents() {
 		messages = append(messages, &WorkerEvent{PaneID: 12, Event: event})
@@ -174,7 +188,7 @@ func TestWorkerMessageTypeNumbers(t *testing.T) {
 }
 
 func TestDecodeMessageUnknownWorkerBlockTypes(t *testing.T) {
-	for _, messageType := range []MessageType{MessageType(63), MessageType(85), MessageType(0xEE)} {
+	for _, messageType := range []MessageType{MessageType(63), MessageType(93), MessageType(0xEE)} {
 		if _, err := DecodeMessage(messageType, nil); !errors.Is(err, ErrUnknownMessage) {
 			t.Fatalf("type %d: error = %v, want ErrUnknownMessage", messageType, err)
 		}

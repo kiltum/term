@@ -35,8 +35,9 @@
 ## Non-goals for stage 1
 
 - Remote transport, pairing, authentication or network listeners.
-- Multiple write-capable clients on one session; observers may be protocol-
-  ready but only one controller is active.
+- Cross-user sharing or pairing; local clients are same-UID.
+- Live migration of a pane's worker code during an update (the core and UI
+  update without interrupting sessions; old workers finish their panes).
 - Recovering sessions after the core process itself crashes.
 - OS sandboxing of workers.
 - Lua or any scripting config language.
@@ -78,7 +79,7 @@ term                          launcher: ensure core, attach or create, start UI
 ```
 
 Control clients are ordinary local clients: they attach to a session as
-controller or observer, never own a PTY, and use the same snapshots, input and
+with input/resize capabilities, never own a PTY, and use the same snapshots, input and
 history messages as the UI. See
 [adr/0016-agent-control-and-mcp.md](adr/0016-agent-control-and-mcp.md).
 
@@ -110,7 +111,8 @@ Owns:
 
 - session/tab/pane tree, IDs, split ratios, active pane, names;
 - pane liveness (`starting`, `running`, `exited`, `crashed`) and exit status;
-- client attachments, controller role, session metadata;
+- client attachments, input/resize capabilities and the primary geometry
+  client, session metadata;
 - session/worker config and runtime state (last cwd);
 - worker process spawn/reap and protocol version negotiation.
 
@@ -163,11 +165,12 @@ capture, wait and close. `term ctl` is the CLI; `term mcp` is an stdio MCP
 server on top of the same package. Neither has a renderer, Gio dependency or
 presentation config.
 
-A control client may attach as controller (only when the session has none) or
-as an observer. Observer connections can capture panes but cannot type,
-resize or close. A session created through `CREATE_SESSION_EX` remembers its
-resolved worker config so later tabs and splits match. The core still enforces
-one controller per session; agents and UI windows cannot both own the keyboard.
+A control client may attach with input (typing without changing geometry), as
+an interactive client, or as a read-only observer. Shared sessions (ADR 0021)
+let a UI and an agent type into the same session; resize is still arbitrated to
+one grid (the smallest attached interactive client). A session created through
+`CREATE_SESSION_EX` remembers its resolved worker config so later tabs and
+splits match.
 
 Terminal output remains untrusted: capture is bounded and treated as data, and
 no output can invoke a control command. Control writes are scoped to sessions
@@ -181,7 +184,7 @@ counts) without recording the text itself.
 | Shell program/args/env/cwd; `TERM`, `COLORTERM` | core → worker |
 | Scrollback capacity | core → worker |
 | Session/tab/pane topology, IDs, ratios, active pane | core |
-| Pane liveness, exit code, controller client | core |
+| Pane liveness, exit code, attachment capabilities, primary geometry client | core |
 | PTY, `vt.Screen`, scrollback contents, modes, title, cwd, links, images | worker |
 | Fonts, line height, ligatures, fallback, emoji, zoom | client |
 | Theme base palette/defaults, chrome, padding, opacity, background | client |
@@ -204,7 +207,7 @@ counts) without recording the text itself.
 2. Core reports existing sessions. With none, launcher creates a session with
    one pane. With one, it attaches by default; with several, it opens a picker
    or attaches to the most recently used.
-3. Client handshake: protocol, capabilities, controller/observer, grid and
+3. Client handshake: protocol, capabilities, input/resize mode, grid and
    cell size and query baseline (base colors + default cursor style/blink).
 4. Core sends session topology and a full snapshot for each pane.
 5. Client renders; damaged rows/state arrive as the worker parses output.
@@ -217,8 +220,8 @@ Closing a window, losing the UI socket or choosing `detach`:
   clipboard reads;
 - does not resize or kill PTYs;
 - leaves tabs/splits/panes alive;
-- if it was the controller, core keeps the last query baseline and may promote
-  an observer only by explicit policy.
+- the primary resize client leaves: core keeps the last query baseline and
+  moves the primary to another resize-capable client, or clears it.
 
 ### Session end
 
@@ -230,15 +233,34 @@ Closing a window, losing the UI socket or choosing `detach`:
 - No sessions remain → core exits; attached clients receive session-closed and
   close their windows.
 
+### Graceful core handoff
+
+A new UI binary replaces a running core without ending sessions (ADR 0020). The
+old core quiesces each worker at a frame boundary, sends the workspace state
+and the listener/worker descriptors over `SCM_RIGHTS`, and waits for the new
+core to adopt the workers and acknowledge. Clients receive `HANDOFF`, keep
+their windows, reconnect and reattach; terminal state never leaves the
+workers. A failed handoff resumes the old core. Workers run their original
+code until their pane exits; live worker migration is a later feature.
+
+### File transfer
+
+`term cp --ssh`, the MCP upload/download tools and a UI drag target move one
+file over a dedicated core connection (ADR 0022). Paths are relative to the
+session's working directory; chunks are acknowledged, hashed and renamed
+atomically. The terminal stream and images are not affected.
+
 ### Failures
 
-| Failure | Stage 1 behavior |
+| Failure | Behavior |
 |---|---|
 | UI crash/disconnect | core keeps sessions; new UI attaches |
 | Pane worker crash | pane `crashed`; other panes/core/UI unaffected |
 | Core crash | workers exit on channel EOF; sessions are lost |
+| App update with live sessions | graceful handoff to the new core; sessions survive |
+| Takeover fails | old core resumes workers and keeps serving |
 | Stale socket | launcher removes it after a failed connect and starts core |
-| Old core after app update | version handshake; refuse/keep old core with a clear message; no silent protocol mixing |
+| Old core that predates handoff | warning; it keeps serving until its sessions end |
 | Clipboard prompt client gone | cancel/deny the request; never leave the worker waiting forever |
 
 `detached` is a client relationship, not a stale session. Only exited/crashed
@@ -296,14 +318,15 @@ mode synchronization becomes a problem.
 
 ## Resize and multiple clients
 
-- Only the controller client drives pane grid and pixel size.
-- Cell metrics come from the controller's fonts; core/worker never need font
-  files.
+- Only resize-capable clients drive pane grid and pixel size. With several,
+  the session grid is the smallest requested grid per pane (ADR 0021); pixel
+  metrics are a hint from the most recent resize request.
+- Cell metrics come from the clients' fonts; core/worker never need font files.
 - Detached sessions keep their last size.
-- Attach may resize to the new controller's grid; the worker resizes the VT
-  screen and PTY in the existing ordered resize path.
-- Observer clients render the controller's grid (letterbox/scale as the client
-  chooses); they do not resize the session.
+- Attach may resize to the new geometry; the worker resizes the VT screen and
+  PTY in the existing ordered resize path.
+- Read-only and input-only clients render the session grid (letterbox/scale as
+  the client chooses); they do not resize it. Active tab/pane is per client.
 - Window geometry is always client-owned; tab/split topology is core-owned.
 
 ## IPC and security
@@ -324,7 +347,7 @@ length-prefixed binary; see [design/CORE-PROTOCOL.md](design/CORE-PROTOCOL.md).
 - Control commands are local-client only; terminal output cannot invoke them.
 - Worker channels are inherited socketpairs/pipes, not filesystem endpoints.
 - Workers validate frame sizes and never reflect unbounded input.
-- Policy effects are client-side. A request with no attached controller is
+- Policy effects are client-side. A request with no attached resize client is
   denied/cancelled and bounded.
 - Per-pane isolation is crash/memory isolation, not a security sandbox. A
   compromised worker still has the shell's user permissions.
@@ -353,7 +376,8 @@ Every milestone has a parity gate:
   child exit, image/link replay;
 - client mirror tests: damage application, cursor/modes, explicit-override
   resolution, search/selection;
-- two-client test: different fonts/themes attached to one session, controller
+- two-client test: different fonts/themes attached to one session, shared
+  input, smallest-grid resize, primary
   resize, query baseline;
 - security tests: socket mode, peer check, no network, policy timeout;
 - performance: attach latency, input latency, output MB/s, frame cadence,
@@ -375,9 +399,11 @@ Record benchmarks before/after and add a process-count/memory table to
 
 ## Open decisions
 
-- Query baseline: controller push (proposed) vs canonical core baseline.
+- Query baseline: pushed by the resize-capable client (implemented); the
+  canonical fallback remains for a detached session.
 - Whether the core or client owns first-run config creation in remote mode.
 - Whether `font-osc50` is stored as session state with the client deciding to
   honor it (proposed) or is purely client-local.
-- Promotion of an observer to controller.
+- Live worker migration (PTY + full screen state) after an update; deferred by
+  ADR 0020 (old workers finish their panes).
 - Worker adoption/recovery after core restart (explicitly later).

@@ -66,7 +66,7 @@ func Run(rw io.ReadWriter) error {
 		PID:      int32(p.PID()),
 		Major:    protocol.MajorVersion,
 		Minor:    protocol.MinorVersion,
-		Features: nil,
+		Features: []protocol.Feature{{Name: protocol.FeatureCoreHandoff, Version: 1}},
 	}); err != nil {
 		return err
 	}
@@ -78,8 +78,13 @@ func Run(rw io.ReadWriter) error {
 		nextReq  atomic.Uint64
 		stop     = make(chan struct{})
 		snapReq  = make(chan struct{}, 1)
+		inputCh  = make(chan []byte, 64)
+		pauseReq = make(chan uint64, 1)
+		pauseAck = make(chan struct{})
+		resumeCh = make(chan uint64, 1)
 		stopOnce sync.Once
 	)
+	var parkedGen uint64
 	gen.Store(1)
 	// pendingSnapshot returns and clears a requested snapshot generation.
 	pendingSnapshot := func() uint64 { return pendGen.Swap(0) }
@@ -89,6 +94,22 @@ func Run(rw io.ReadWriter) error {
 			p.Close()
 		})
 	}
+
+	// Input writer: a child that stops reading its PTY must not block resize,
+	// snapshot or shutdown commands on the core channel. Input waits in a
+	// bounded queue; only the writer goroutine touches the PTY for writes.
+	go func() {
+		for {
+			select {
+			case <-stop:
+				return
+			case data := <-inputCh:
+				if err := p.Write(data); err != nil {
+					_ = send(&protocol.WorkerError{Code: protocol.CodeInternal, Message: err.Error()})
+				}
+			}
+		}
+	}()
 
 	// Reader: commands from core.
 	go func() {
@@ -103,8 +124,13 @@ func Run(rw io.ReadWriter) error {
 			}
 			switch m := msg.(type) {
 			case *protocol.WorkerInput:
-				if err := p.Write(m.Data); err != nil {
-					_ = send(&protocol.WorkerError{Code: protocol.CodeInternal, Message: err.Error()})
+				// The reader does not touch the PTY: copy out of the decoder's
+				// buffer and hand the chunk to the input writer.
+				data := append([]byte(nil), m.Data...)
+				select {
+				case inputCh <- data:
+				case <-stop:
+					return
 				}
 			case *protocol.WorkerResize:
 				cw, ch := p.CellSize()
@@ -146,6 +172,62 @@ func Run(rw io.ReadWriter) error {
 				}
 			case *protocol.WorkerSetInterest:
 				interest.Store(m.WantDamage)
+			case *protocol.WorkerSetScrollback:
+				p.SetScrollback(int(m.Scrollback))
+			case *protocol.WorkerQuiesce:
+				// Ask the output loop to park at a frame boundary, then ack.
+				select {
+				case pauseReq <- m.Generation:
+				case <-stop:
+					return
+				}
+				select {
+				case <-pauseAck:
+				case <-stop:
+					return
+				}
+				if err := send(&protocol.WorkerQuiesced{Generation: m.Generation}); err != nil {
+					stopWorker()
+					return
+				}
+				parkedGen = m.Generation
+			case *protocol.WorkerAdopt:
+				if parkedGen == 0 || m.Generation < parkedGen {
+					// Not quiesced by this generation; ignore a stale request.
+					continue
+				}
+				if m.Major != protocol.MajorVersion {
+					_ = send(&protocol.WorkerFatal{Code: protocol.CodeInternal, Message: "handoff major mismatch"})
+					stopWorker()
+					return
+				}
+				if err := send(&protocol.WorkerAdopted{Generation: m.Generation, PaneID: init.PaneID}); err != nil {
+					stopWorker()
+					return
+				}
+				select {
+				case resumeCh <- m.Generation:
+				default:
+				}
+				parkedGen = 0
+			case *protocol.WorkerResume:
+				if parkedGen != 0 && m.Generation >= parkedGen {
+					select {
+					case resumeCh <- m.Generation:
+					default:
+					}
+					parkedGen = 0
+				}
+			case *protocol.WorkerPing:
+				// A ping while quiesced must not break the handoff boundary:
+				// nothing is written after WORKER_QUIESCED except ADOPTED.
+				if parkedGen != 0 {
+					continue
+				}
+				if err := send(&protocol.WorkerPong{Sequence: m.Sequence}); err != nil {
+					stopWorker()
+					return
+				}
 			case *protocol.WorkerPolicyReply:
 				// OSC 52 writes are client effects; no PTY response is needed.
 			case *protocol.WorkerQueryBaseline:
@@ -163,6 +245,20 @@ func Run(rw io.ReadWriter) error {
 		select {
 		case <-stop:
 			return nil
+		case <-pauseReq:
+			// No frames are written after this ack; the reader sends
+			// WORKER_QUIESCED and the channel can change owners. A child exit
+			// while parked is reported when the new core resumes the loop.
+			select {
+			case pauseAck <- struct{}{}:
+			case <-stop:
+				return nil
+			}
+			select {
+			case <-resumeCh:
+			case <-stop:
+				return nil
+			}
 		case <-p.Done():
 			// OSC 7501 ages out in-flight program status when the child exits;
 			// forward those removals before the terminal reports the exit.

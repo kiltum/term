@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"net"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -51,14 +52,15 @@ type Server struct {
 	ln   *net.UnixListener
 	lock *transport.Lock
 
-	mu      sync.Mutex
-	conns   map[protocol.ClientID]*clientConn
-	nextID  atomic.Uint64
-	nextReq atomic.Uint64
-	nextGen atomic.Uint64
-	closed  bool
-	done    chan struct{}
-	once    sync.Once
+	mu            sync.Mutex
+	conns         map[protocol.ClientID]*clientConn
+	nextID        atomic.Uint64
+	nextReq       atomic.Uint64
+	nextGen       atomic.Uint64
+	closed        bool
+	done          chan struct{}
+	once          sync.Once
+	handoffActive atomic.Bool
 
 	workers       map[core.PaneID]*workerSlot
 	workerWG      sync.WaitGroup
@@ -72,12 +74,17 @@ type Server struct {
 	paneMeta   map[core.PaneID]paneMeta
 	// generation identifies this core epoch (random per Start).
 	generation uint64
-	// sessionConfigs holds a per-session worker config created through
-	// CREATE_SESSION_EX; sessions without an entry use opts.Session.
-	sessionConfigs map[core.SessionID]protocol.WorkerSessionConfig
+	// sessionConfigs holds the resolved worker config for every live session.
+	// explicitSessionConfigs marks the ones created through CREATE_SESSION_EX:
+	// a config reload replaces the others but never those.
+	sessionConfigs         map[core.SessionID]protocol.WorkerSessionConfig
+	explicitSessionConfigs map[core.SessionID]bool
 	// baselines holds the controller's query baseline per session so workers
 	// can answer colour and cursor queries from the client's theme.
 	baselines map[core.SessionID]protocol.QueryBaseline
+	// configMu guards opts.Session, which a config reload replaces while
+	// handlers resolve new-pane settings.
+	configMu sync.RWMutex
 }
 
 // Start acquires the runtime lock, creates the Unix listener and begins
@@ -113,24 +120,25 @@ func Start(opts Options) (*Server, error) {
 		return nil, err
 	}
 	s := &Server{
-		opts:           opts,
-		ws:             core.NewWorkspace(),
-		ln:             ln,
-		lock:           lock,
-		generation:     gen,
-		conns:          make(map[protocol.ClientID]*clientConn),
-		done:           make(chan struct{}),
-		workers:        make(map[core.PaneID]*workerSlot),
-		historyTarget:  make(map[protocol.RequestID]protocol.ClientID),
-		policyWait:     make(map[protocol.RequestID]policyWait),
-		previewWait:    make(map[protocol.RequestID]previewWait),
-		program:        make(map[core.PaneID]map[string]protocol.ProgramStatus),
-		programSeq:     make(map[core.PaneID]uint64),
-		paneMeta:       make(map[core.PaneID]paneMeta),
-		sessionConfigs: make(map[core.SessionID]protocol.WorkerSessionConfig),
-		baselines:      make(map[core.SessionID]protocol.QueryBaseline),
+		opts:                   opts,
+		ws:                     core.NewWorkspace(),
+		ln:                     ln,
+		lock:                   lock,
+		generation:             gen,
+		conns:                  make(map[protocol.ClientID]*clientConn),
+		done:                   make(chan struct{}),
+		workers:                make(map[core.PaneID]*workerSlot),
+		historyTarget:          make(map[protocol.RequestID]protocol.ClientID),
+		policyWait:             make(map[protocol.RequestID]policyWait),
+		previewWait:            make(map[protocol.RequestID]previewWait),
+		program:                make(map[core.PaneID]map[string]protocol.ProgramStatus),
+		programSeq:             make(map[core.PaneID]uint64),
+		paneMeta:               make(map[core.PaneID]paneMeta),
+		sessionConfigs:         make(map[core.SessionID]protocol.WorkerSessionConfig),
+		explicitSessionConfigs: make(map[core.SessionID]bool),
+		baselines:              make(map[core.SessionID]protocol.QueryBaseline),
 	}
-	go s.acceptLoop()
+	s.Serve()
 	return s, nil
 }
 
@@ -139,13 +147,16 @@ func Start(opts Options) (*Server, error) {
 func coreFeatures() []protocol.Feature {
 	return []protocol.Feature{
 		{Name: protocol.FeatureObserverClient, Version: 1},
-		{Name: protocol.FeatureSessionConfig, Version: 1},
+		{Name: protocol.FeatureSessionConfig, Version: 2},
 		{Name: protocol.FeatureInlineImages, Version: 1},
 		// Version 2 adds SESSION_META_LIST's trailing core generation, which
 		// lets control clients detect an id from a previous core epoch.
 		{Name: protocol.FeatureSessionMetadata, Version: 2},
 		{Name: protocol.FeatureProgramStatus, Version: 1},
 		{Name: protocol.FeatureSessionDelete, Version: 1},
+		{Name: protocol.FeatureSharedSession, Version: 1},
+		{Name: protocol.FeatureCoreHandoff, Version: 1},
+		{Name: protocol.FeatureFileTransfer, Version: 1},
 	}
 }
 
@@ -237,15 +248,44 @@ type clientConn struct {
 	mode     protocol.AttachMode
 	hello    protocol.Hello
 	features map[string]uint16
-	out      chan protocol.Message
-	done     chan struct{}
-	closed   bool
-	pending  atomic.Int64
+
+	// sizes holds the grid this client last asked each pane to have, so a
+	// shared session can apply the smallest requested grid across resize
+	// clients (ADR 0021). Guarded by sizeMu, separate from the attachment lock.
+	sizeMu sync.Mutex
+	sizes  map[protocol.PaneID]protocol.GridSize
+
+	out     chan protocol.Message
+	done    chan struct{}
+	closed  bool
+	pending atomic.Int64
 }
 
 func (s *Server) serveConn(nc *net.UnixConn) {
-	c := &clientConn{s: s, nc: nc, out: make(chan protocol.Message, 256), done: make(chan struct{})}
-	if err := c.handshake(); err != nil {
+	// The first frame is either HELLO or a takeover request. A takeover is a
+	// one-shot control connection, not a client (ADR 0020).
+	r := protocol.NewReader(nc, protocol.DefaultLimits())
+	w := protocol.NewWriter(nc, protocol.DefaultLimits())
+	_ = nc.SetReadDeadline(time.Now().Add(5 * time.Second))
+	first, err := r.ReadMessage()
+	if err != nil {
+		slog.Debug("core first frame", "err", err)
+		_ = nc.Close()
+		return
+	}
+	_ = nc.SetReadDeadline(time.Time{})
+	if req, ok := first.(*protocol.HandoffRequest); ok {
+		s.serveHandoff(nc, r, w, req)
+		return
+	}
+	hello, ok := first.(*protocol.Hello)
+	if !ok {
+		slog.Debug("core handshake", "err", "expected HELLO", "got", first.Type())
+		_ = nc.Close()
+		return
+	}
+	c := &clientConn{s: s, nc: nc, r: r, w: w, out: make(chan protocol.Message, 256), done: make(chan struct{})}
+	if err := c.handshakeWith(hello); err != nil {
 		slog.Debug("core handshake", "err", err)
 		_ = nc.Close()
 		return
@@ -288,18 +328,8 @@ var (
 	errSlowClient = errors.New("server: client queue full")
 )
 
-func (c *clientConn) handshake() error {
+func (c *clientConn) handshakeWith(hello *protocol.Hello) error {
 	_ = c.nc.SetDeadline(time.Now().Add(5 * time.Second))
-	c.r = protocol.NewReader(c.nc, protocol.DefaultLimits())
-	c.w = protocol.NewWriter(c.nc, protocol.DefaultLimits())
-	first, err := c.r.ReadMessage()
-	if err != nil {
-		return err
-	}
-	hello, ok := first.(*protocol.Hello)
-	if !ok {
-		return fmt.Errorf("expected HELLO, got %s", first.Type())
-	}
 	neg, err := protocol.Negotiate(
 		protocol.Advertisement{Major: hello.Major, Minor: hello.Minor, Features: hello.Features},
 		protocol.Advertisement{Major: protocol.MajorVersion, Minor: protocol.MinorVersion, Features: coreFeatures()},
@@ -454,6 +484,7 @@ func (s *Server) dropConn(c *clientConn) {
 	}
 	s.mu.Unlock()
 	sid, coreID, _ := c.attachment()
+	sizes := c.takeRequestedSizes()
 	if coreID != 0 && sid != 0 {
 		if err := s.ws.DetachClient(coreID); err != nil {
 			slog.Debug("core detach client", "err", err)
@@ -462,6 +493,9 @@ func (s *Server) dropConn(c *clientConn) {
 		// must do the same when it was the session's last client, or the
 		// worker keeps streaming rows for a session nobody is watching.
 		s.stopDamageIfLastClient(sid)
+		if len(sizes) > 0 {
+			s.resizeAfterDetach(sid, sizes)
+		}
 	}
 	_ = c.nc.Close()
 }
@@ -469,8 +503,14 @@ func (s *Server) dropConn(c *clientConn) {
 // stopDamageIfLastClient turns the pane damage streams off when the session
 // has no controller left. DETACH and a dropped connection both need it.
 func (s *Server) stopDamageIfLastClient(sid protocol.SessionID) {
-	if info, ok := s.ws.Session(core.SessionID(sid)); !ok || len(info.Clients) > 0 {
+	info, ok := s.ws.Session(core.SessionID(sid))
+	if !ok {
 		return
+	}
+	for _, client := range info.Clients {
+		if client.Mode != core.AttachTransfer {
+			return
+		}
 	}
 	for _, pane := range panesOfSession(s, sid) {
 		_ = s.sendWorker(pane, &protocol.WorkerSetInterest{PaneID: protocol.PaneID(pane), WantDamage: false})
@@ -508,7 +548,7 @@ func (c *clientConn) handle(msg protocol.Message) error {
 	case *protocol.CloseTab:
 		return c.closeTab(m)
 	case *protocol.SetRatio:
-		if err := c.ensureControllerNode(m.NodeID); err != nil {
+		if err := c.ensureResizeNode(m.NodeID); err != nil {
 			return err
 		}
 		if err := s.ws.SetRatio(core.NodeID(m.NodeID), float64(m.Ratio)/10000); err != nil {
@@ -516,7 +556,7 @@ func (c *clientConn) handle(msg protocol.Message) error {
 		}
 		return c.broadcastTopology(c.sessionID())
 	case *protocol.SetActiveTab:
-		tab, err := c.ensureControllerTab(m.TabID)
+		tab, err := c.ensureResizeTab(m.TabID)
 		if err != nil {
 			return err
 		}
@@ -525,7 +565,7 @@ func (c *clientConn) handle(msg protocol.Message) error {
 		}
 		return c.broadcastTopology(protocol.SessionID(tab.SessionID))
 	case *protocol.SetActivePane:
-		pane, err := c.ensureControllerPane(m.PaneID)
+		pane, err := c.ensureResizePane(m.PaneID)
 		if err != nil {
 			return err
 		}
@@ -536,25 +576,36 @@ func (c *clientConn) handle(msg protocol.Message) error {
 	case *protocol.SetController:
 		return c.setController(m)
 	case *protocol.SetPaneSize:
-		if _, err := c.ensureControllerPane(m.PaneID); err != nil {
+		if _, err := c.ensureResizePane(m.PaneID); err != nil {
 			return err
 		}
+		c.setRequestedSize(m.PaneID, protocol.GridSize{Cols: m.Cols, Rows: m.Rows})
+		grid, ok := s.minRequestedSize(c.sessionID(), m.PaneID)
+		if !ok {
+			grid = protocol.GridSize{Cols: m.Cols, Rows: m.Rows}
+		}
 		return s.sendWorker(core.PaneID(m.PaneID), &protocol.WorkerResize{
-			PaneID: m.PaneID, Cols: m.Cols, Rows: m.Rows, CellPx: m.CellPx,
+			PaneID: m.PaneID, Cols: grid.Cols, Rows: grid.Rows, CellPx: m.CellPx,
 		})
 	case *protocol.PaneInput:
-		if _, err := c.ensureControllerPane(m.PaneID); err != nil {
+		if _, err := c.ensureInputPane(m.PaneID); err != nil {
 			return err
 		}
 		return s.sendWorker(core.PaneID(m.PaneID), &protocol.WorkerInput{PaneID: m.PaneID, Data: m.Data})
 	case *protocol.Shutdown:
-		if err := c.ensureController(); err != nil {
+		if err := c.ensureResize(); err != nil {
 			return err
 		}
 		go func() { _ = s.Close() }()
 		return errCloseConn
+	case *protocol.GetSessionConfig:
+		return c.getSessionConfig(m)
+	case *protocol.FilePut:
+		return c.filePut(m)
+	case *protocol.FileGet:
+		return c.fileGet(m)
 	case *protocol.SetQueryBaseline:
-		if err := c.ensureController(); err != nil {
+		if err := c.ensureResize(); err != nil {
 			return err
 		}
 		sid := c.sessionID()
@@ -610,6 +661,9 @@ func (c *clientConn) createSessionWith(name string, grid protocol.GridSize, cell
 	}
 	s.mu.Lock()
 	s.sessionConfigs[sid] = resolved
+	if cfg != nil {
+		s.explicitSessionConfigs[sid] = true
+	}
 	s.mu.Unlock()
 	if c.hello.QueryBaseline != nil {
 		s.setQueryBaseline(sid, *c.hello.QueryBaseline)
@@ -632,7 +686,9 @@ func (c *clientConn) createSessionWith(name string, grid protocol.GridSize, cell
 // resolveSessionConfig fills empty override fields from the core's configured
 // session. A nil override is exactly the configured session.
 func (s *Server) resolveSessionConfig(cfg *protocol.WorkerSessionConfig) protocol.WorkerSessionConfig {
+	s.configMu.RLock()
 	base := s.opts.Session
+	s.configMu.RUnlock()
 	if cfg == nil {
 		return base
 	}
@@ -669,12 +725,81 @@ func (s *Server) workerConfigFor(sid core.SessionID) protocol.WorkerSessionConfi
 	if ok {
 		return cfg
 	}
+	s.configMu.RLock()
+	defer s.configMu.RUnlock()
 	return s.opts.Session
+}
+
+// getSessionConfig returns the config a new pane in the session would use. It
+// lets ctl/MCP and remote clients avoid re-parsing a config file and seeing a
+// different shell or environment.
+func (c *clientConn) getSessionConfig(m *protocol.GetSessionConfig) error {
+	if c.featureVersion(protocol.FeatureSessionConfig) < 2 {
+		return &protocol.Error{Code: protocol.CodeUnsupportedFeature, Message: "session-config v2 was not negotiated"}
+	}
+	sid := core.SessionID(m.SessionID)
+	if c.sessionID() != m.SessionID {
+		return foreignTarget()
+	}
+	if _, ok := c.s.ws.Session(sid); !ok {
+		return core.ErrSessionNotFound
+	}
+	return c.send(&protocol.SessionConfig{
+		SessionID: m.SessionID,
+		Config:    c.s.workerConfigFor(sid),
+	})
+}
+
+// UpdateSessionConfig installs a reloaded default session/worker config. New
+// panes use it; live workers without a per-session override get the new
+// scrollback without restarting their children. Shell, environment and cwd
+// apply to new panes only.
+func (s *Server) UpdateSessionConfig(cfg protocol.WorkerSessionConfig) {
+	s.configMu.Lock()
+	old := s.opts.Session
+	s.opts.Session = cfg
+	s.configMu.Unlock()
+	if cfg.Scrollback == old.Scrollback {
+		return
+	}
+	infos := s.ws.Sessions()
+	s.mu.Lock()
+	// Non-explicit sessions follow the new default; their cached resolved
+	// config is what new tabs/splits read.
+	for _, info := range infos {
+		if !s.explicitSessionConfigs[info.ID] {
+			s.sessionConfigs[info.ID] = cfg
+		}
+	}
+	panes := make([]core.PaneID, 0, len(s.workers))
+	for pane, slot := range s.workers {
+		if !slot.supports(protocol.FeatureCoreHandoff) {
+			// A worker from before this feature would reject the message and
+			// close; it keeps its original scrollback until its pane exits.
+			continue
+		}
+		panes = append(panes, pane)
+	}
+	explicit := make(map[core.SessionID]bool, len(s.explicitSessionConfigs))
+	for sid, yes := range s.explicitSessionConfigs {
+		explicit[sid] = yes
+	}
+	s.mu.Unlock()
+	panes = slices.DeleteFunc(panes, func(pane core.PaneID) bool {
+		info, ok := s.ws.Pane(pane)
+		return !ok || explicit[info.SessionID]
+	})
+	for _, pane := range panes {
+		_ = s.sendWorker(pane, &protocol.WorkerSetScrollback{
+			PaneID: protocol.PaneID(pane), Scrollback: cfg.Scrollback,
+		})
+	}
 }
 
 func (s *Server) forgetSessionConfig(sid core.SessionID) {
 	s.mu.Lock()
 	delete(s.sessionConfigs, sid)
+	delete(s.explicitSessionConfigs, sid)
 	delete(s.baselines, sid)
 	s.mu.Unlock()
 }
@@ -709,6 +834,13 @@ func (s *Server) sendBaselineToSession(sid core.SessionID) {
 
 func (c *clientConn) attach(m *protocol.Attach) error {
 	s := c.s
+	if (m.Mode == protocol.AttachInput || m.Mode == protocol.AttachInteractive) &&
+		!c.allows(protocol.FeatureSharedSession) {
+		return &protocol.Error{Code: protocol.CodeUnsupportedFeature, Message: "shared-session was not negotiated"}
+	}
+	if m.Mode == protocol.AttachTransfer && !c.allows(protocol.FeatureFileTransfer) {
+		return &protocol.Error{Code: protocol.CodeUnsupportedFeature, Message: "file-transfer was not negotiated"}
+	}
 	c.detach()
 	sid := core.SessionID(m.SessionID)
 	coreID, err := s.ws.AttachClient(sid, c.hello.ClientName, modeToCore(m.Mode))
@@ -720,7 +852,7 @@ func (c *clientConn) attach(m *protocol.Attach) error {
 	if baseline == nil {
 		baseline = c.hello.QueryBaseline
 	}
-	if m.Mode == protocol.AttachController && baseline != nil {
+	if m.Mode.Resize() && baseline != nil {
 		s.setQueryBaseline(sid, *baseline)
 		s.sendBaselineToSession(sid)
 	}
@@ -732,6 +864,11 @@ func (c *clientConn) attach(m *protocol.Attach) error {
 	if err := c.send(attached(info)); err != nil {
 		return err
 	}
+	if m.Mode == protocol.AttachTransfer {
+		// A transfer-only connection needs the session attachment and the cwd,
+		// not pane snapshots or a damage stream.
+		return nil
+	}
 	c.sendProgramSnapshot(m.SessionID)
 	for _, pane := range panesOfSession(s, m.SessionID) {
 		_ = s.sendWorker(pane, &protocol.WorkerSetInterest{PaneID: protocol.PaneID(pane), WantDamage: true})
@@ -742,6 +879,7 @@ func (c *clientConn) attach(m *protocol.Attach) error {
 
 func (c *clientConn) detach() {
 	sid, coreID, _ := c.attachment()
+	sizes := c.takeRequestedSizes()
 	if coreID != 0 {
 		_ = c.s.ws.DetachClient(coreID)
 	}
@@ -752,10 +890,13 @@ func (c *clientConn) detach() {
 		c.s.stopDamageIfLastClient(sid)
 	}
 	c.setAttachment(0, 0, c.hello.AttachMode)
+	if sid != 0 && len(sizes) > 0 {
+		c.s.resizeAfterDetach(sid, sizes)
+	}
 }
 
 func (c *clientConn) createTab(m *protocol.CreateTab) error {
-	if err := c.ensureControllerSession(m.SessionID); err != nil {
+	if err := c.ensureResizeSession(m.SessionID); err != nil {
 		return err
 	}
 	sid := core.SessionID(m.SessionID)
@@ -782,7 +923,7 @@ func (c *clientConn) createTab(m *protocol.CreateTab) error {
 }
 
 func (c *clientConn) splitPane(m *protocol.SplitPane) error {
-	info, err := c.ensureControllerPane(m.PaneID)
+	info, err := c.ensureResizePane(m.PaneID)
 	if err != nil {
 		return err
 	}
@@ -843,7 +984,7 @@ func sessionNodes(info core.SessionInfo) int {
 }
 
 func (c *clientConn) closePane(m *protocol.ClosePane) error {
-	info, err := c.ensureControllerPane(m.PaneID)
+	info, err := c.ensureResizePane(m.PaneID)
 	if err != nil {
 		return err
 	}
@@ -893,7 +1034,7 @@ func (c *clientConn) deleteSession(m *protocol.DeleteSession) error {
 }
 
 func (c *clientConn) closeTab(m *protocol.CloseTab) error {
-	info, err := c.ensureControllerTab(m.TabID)
+	info, err := c.ensureResizeTab(m.TabID)
 	if err != nil {
 		return err
 	}
@@ -931,7 +1072,7 @@ func (s *Server) reportSessionDir(dir string) {
 }
 
 func (c *clientConn) setController(m *protocol.SetController) error {
-	if err := c.ensureController(); err != nil {
+	if err := c.ensureResize(); err != nil {
 		return err
 	}
 	sid, coreID, _ := c.attachment()
@@ -1022,10 +1163,20 @@ func (c *clientConn) sessionClosedReason(sid protocol.SessionID, reason string) 
 }
 
 func modeToCore(m protocol.AttachMode) core.AttachMode {
-	if m == protocol.AttachObserver {
+	switch m {
+	case protocol.AttachController:
+		return core.AttachController
+	case protocol.AttachObserver:
 		return core.AttachObserver
+	case protocol.AttachInput:
+		return core.AttachInput
+	case protocol.AttachInteractive:
+		return core.AttachInteractive
+	case protocol.AttachTransfer:
+		return core.AttachTransfer
+	default:
+		return core.AttachController
 	}
-	return core.AttachController
 }
 
 func codeFor(err error) protocol.ErrorCode {

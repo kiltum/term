@@ -94,14 +94,36 @@ func (d SplitDirection) Orientation() Orientation {
 // AttachMode is the role a client takes in a session.
 type AttachMode uint8
 
-// Client attachment modes. A session has at most one controller; observers
-// may be attached concurrently.
+// Client attachment modes. A legacy controller owns geometry; shared-session
+// attachments may include several input-capable and resize-capable clients.
 const (
 	// AttachController makes the client the session's controller.
 	AttachController AttachMode = iota
 	// AttachObserver attaches a read-only client.
 	AttachObserver
+	// AttachInput allows input but no resize. It is part of shared-session.
+	AttachInput
+	// AttachInteractive allows input and resize; several may be attached.
+	AttachInteractive
+	// AttachTransfer authorizes file transfer without snapshots or damage.
+	AttachTransfer
 )
+
+// Valid reports whether the mode is known.
+func (m AttachMode) Valid() bool { return m <= AttachTransfer }
+
+// Input reports whether the mode may send input to panes.
+func (m AttachMode) Input() bool {
+	return m == AttachController || m == AttachInput || m == AttachInteractive
+}
+
+// Resize reports whether the mode may resize panes and change topology.
+func (m AttachMode) Resize() bool { return m == AttachController || m == AttachInteractive }
+
+// Transfer reports whether the mode may use file transfer.
+func (m AttachMode) Transfer() bool {
+	return m == AttachController || m == AttachInput || m == AttachInteractive || m == AttachTransfer
+}
 
 // String returns the lower-case mode name.
 func (m AttachMode) String() string {
@@ -110,6 +132,12 @@ func (m AttachMode) String() string {
 		return "controller"
 	case AttachObserver:
 		return "observer"
+	case AttachInput:
+		return "input"
+	case AttachInteractive:
+		return "interactive"
+	case AttachTransfer:
+		return "transfer"
 	default:
 		return "unknown"
 	}

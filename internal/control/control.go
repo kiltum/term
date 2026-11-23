@@ -82,9 +82,11 @@ func controlHello(mode protocol.AttachMode) protocol.Hello {
 		ClientName: "term-control",
 		Features: []protocol.Feature{
 			{Name: protocol.FeatureObserverClient, Version: 1},
-			{Name: protocol.FeatureSessionConfig, Version: 1},
+			{Name: protocol.FeatureSessionConfig, Version: 2},
 			{Name: protocol.FeatureSessionMetadata, Version: 2},
 			{Name: protocol.FeatureProgramStatus, Version: 1},
+			{Name: protocol.FeatureSharedSession, Version: 1},
+			{Name: protocol.FeatureFileTransfer, Version: 1},
 		},
 	}
 }
@@ -370,6 +372,10 @@ func (m *Manager) Attach(ctx context.Context, sid protocol.SessionID, observer b
 	mode := protocol.AttachController
 	if observer {
 		mode = protocol.AttachObserver
+	} else if conn.Supports(protocol.FeatureSharedSession) > 0 {
+		// Shared sessions accept an input-only client; it types without
+		// changing the window's geometry or taking the resize role.
+		mode = protocol.AttachInput
 	}
 	if err := conn.Send(&protocol.Attach{
 		SessionID: sid,

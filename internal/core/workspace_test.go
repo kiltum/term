@@ -1233,3 +1233,61 @@ func TestPaneCWDAndSessionMeta(t *testing.T) {
 		t.Fatal("SetPaneCWD accepted an unknown pane")
 	}
 }
+
+// TestSharedAttachments pins the shared-session model: several interactive or
+// input-only clients may attach, legacy controllers stay exclusive, and the
+// primary resize client moves when the first one detaches.
+func TestSharedAttachments(t *testing.T) {
+	w := NewWorkspace()
+	sid, _ := mustCreateSession(t, w, "shared")
+
+	ui1, err := w.AttachClient(sid, "ui1", AttachInteractive)
+	if err != nil {
+		t.Fatalf("AttachClient(ui1): %v", err)
+	}
+	ui2, err := w.AttachClient(sid, "ui2", AttachInteractive)
+	if err != nil {
+		t.Fatalf("AttachClient(ui2): %v", err)
+	}
+	agent, err := w.AttachClient(sid, "agent", AttachInput)
+	if err != nil {
+		t.Fatalf("AttachClient(agent): %v", err)
+	}
+	obs, err := w.AttachClient(sid, "observer", AttachObserver)
+	if err != nil {
+		t.Fatalf("AttachClient(observer): %v", err)
+	}
+
+	if _, err := w.AttachClient(sid, "legacy", AttachController); !errors.Is(err, ErrControllerExists) {
+		t.Fatalf("legacy second controller error = %v, want ErrControllerExists", err)
+	}
+	if _, err := w.AttachClient(sid, "bad", AttachMode(9)); !errors.Is(err, ErrInvalidAttachMode) {
+		t.Fatalf("invalid mode error = %v, want ErrInvalidAttachMode", err)
+	}
+
+	info := mustSession(t, w, sid)
+	if info.Controller != ui1 {
+		t.Fatalf("primary controller = %d, want %d", info.Controller, ui1)
+	}
+	if c := mustClient(t, w, agent); !c.Mode.Input() || c.Mode.Resize() {
+		t.Fatalf("agent mode = %v, want input only", c.Mode)
+	}
+	if c := mustClient(t, w, obs); c.Mode.Input() || c.Mode.Resize() {
+		t.Fatalf("observer mode = %v, want read-only", c.Mode)
+	}
+
+	if err := w.DetachClient(ui1); err != nil {
+		t.Fatalf("DetachClient(ui1): %v", err)
+	}
+	info = mustSession(t, w, sid)
+	if info.Controller != ui2 {
+		t.Fatalf("primary after detach = %d, want %d", info.Controller, ui2)
+	}
+
+	if err := w.DetachClient(ui2); err != nil {
+		t.Fatalf("DetachClient(ui2): %v", err)
+	}
+	if info := mustSession(t, w, sid); info.Controller != 0 {
+		t.Fatalf("primary after last resize client = %d, want none", info.Controller)
+	}
+}

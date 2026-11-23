@@ -81,6 +81,12 @@ func (p *Pane) SetQueryBaseline(fg, bg, cursor vt.Color, palette vt.Palette, sty
 // ScrollbackLen returns retained scrollback rows.
 func (p *Pane) ScrollbackLen() int { return p.sess.ScrollbackLen() }
 
+// SetScrollback changes how many scrollback rows are retained. A config
+// reload uses it without restarting the child.
+func (p *Pane) SetScrollback(n int) {
+	p.sess.WithScreen(func(sc *vt.Screen) { sc.SetScrollback(n) })
+}
+
 // Dir returns the initial working directory.
 func (p *Pane) Dir() string { return p.sess.Dir() }
 

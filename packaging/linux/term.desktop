@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=term
+GenericName=Terminal
+Comment=A GPU-accelerated terminal emulator
+Exec=term
+Icon=term
+Terminal=false
+Categories=System;TerminalEmulator;
+Keywords=shell;prompt;command;commandline;console;
+StartupNotify=true
+StartupWMClass=term

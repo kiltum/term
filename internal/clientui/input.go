@@ -10,7 +10,6 @@ import (
 	"gioui.org/io/event"
 	"gioui.org/io/key"
 	"gioui.org/io/pointer"
-	"gioui.org/io/system"
 	"gioui.org/io/transfer"
 	"gioui.org/layout"
 
@@ -453,7 +452,7 @@ func (st *clientState) handlePointer(gtx layout.Context, ev pointer.Event) {
 		}
 		if ev.Kind == pointer.Press && ev.Buttons.Contain(pointer.ButtonPrimary) {
 			if idx := st.tabAt(pt.X, width); idx >= 0 {
-				st.send(&protocol.SetActiveTab{TabID: st.tabs[idx].id})
+				st.activateTab(idx)
 			}
 		}
 		return
@@ -512,7 +511,7 @@ func (st *clientState) handlePointer(gtx layout.Context, ev pointer.Event) {
 	case pointer.Press:
 		gtx.Execute(key.FocusCmd{Tag: st.tag})
 		if target := tab.paneAt(pt); target != nil && target != tab.active {
-			st.send(&protocol.SetActivePane{PaneID: target.id})
+			st.activatePane(target)
 		}
 		if !ev.Buttons.Contain(pointer.ButtonPrimary) {
 			if modes.MouseMode != vt.MouseOff {
@@ -678,13 +677,6 @@ func (st *clientState) zoomFocused(delta int) {
 	st.invalidate()
 }
 
-func (st *clientState) requestWindowClose() {
-	if st.win != nil {
-		// Perform blocks until the event loop runs the task; schedule it.
-		go st.win.Perform(system.ActionClose)
-	}
-}
-
 // runAction performs a configured window action. The caller consumes the key.
 func (st *clientState) runAction(gtx layout.Context, action keybind.Action) {
 	p := st.activePane()
@@ -731,9 +723,9 @@ func (st *clientState) runAction(gtx layout.Context, action keybind.Action) {
 			st.quitAll()
 			return
 		}
-		st.requestWindowClose()
+		st.requestClose()
 	case keybind.ActionCloseWindow:
-		st.requestWindowClose()
+		st.requestClose()
 	case keybind.ActionScrollUp:
 		st.scrollFocused(1)
 	case keybind.ActionScrollDown:
@@ -794,8 +786,44 @@ func (st *clientState) switchTab(step int) {
 	if n < 2 {
 		return
 	}
-	next := (st.activeTab + step + n) % n
-	st.send(&protocol.SetActiveTab{TabID: st.tabs[next].id})
+	st.activateTab((st.activeTab + step + n) % n)
+}
+
+// activateTab selects a tab. On a shared session the view is this client's;
+// the core message only updates the preview hint, and only a resize-capable
+// attachment may send it. A legacy client leaves the switch to the core.
+func (st *clientState) activateTab(idx int) {
+	if idx < 0 || idx >= len(st.tabs) {
+		return
+	}
+	if !st.sharedSession {
+		st.send(&protocol.SetActiveTab{TabID: st.tabs[idx].id})
+		return
+	}
+	st.activeTab = idx
+	if st.attachMode.Resize() {
+		st.send(&protocol.SetActiveTab{TabID: st.tabs[idx].id})
+	}
+	st.invalidate()
+}
+
+// activatePane focuses a pane; on a shared session the focus is local and the
+// core message is only a hint.
+func (st *clientState) activatePane(p *paneState) {
+	if p == nil {
+		return
+	}
+	if !st.sharedSession {
+		st.send(&protocol.SetActivePane{PaneID: p.id})
+		return
+	}
+	if tab := st.activeTabState(); tab != nil {
+		tab.active = p
+	}
+	if st.attachMode.Resize() {
+		st.send(&protocol.SetActivePane{PaneID: p.id})
+	}
+	st.invalidate()
 }
 
 func (st *clientState) cyclePane(step int) {
@@ -809,8 +837,7 @@ func (st *clientState) cyclePane(step int) {
 	}
 	for i, p := range panes {
 		if p == tab.active {
-			next := panes[(i+step+len(panes))%len(panes)]
-			st.send(&protocol.SetActivePane{PaneID: next.id})
+			st.activatePane(panes[(i+step+len(panes))%len(panes)])
 			return
 		}
 	}
@@ -825,5 +852,5 @@ func (st *clientState) focusDirection(dx, dy int) {
 	if next == nil || next == tab.active {
 		return
 	}
-	st.send(&protocol.SetActivePane{PaneID: next.id})
+	st.activatePane(next)
 }

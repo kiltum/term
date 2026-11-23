@@ -60,6 +60,8 @@ func TestMessageRoundTrip(t *testing.T) {
 		},
 		&Attach{SessionID: 1, Mode: AttachController, Grid: GridSize{Cols: 80, Rows: 24}, CellPx: CellSize{W: 8, H: 16}, QueryBaseline: &QueryBaseline{}},
 		&Attach{SessionID: 2, Mode: AttachObserver, Grid: GridSize{Cols: 80, Rows: 24}, CellPx: CellSize{W: 8, H: 16}},
+		&Attach{SessionID: 3, Mode: AttachInput, Grid: GridSize{Cols: 80, Rows: 24}, CellPx: CellSize{W: 8, H: 16}},
+		&Attach{SessionID: 4, Mode: AttachInteractive, Grid: GridSize{Cols: 80, Rows: 24}, CellPx: CellSize{W: 8, H: 16}},
 		&Detach{},
 		&CreateTab{SessionID: 1},
 		&SplitPane{PaneID: 10, Direction: SplitDown},
@@ -728,4 +730,60 @@ func FuzzDecodeClientMessage(f *testing.F) {
 			}
 		}
 	})
+}
+
+func TestAttachModeCapabilities(t *testing.T) {
+	tests := []struct {
+		mode   AttachMode
+		input  bool
+		resize bool
+	}{
+		{AttachController, true, true},
+		{AttachObserver, false, false},
+		{AttachInput, true, false},
+		{AttachInteractive, true, true},
+		{AttachTransfer, false, false},
+	}
+	for _, tt := range tests {
+		if !tt.mode.Valid() {
+			t.Errorf("mode %d not valid", tt.mode)
+		}
+		if got := tt.mode.Input(); got != tt.input {
+			t.Errorf("mode %d Input() = %t, want %t", tt.mode, got, tt.input)
+		}
+		if got := tt.mode.Resize(); got != tt.resize {
+			t.Errorf("mode %d Resize() = %t, want %t", tt.mode, got, tt.resize)
+		}
+	}
+	if AttachMode(5).Valid() {
+		t.Error("mode 5 reported valid")
+	}
+	if !AttachTransfer.Transfer() {
+		t.Error("transfer mode cannot transfer")
+	}
+}
+
+func TestHandoffMessageRoundTrip(t *testing.T) {
+	cases := []Message{
+		&Handoff{RetryAfterMS: 250, Reason: "core update"},
+		&HandoffRequest{Version: 1},
+		&HandoffState{Payload: []byte(`{"version":1}`)},
+		&HandoffAck{},
+		&HandoffAbort{Reason: "worker too old"},
+		&GetSessionConfig{SessionID: 5},
+		&SessionConfig{SessionID: 5, Config: WorkerSessionConfig{Name: "/bin/zsh", Scrollback: 5000}},
+	}
+	for _, want := range cases {
+		payload, err := want.Encode()
+		if err != nil {
+			t.Fatalf("%s Encode: %v", want.Type(), err)
+		}
+		got, err := DecodeMessage(want.Type(), payload)
+		if err != nil {
+			t.Fatalf("%s Decode: %v", want.Type(), err)
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("%s round trip = %#v, want %#v", want.Type(), got, want)
+		}
+	}
 }

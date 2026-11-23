@@ -8,6 +8,7 @@ import (
 	"image/png"
 	"log/slog"
 	"os"
+	"path/filepath"
 	"time"
 
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
@@ -96,6 +97,12 @@ type screenshotArgs struct {
 	FontSize  int    `json:"font_size,omitempty" jsonschema:"font size in pixels; 0 uses 14"`
 }
 
+type transferArgs struct {
+	SessionID  uint64 `json:"session_id" jsonschema:"session id"`
+	LocalPath  string `json:"local_path" jsonschema:"path on this machine"`
+	RemotePath string `json:"remote_path,omitempty" jsonschema:"path on the session host; relative to the session cwd; empty uses the local basename"`
+}
+
 type waitArgs struct {
 	SessionID   uint64 `json:"session_id" jsonschema:"session id"`
 	PaneID      uint64 `json:"pane_id" jsonschema:"pane id"`
@@ -133,8 +140,8 @@ func (s *Server) register(srv *sdk.Server) {
 
 	sdk.AddTool(srv, &sdk.Tool{
 		Name: "term_send",
-		Description: "Send text to a pane. Works only when this server controls the session (one created with term_create_session); " +
-			"a pane owned by a UI window is read-only. Set enter to press Return.",
+		Description: "Send text to a pane. Works when this server controls the session or the core supports shared sessions " +
+			"(input-only attach); a UI-owned pane on an older core is read-only. Set enter to press Return.",
 	}, s.send)
 
 	sdk.AddTool(srv, &sdk.Tool{
@@ -170,6 +177,17 @@ func (s *Server) register(srv *sdk.Server) {
 		Name:        "term_rename_session",
 		Description: "Give a session a display name for listings and the picker. Metadata only; panes and child processes are untouched.",
 	}, s.renameSession)
+
+	sdk.AddTool(srv, &sdk.Tool{
+		Name: "term_upload",
+		Description: "Copy a local file into the session host. The remote path is relative to the session's working directory " +
+			"(absolute paths are allowed). Uses the direct transfer connection, not the terminal stream.",
+	}, s.upload)
+	sdk.AddTool(srv, &sdk.Tool{
+		Name: "term_download",
+		Description: "Copy a file from the session host to this machine. The remote path is relative to the session's working directory " +
+			"(absolute paths are allowed).",
+	}, s.download)
 
 	sdk.AddTool(srv, &sdk.Tool{
 		Name:        "term_observe_session",
@@ -392,6 +410,42 @@ func (s *Server) closeSession(ctx context.Context, _ *sdk.CallToolRequest, args 
 	}
 	sess.WaitClosed(ctx, 2*time.Second)
 	return textResult(fmt.Sprintf("closing session %d", args.SessionID))
+}
+
+func (s *Server) upload(ctx context.Context, _ *sdk.CallToolRequest, args transferArgs) (*sdk.CallToolResult, any, error) {
+	if args.LocalPath == "" {
+		return nil, nil, fmt.Errorf("local_path is required")
+	}
+	// Enforce the same control policy as other writes before opening the
+	// transfer connection.
+	if _, err := s.sessionFor(ctx, protocol.SessionID(args.SessionID), true); err != nil {
+		return nil, nil, err
+	}
+	remote := args.RemotePath
+	if remote == "" {
+		remote = filepath.Base(args.LocalPath)
+	}
+	slog.Info("mcp: upload", "session", args.SessionID, "name", filepath.Base(args.LocalPath))
+	n, err := s.manager().Upload(ctx, protocol.SessionID(args.SessionID), args.LocalPath, remote)
+	if err != nil {
+		return nil, nil, err
+	}
+	return textResult(fmt.Sprintf("uploaded %d bytes", n))
+}
+
+func (s *Server) download(ctx context.Context, _ *sdk.CallToolRequest, args transferArgs) (*sdk.CallToolResult, any, error) {
+	if args.LocalPath == "" || args.RemotePath == "" {
+		return nil, nil, fmt.Errorf("local_path and remote_path are required")
+	}
+	if _, err := s.sessionFor(ctx, protocol.SessionID(args.SessionID), true); err != nil {
+		return nil, nil, err
+	}
+	slog.Info("mcp: download", "session", args.SessionID, "name", filepath.Base(args.RemotePath))
+	n, err := s.manager().Download(ctx, protocol.SessionID(args.SessionID), args.RemotePath, args.LocalPath)
+	if err != nil {
+		return nil, nil, err
+	}
+	return textResult(fmt.Sprintf("downloaded %d bytes", n))
 }
 
 func (s *Server) observeSession(ctx context.Context, _ *sdk.CallToolRequest, args sessionArgs) (*sdk.CallToolResult, any, error) {

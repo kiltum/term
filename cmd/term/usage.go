@@ -16,11 +16,15 @@ func mainUsage(w io.Writer) {
 Usage:
   term                      start a terminal, or attach to one
   term [--ssh host] [id]    attach to a remote core over SSH
-  term attach [--ssh host] [session-id]
-                            attach a window to a live local or remote session
+  term attach [--ssh host] [--read-only] [session-id]
+                            attach a window to a live local or remote session;
+                            --read-only observes without input or resize
   term ls [--ssh host]      list live sessions with their names and titles
   term rename [--ssh host] <id> <name>
                             give a session a display name
+  term cp [--ssh host] SRC :DST
+                            copy a file to or from a session host; a bare ":"
+                            uses the session working directory
 
   With --ssh, ssh flags go before it: term ls -J jump --ssh user@host.
   ssh may prompt for a password, one-time code or host key when a terminal
@@ -57,6 +61,8 @@ Examples:
   term ctl new --name build
   term ctl send 3 1 'make test' --enter
   term mcp                  run the MCP server over stdio
+  term cp --ssh me@dev ./build.log :/tmp/   upload to the remote session cwd
+  term cp --ssh me@dev :logs/app.log .      download into the current directory
 `)
 }
 

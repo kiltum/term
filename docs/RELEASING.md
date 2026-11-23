@@ -107,6 +107,25 @@ Overrides: `BUNDLE_ID` (default `dev.kiltum.term`), `BUILD_NUMBER` (default
 `1`), `MACOS_MIN` (default `13.0`), `ARCHS` (default `arm64 amd64`) and
 `OUT_DIR` (default `dist`).
 
+## Packaging (Linux)
+
+```sh
+make tools                      # once; installs the pinned nfpm
+UI=0 make linux-packages        # headless .deb/.rpm for amd64 and arm64
+make linux-packages             # on a Linux host: also the Gio UI package
+make deb                        # one format only; make rpm for the other
+make dist                       # macOS zip + Linux packages for one version
+```
+
+Artifacts land in `dist/linux/`: `term-headless_<version>_<arch>.deb`,
+`term-headless-<version>.<rpmarch>.rpm`, and the same for `term` when its Linux
+binary was built. Headless packages cross-build anywhere; the UI package needs
+a Linux host with the X11/Wayland/EGL development packages and `make linux-ui`
+(docs/LINUX.md). The packages carry the license files; the UI package adds a
+desktop entry and hicolor icons. See docs/LINUX.md for install commands and
+runtime dependencies. `make dist` clears previous zip/Linux artifacts first and
+prints the final file list.
+
 ## Reproducibility
 
 The Makefile passes `-trimpath` and pins the version, commit and build date.

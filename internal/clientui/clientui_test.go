@@ -4,6 +4,7 @@ import (
 	"errors"
 	"image"
 	"io"
+	"net"
 	"reflect"
 	"strings"
 	"testing"
@@ -1076,4 +1077,136 @@ func TestRunFailsWhenFirstWindowCannotConnect(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("Run did not return after the first connection failed")
 	}
+}
+
+// TestSharedSessionKeepsLocalView pins ADR 0021's client side: on a shared
+// session a tab broadcast (from another client or our own hint) must not move
+// this client's view, while a legacy client still follows the core.
+func TestSharedSessionKeepsLocalView(t *testing.T) {
+	fake := &fakeConn{}
+	st := newClientState(fake, presentation.Options{})
+	st.sharedSession = true
+	st.attachMode = protocol.AttachInteractive
+	st.applyTopology(sampleTabs(), 10)
+	if st.activeTab != 0 {
+		t.Fatalf("first attach active tab = %d, want the core hint (0)", st.activeTab)
+	}
+
+	st.activateTab(1)
+	if st.activeTab != 1 {
+		t.Fatalf("local tab switch = %d, want 1", st.activeTab)
+	}
+	if len(fake.sent) != 1 {
+		t.Fatalf("sent = %d messages, want the hint", len(fake.sent))
+	}
+	if got, ok := fake.sent[0].(*protocol.SetActiveTab); !ok || got.TabID != 20 {
+		t.Fatalf("hint = %#v, want SetActiveTab(20)", fake.sent[0])
+	}
+
+	// The core still reports tab 10 (another client's hint).
+	st.applyTopology(sampleTabs(), 10)
+	if st.activeTab != 1 {
+		t.Fatalf("broadcast moved shared view to %d, want 1", st.activeTab)
+	}
+
+	// The active pane inside a tab is local too.
+	st.activeTab = 0
+	if tab := st.activeTabState(); tab != nil {
+		tab.active = st.panes[100]
+	}
+	st.applyTopology(sampleTabs(), 10)
+	if tab := st.activeTabState(); tab == nil || tab.active == nil || tab.active.id != 100 {
+		t.Fatalf("broadcast moved pane view to %+v, want pane 100", tab)
+	}
+
+	// A legacy client still follows the core hint.
+	legacy := newClientState(&fakeConn{}, presentation.Options{})
+	legacy.applyTopology(sampleTabs(), 10)
+	legacy.applyTopology(sampleTabs(), 20)
+	if legacy.activeTab != 1 {
+		t.Fatalf("legacy active tab = %d, want 1 (core hint)", legacy.activeTab)
+	}
+}
+
+// TestReconnectReattaches pins the GUI side of ADR 0020: a transport loss
+// starts a background reattach, and the event loop keeps the window and applies
+// the new topology instead of closing it.
+func TestReconnectReattaches(t *testing.T) {
+	cli, srv := net.Pipe()
+	serverErr := make(chan error, 1)
+	go func() {
+		r := protocol.NewReader(srv, protocol.DefaultLimits())
+		w := protocol.NewWriter(srv, protocol.DefaultLimits())
+		first, err := r.ReadMessage()
+		if err != nil {
+			serverErr <- err
+			return
+		}
+		if _, ok := first.(*protocol.Hello); !ok {
+			serverErr <- errors.New("expected hello")
+			return
+		}
+		if err := w.WriteMessage(&protocol.HelloOK{
+			Major: protocol.MajorVersion, Minor: protocol.MinorVersion,
+			Limits:   protocol.DefaultLimits(),
+			ClientID: 9,
+			Sessions: []protocol.SessionSummary{{ID: 1, Name: "term", Tabs: 2, Panes: 3}},
+			Features: []protocol.Feature{
+				{Name: protocol.FeatureSharedSession, Version: 1},
+				{Name: protocol.FeatureCoreHandoff, Version: 1},
+			},
+		}); err != nil {
+			serverErr <- err
+			return
+		}
+		msg, err := r.ReadMessage()
+		if err != nil {
+			serverErr <- err
+			return
+		}
+		att, ok := msg.(*protocol.Attach)
+		if !ok || att.SessionID != 1 {
+			serverErr <- errors.New("expected attach to session 1")
+			return
+		}
+		if err := w.WriteMessage(&protocol.Attached{
+			SessionID: 1, Tabs: sampleTabs(), ActiveTab: 10,
+			PaneIDs: []protocol.PaneID{100, 101, 200},
+		}); err != nil {
+			serverErr <- err
+			return
+		}
+		serverErr <- nil
+		// Keep draining until the client closes the connection.
+		for {
+			if _, err := r.ReadMessage(); err != nil {
+				return
+			}
+		}
+	}()
+	st := newClientState(nil, presentation.Options{})
+	st.session = 1
+	st.connect = func(hello protocol.Hello) (*client.Conn, error) {
+		return client.NewStream(cli, hello)
+	}
+	st.beginReconnect()
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		st.pollReconnect()
+		if !st.reconnecting && st.conn != nil {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if st.conn == nil || st.reconnecting {
+		t.Fatal("window did not reattach")
+	}
+	if st.session != 1 || len(st.tabs) != 2 || !st.sharedSession {
+		t.Fatalf("reattached state = session %d tabs %d shared %t", st.session, len(st.tabs), st.sharedSession)
+	}
+	if err := <-serverErr; err != nil {
+		t.Fatal(err)
+	}
+	st.close()
+	_ = srv.Close()
 }

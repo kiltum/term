@@ -3,6 +3,7 @@ package server
 import (
 	"log/slog"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/kiltum/term/internal/core"
@@ -23,6 +24,18 @@ type workerSlot struct {
 	worker Worker
 	stop   chan struct{}
 	once   sync.Once
+
+	// Handoff state. quiesceAck/adoptAck are buffered one-shot signals from
+	// the reader; paused stops the reader before another core adopts the
+	// worker's descriptor.
+	featureMu     sync.Mutex
+	features      map[string]uint16
+	paused        atomic.Bool
+	quiesceAck    chan uint64
+	adoptAck      chan uint64
+	readDone      chan struct{}
+	lastPong      atomic.Int64
+	heartbeatOnce sync.Once
 }
 
 // startWorker spawns and initializes a pane worker. A nil factory leaves the
@@ -41,7 +54,12 @@ func (s *Server) startWorker(pane core.PaneID, grid protocol.GridSize, cell prot
 	if err != nil {
 		return err
 	}
-	slot := &workerSlot{pane: pane, worker: worker, stop: make(chan struct{})}
+	slot := &workerSlot{
+		pane: pane, worker: worker, stop: make(chan struct{}),
+		quiesceAck: make(chan uint64, 1),
+		adoptAck:   make(chan uint64, 1),
+		readDone:   make(chan struct{}),
+	}
 	s.mu.Lock()
 	if s.closed {
 		s.mu.Unlock()
@@ -82,18 +100,30 @@ func (s *Server) startWorker(pane core.PaneID, grid protocol.GridSize, cell prot
 
 func (s *Server) readWorker(slot *workerSlot) {
 	defer s.workerWG.Done()
-	defer s.removeWorker(slot.pane)
+	defer close(slot.readDone)
+	defer func() {
+		if !slot.paused.Load() {
+			s.removeWorker(slot.pane)
+		}
+	}()
 	for {
 		select {
 		case <-slot.stop:
 			return
 		case <-slot.worker.Done():
+			if slot.paused.Load() {
+				return
+			}
 			s.paneCrashed(slot.pane, "worker exited")
 			return
 		default:
 		}
 		msg, err := slot.worker.Recv()
 		if err != nil {
+			if slot.paused.Load() {
+				// The handoff stopped this reader; the slot stays.
+				return
+			}
 			select {
 			case <-slot.stop:
 				return
@@ -105,6 +135,10 @@ func (s *Server) readWorker(slot *workerSlot) {
 		}
 		switch m := msg.(type) {
 		case *protocol.WorkerReady:
+			slot.setFeatures(m.Features)
+			if slot.supports(protocol.FeatureCoreHandoff) {
+				s.startHeartbeat(slot)
+			}
 			pane := core.PaneID(m.PaneID)
 			if err := s.ws.MarkPaneRunning(pane); err != nil {
 				slog.Debug("worker ready", "pane", m.PaneID, "err", err)
@@ -140,6 +174,21 @@ func (s *Server) readWorker(slot *workerSlot) {
 			s.previewReply(m)
 		case *protocol.WorkerProgram:
 			s.applyProgramRecords(slot.pane, m.Records)
+		case *protocol.WorkerQuiesced:
+			select {
+			case slot.quiesceAck <- m.Generation:
+			default:
+			}
+		case *protocol.WorkerAdopted:
+			select {
+			case slot.adoptAck <- m.Generation:
+			default:
+			}
+			if err := s.ws.MarkPaneRunning(core.PaneID(m.PaneID)); err == nil {
+				s.broadcastPaneChanged(core.PaneID(m.PaneID))
+			}
+		case *protocol.WorkerPong:
+			slot.lastPong.Store(int64(m.Sequence))
 		case *protocol.WorkerEvent:
 			s.workerEvent(slot.pane, m.Event)
 		}
@@ -192,6 +241,69 @@ func (s *Server) stopWorkers(panes []core.PaneID) {
 		}
 		_ = slot.worker.Close()
 	}
+}
+
+// startHeartbeat probes a worker that advertises core-handoff. A worker wedged
+// in a PTY write still parses nothing and answers nothing; the probe is logged
+// so a stuck pane is visible instead of looking forever busy. It never changes
+// pane state: a live but slow child must not be killed by a false positive.
+func (s *Server) startHeartbeat(slot *workerSlot) {
+	slot.heartbeatOnce.Do(func() {
+		go func() {
+			ticker := time.NewTicker(5 * time.Second)
+			defer ticker.Stop()
+			var seq uint64
+			misses := 0
+			for {
+				select {
+				case <-slot.stop:
+					return
+				case <-slot.worker.Done():
+					return
+				case <-ticker.C:
+				}
+				if slot.paused.Load() {
+					continue
+				}
+				seq++
+				before := slot.lastPong.Load()
+				if err := slot.worker.Send(&protocol.WorkerPing{Sequence: seq}); err != nil {
+					return
+				}
+				select {
+				case <-slot.stop:
+					return
+				case <-slot.worker.Done():
+					return
+				case <-time.After(2 * time.Second):
+				}
+				if slot.lastPong.Load() == before {
+					misses++
+					slog.Warn("worker heartbeat missed", "pane", slot.pane, "misses", misses)
+				} else {
+					misses = 0
+				}
+			}
+		}()
+	})
+}
+
+// setFeatures records the worker's advertised features once at READY.
+func (slot *workerSlot) setFeatures(features []protocol.Feature) {
+	m := make(map[string]uint16, len(features))
+	for _, f := range features {
+		m[f.Name] = f.Version
+	}
+	slot.featureMu.Lock()
+	slot.features = m
+	slot.featureMu.Unlock()
+}
+
+// supports reports whether the worker advertised a feature.
+func (slot *workerSlot) supports(name string) bool {
+	slot.featureMu.Lock()
+	defer slot.featureMu.Unlock()
+	return slot.features[name] > 0
 }
 
 func (s *Server) removeWorker(pane core.PaneID) {

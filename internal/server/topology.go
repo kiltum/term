@@ -8,7 +8,7 @@ import (
 func summary(info core.SessionInfo) protocol.SessionSummary {
 	controllers := uint16(0)
 	for _, c := range info.Clients {
-		if c.Mode == core.AttachController {
+		if c.Mode.Resize() {
 			controllers++
 		}
 	}

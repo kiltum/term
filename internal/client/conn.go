@@ -14,13 +14,25 @@ import (
 // ErrClosed is returned after the connection has been closed.
 var ErrClosed = errors.New("client: connection closed")
 
+// ErrSlowConnection is returned when the outbound queue is full: the peer has
+// stopped draining, so Send closes the connection instead of blocking a UI
+// event loop or a CLI on an unresponsive socket.
+var ErrSlowConnection = errors.New("client: connection is not keeping up")
+
+// sendQueue bounds messages waiting for the writer goroutine. A UI sends one
+// message per key or frame; a queue this deep means the peer stopped reading.
+const sendQueue = 256
+
 // Conn is a client's protocol connection to a core. It owns the handshake,
-// framing and negotiated feature set. It is safe for one reader and multiple
-// senders; Send serializes through the protocol Writer.
+// framing and negotiated feature set. Send enqueues to a writer goroutine, so
+// callers never block on the transport; Read is for the single reader.
 type Conn struct {
 	conn io.ReadWriteCloser
 	r    *protocol.Reader
 	w    *protocol.Writer
+
+	out  chan protocol.Message
+	done chan struct{}
 
 	mu         sync.RWMutex
 	negotiated protocol.Negotiated
@@ -40,7 +52,7 @@ func Dial(path string, hello protocol.Hello) (*Conn, error) {
 	if err != nil {
 		return nil, fmt.Errorf("client: dial core: %w", err)
 	}
-	c := &Conn{conn: raw}
+	c := &Conn{conn: raw, done: make(chan struct{})}
 	if err := c.handshake(hello); err != nil {
 		_ = raw.Close()
 		return nil, err
@@ -55,7 +67,7 @@ func NewStream(rw io.ReadWriteCloser, hello protocol.Hello) (*Conn, error) {
 	if rw == nil {
 		return nil, errors.New("client: nil stream")
 	}
-	c := &Conn{conn: rw}
+	c := &Conn{conn: rw, done: make(chan struct{})}
 	if err := c.handshake(hello); err != nil {
 		_ = rw.Close()
 		return nil, err
@@ -117,7 +129,9 @@ func (c *Conn) handshake(hello protocol.Hello) error {
 	c.negotiated = neg
 	c.clientID = ok.ClientID
 	c.hello = *ok
+	c.out = make(chan protocol.Message, sendQueue)
 	c.mu.Unlock()
+	go c.writeLoop()
 	if d, ok := c.conn.(interface{ SetDeadline(time.Time) error }); ok {
 		_ = d.SetDeadline(time.Time{})
 	}
@@ -170,22 +184,65 @@ func (c *Conn) Supports(name string) uint16 {
 	return 0
 }
 
-// Send writes one protocol message.
+// Send queues one protocol message for the writer goroutine. It never blocks
+// on the transport: a full queue means the peer stopped reading, so the
+// connection is closed and ErrSlowConnection returned. The reader reports the
+// resulting transport error. Messages queued before Close may be dropped.
 func (c *Conn) Send(m protocol.Message) error {
 	c.mu.RLock()
-	closed := c.closed
-	w := c.w
-	c.mu.RUnlock()
-	if closed {
+	if c.closed {
+		c.mu.RUnlock()
 		return ErrClosed
 	}
+	out, w := c.out, c.w
 	if w == nil {
+		c.mu.RUnlock()
 		return errors.New("client: connection not initialized")
 	}
-	if err := w.WriteMessage(m); err != nil {
-		return fmt.Errorf("client: send %s: %w", m.Type(), err)
+	if out == nil {
+		// Handshake not finished: only handshake code sends here.
+		err := w.WriteMessage(m)
+		c.mu.RUnlock()
+		if err != nil {
+			return fmt.Errorf("client: send %s: %w", m.Type(), err)
+		}
+		return nil
 	}
-	return nil
+	select {
+	case out <- m:
+		c.mu.RUnlock()
+		return nil
+	case <-c.done:
+		c.mu.RUnlock()
+		return ErrClosed
+	default:
+		c.mu.RUnlock()
+	}
+	_ = c.Close()
+	return ErrSlowConnection
+}
+
+// writeLoop is the only writer on the transport. Serializing here preserves
+// message order and keeps a slow peer from blocking the caller.
+func (c *Conn) writeLoop() {
+	for {
+		select {
+		case <-c.done:
+			return
+		case m := <-c.out:
+			c.mu.RLock()
+			closed, w := c.closed, c.w
+			c.mu.RUnlock()
+			if closed || w == nil {
+				return
+			}
+			if err := w.WriteMessage(m); err != nil {
+				// Wake the reader; it reports the transport failure.
+				_ = c.Close()
+				return
+			}
+		}
+	}
 }
 
 // Read reads the next protocol message. It blocks until a message arrives.
@@ -204,7 +261,8 @@ func (c *Conn) Read() (protocol.Message, error) {
 	return m, nil
 }
 
-// Close closes the connection. It is idempotent.
+// Close closes the connection. It is idempotent; queued messages may be
+// dropped.
 func (c *Conn) Close() error {
 	c.mu.Lock()
 	if c.closed {
@@ -212,6 +270,9 @@ func (c *Conn) Close() error {
 		return nil
 	}
 	c.closed = true
+	if c.done != nil {
+		close(c.done)
+	}
 	conn := c.conn
 	c.mu.Unlock()
 	if conn != nil {

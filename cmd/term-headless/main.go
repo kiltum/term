@@ -38,6 +38,12 @@ func main() {
 				os.Exit(1)
 			}
 			return
+		case "__takeover":
+			if err := corecmd.Takeover(os.Args[2:]); err != nil {
+				fmt.Fprintf(os.Stderr, "term-headless takeover: %v\n", err)
+				os.Exit(1)
+			}
+			return
 		case "__remote-proxy":
 			if err := remote.RunProxy(os.Args[2:]); err != nil {
 				fmt.Fprintf(os.Stderr, "term-headless remote-proxy: %v\n", err)
@@ -53,6 +59,12 @@ func main() {
 		case "rename":
 			if err := termcli.Rename(os.Args[2:]); err != nil {
 				fmt.Fprintf(os.Stderr, "term-headless rename: %v\n", err)
+				os.Exit(1)
+			}
+			return
+		case "cp":
+			if err := termcli.Cp(os.Args[2:]); err != nil {
+				fmt.Fprintf(os.Stderr, "term-headless cp: %v\n", err)
 				os.Exit(1)
 			}
 			return
@@ -109,6 +121,7 @@ Usage:
   term-headless ctl <command>            headless control CLI (see: ctl help)
   term-headless tui [session-id]         attach in this terminal (text UI)
   term-headless mcp                      stdio MCP server for agents
+  term-headless cp [flags] SRC :DST      copy a file to/from a session host
   term-headless __core [-config path]    run the per-user core (normally detached)
   term-headless __worker                 pane worker (spawned by the core)
   term-headless __remote-proxy [-config path]

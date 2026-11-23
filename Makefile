@@ -55,6 +55,7 @@ GOLANGCI_LINT ?= $(shell command -v golangci-lint 2>/dev/null || echo $(TOOLBIN)
 GOFUMPT ?= $(shell command -v gofumpt 2>/dev/null || echo $(TOOLBIN)/gofumpt)
 GOIMPORTS ?= $(shell command -v goimports 2>/dev/null || echo $(TOOLBIN)/goimports)
 BENCHSTAT ?= $(shell command -v benchstat 2>/dev/null || echo $(TOOLBIN)/benchstat)
+NFPM ?= $(shell command -v nfpm 2>/dev/null || echo $(TOOLBIN)/nfpm)
 
 # Tool versions are pinned here and mirrored in .github/workflows/ci.yml.
 # Keep them exact: `make tools` and CI must install the same binaries.
@@ -62,6 +63,7 @@ GOLANGCI_LINT_VERSION ?= v2.15.0
 GOFUMPT_VERSION ?= v0.12.0
 GOIMPORTS_VERSION ?= v0.52.0
 BENCHSTAT_VERSION ?= v0.0.0-20261009192801-be2c69fb417e
+NFPM_VERSION ?= v2.49.0
 
 # `make build` and `make run` need only Go and the C toolchain. The targets
 # that use the pinned developer tools fail with this hint instead of a shell
@@ -75,7 +77,7 @@ endef
 # vendored tuitest checkout under tests/ is not reformatted or linted here.
 PKGDIRS := $(shell $(GO) list -f '{{.Dir}}' ./...)
 
-.PHONY: all build build-gui build-headless linux run test test-race bench bench-record bench-compare vet lint fmt fmt-check fuzz-short fuzz-all conformance esctest2 vtdiff vtdiff-random hyperlink-demo package local sign notarize icons tools clean clean-cache
+.PHONY: all build build-gui build-headless linux linux-ui linux-packages deb rpm dist run test test-race bench bench-record bench-compare vet lint fmt fmt-check fuzz-short fuzz-all conformance esctest2 vtdiff vtdiff-random hyperlink-demo package local sign notarize icons tools clean clean-cache
 
 all: fmt-check vet test build linux
 
@@ -113,6 +115,59 @@ linux:
 			-o $(BIN_DIR)/linux-$$arch/term-headless ./cmd/term-headless || exit 1; \
 	done
 	@echo built: $(foreach arch,$(LINUX_ARCHS),$(BIN_DIR)/linux-$(arch)/term-headless)
+
+# Build the Gio UI for Linux on this host. Needs a C toolchain and the
+# X11/Wayland/EGL development packages (docs/LINUX.md); CGO is required.
+linux-ui:
+	@if [ "$$($(GO) env GOOS)" != linux ]; then \
+		echo "linux-ui needs a Linux host with X11/Wayland/EGL development packages"; exit 1; \
+	fi
+	@mkdir -p $(BIN_DIR)/linux-$$($(GO) env GOARCH)
+	CGO_ENABLED=1 GOOS=linux GOARCH=$$($(GO) env GOARCH) \
+		$(GO) build -trimpath -ldflags "$(VERSION_LDFLAGS)" \
+		-o $(BIN_DIR)/linux-$$($(GO) env GOARCH)/term ./cmd/term
+
+# Build .deb and .rpm packages with nfpm (pin: make tools). The headless
+# packages cross-build anywhere; the UI package is included when its Linux
+# binary exists (linux-ui runs automatically on a Linux host unless UI=0).
+#   make linux-packages              both formats, headless + host UI on Linux
+#   make deb / make rpm              one format
+#   UI=0 make linux-packages         headless only (works from macOS)
+#   LINUX_ARCHS=amd64 make deb       one architecture
+LINUX_OUT_DIR ?= $(OUT_DIR)/linux
+FORMATS ?= deb rpm
+UI ?= $(if $(filter linux,$(shell $(GO) env GOOS)),1,0)
+linux-packages: linux
+	@if [ "$(UI)" = 1 ]; then $(MAKE) linux-ui; fi
+	$(call require_tool,$(NFPM))
+	VERSION="$(VERSION)" COMMIT="$(COMMIT)" BUILD_DATE="$(BUILD_DATE)" \
+		BIN_DIR="$(BIN_DIR)" OUT_DIR="$(LINUX_OUT_DIR)" \
+		FORMATS="$(FORMATS)" LINUX_ARCHS="$(LINUX_ARCHS)" \
+		NFPM="$(NFPM)" ./packaging/package-linux.sh
+
+deb: FORMATS := deb
+deb: linux-packages
+rpm: FORMATS := rpm
+rpm: linux-packages
+
+# Everything a tester needs for this version in OUT_DIR: the macOS universal
+# zip plus the Linux .deb/.rpm packages. Previous zip/Linux artifacts are
+# cleared so the directory only holds this build. On a Linux host the UI
+# package is included too; on macOS only the headless packages can be
+# cross-built.
+ifeq ($(shell $(GO) env GOOS),darwin)
+DIST_DEPS := package linux-packages
+else
+DIST_DEPS := linux-packages
+endif
+dist:
+	rm -rf "$(LINUX_OUT_DIR)" "$(OUT_DIR)"/term-*-macos.zip "$(OUT_DIR)"/term-notarize.zip
+	$(MAKE) $(DIST_DEPS)
+ifeq ($(shell $(GO) env GOOS),darwin)
+	@echo "note: Linux UI packages need a Linux host (make linux-ui); only term-headless packages are included"
+endif
+	@echo "artifacts in $(OUT_DIR):"
+	@find $(OUT_DIR) -maxdepth 2 -type f \( -name '*.zip' -o -name '*.deb' -o -name '*.rpm' \) -print | sort
 
 # Universal .app bundle plus dist/term-<version>-macos.zip. Unsigned; use sign
 # and notarize when a Developer ID identity and notary profile are configured.
@@ -253,6 +308,7 @@ tools:
 	$(GO) install mvdan.cc/gofumpt@$(GOFUMPT_VERSION)
 	$(GO) install golang.org/x/tools/cmd/goimports@$(GOIMPORTS_VERSION)
 	$(GO) install golang.org/x/perf/cmd/benchstat@$(BENCHSTAT_VERSION)
+	$(GO) install github.com/goreleaser/nfpm/v2/cmd/nfpm@$(NFPM_VERSION)
 
 clean:
 	rm -rf bin dist dist-local

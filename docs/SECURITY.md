@@ -206,9 +206,11 @@ socket and same-UID peer check.
 - A control client can create a session with its own command, cwd and
   environment (`CREATE_SESSION_EX`, feature `session-config`). That session is
   controlled by its creator; later tabs/splits inherit the resolved config.
-- Only the session controller may type, resize or close. Attaching to a
-  session a UI window controls is observer-only: capture is allowed, writes
-  are rejected by the core.
+- Input and resize are separate capabilities (ADR 0021). A control client may
+  attach input-only to a shared session so it can type without taking the
+  window's geometry; read-only observation remains available. Topology and
+  resize require the resize capability. On an older core the one-controller
+  rule applies and a UI-owned session is read-only.
 - The MCP adapter writes only to sessions it controls. Destructive tools
   (`term_close_session`) are named as such and are not retried automatically.
 - MCP write/resize/close calls log the session, pane and byte/key counts to
@@ -260,6 +262,31 @@ TERM-IPC/1 over the child's stdio to `term-headless __remote-proxy` (the full
   status text are sanitized at listing/display time. OSC 7 paths are sanitized
   again after percent-decoding, so `%1b`/`%0a`/`%ff` cannot inject controls,
   invalid UTF-8 or bidi text into `term ls`, the picker or MCP output.
+
+## Graceful core handoff
+
+A takeover connection is accepted only from the same UID (the socket's peer
+credential check), and it must be the first frame on a new connection. The old
+core quiesces workers and passes their descriptors only to that process; a
+same-UID process could already ptrace, signal or control the core, so this adds
+no new boundary. Clients are told to reconnect and reattach; no terminal
+content or presentation config crosses the handoff. A failed takeover resumes
+the old core.
+
+## File transfer
+
+- Transfers run on their own core connection, attached with a transfer-only or
+  input-capable mode; a read-only observer cannot transfer.
+- Relative paths resolve against the session's last reported working
+  directory and cannot escape it. Absolute paths require the user to type them
+  explicitly. Same-UID trust applies: this is not a sandbox against the user's
+  own files.
+- Terminal output can never start a transfer; only an explicit `term cp`, MCP
+  call or UI action can.
+- One regular file per transfer, bounded size; chunks are acknowledged, the
+  final size and SHA-256 are verified, and the destination is replaced with an
+  atomic rename after writing a private temporary file.
+- Logs record direction, session, base name and size, never file contents.
 
 ## Runtime state
 

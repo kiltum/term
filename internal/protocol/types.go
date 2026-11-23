@@ -44,7 +44,34 @@ const (
 	AttachController AttachMode = 0
 	// AttachObserver allows read-only snapshots.
 	AttachObserver AttachMode = 1
+	// AttachInput allows input but no resize or topology changes. It is gated
+	// by the shared-session feature.
+	AttachInput AttachMode = 2
+	// AttachInteractive is AttachController for a shared session: input and
+	// resize, with more than one such client allowed. It is gated by the
+	// shared-session feature.
+	AttachInteractive AttachMode = 3
+	// AttachTransfer attaches only to authorize file transfer. It receives no
+	// snapshots and no damage stream. It is gated by file-transfer.
+	AttachTransfer AttachMode = 4
 )
+
+// Valid reports whether the mode is known to this protocol version.
+func (m AttachMode) Valid() bool { return m <= AttachTransfer }
+
+// Input reports whether the mode may send input to panes.
+func (m AttachMode) Input() bool {
+	return m == AttachController || m == AttachInput || m == AttachInteractive
+}
+
+// Resize reports whether the mode may resize panes and change topology. More
+// than one such client may be attached when shared-session is negotiated.
+func (m AttachMode) Resize() bool { return m == AttachController || m == AttachInteractive }
+
+// Transfer reports whether the mode may use the file-transfer feature.
+func (m AttachMode) Transfer() bool {
+	return m == AttachController || m == AttachInput || m == AttachInteractive || m == AttachTransfer
+}
 
 // SplitDirection is the direction a new pane is placed relative to its source.
 type SplitDirection uint8

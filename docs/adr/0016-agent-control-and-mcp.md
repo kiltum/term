@@ -54,10 +54,10 @@ Add a headless control client, a CLI and an MCP adapter:
    The baseline `CREATE_SESSION` is unchanged; the core advertises
    `session-config` and `observer-client`.
 5. **Ownership and safety** — a session created through the control plane is
-   controlled by its creator. The MCP adapter can write only to sessions it
-   controls; attaching to any other session is observer-only and read-only.
-   The core still enforces one controller per session, so a UI window and an
-   agent cannot both hold the keyboard.
+   controlled by its creator. The MCP adapter writes to sessions it controls;
+   on a shared-session core it may also attach input-only to a UI-owned
+   session, so a UI and an agent can both type. Superseded in part by
+   [0021](0021-shared-sessions.md); resize/geometry ownership remains single.
 
 ## Security
 

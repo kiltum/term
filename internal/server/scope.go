@@ -5,11 +5,11 @@ import (
 	"github.com/kiltum/term/internal/protocol"
 )
 
-// Session-scoped authorization helpers. The protocol's one-controller rule and
-// observer read-only rule apply per session, so every command that names a
-// pane, tab or split node must also prove that the target belongs to the
-// client's attached session. ensureController alone is not enough: it only says
-// "this client controls some session".
+// Session-scoped authorization helpers. Input and resize are separate
+// capabilities (ADR 0021), and every command that names a pane, tab or split
+// node must also prove that the target belongs to the client's attached
+// session. A capability check alone is not enough: it only says "this client
+// may do this to some session".
 //
 // The errors deliberately use CodeNotController for cross-session access so an
 // observer or another session's controller learns nothing beyond "not yours",
@@ -20,18 +20,40 @@ func notAttached() error {
 }
 
 func notController() error {
-	return &protocol.Error{Code: protocol.CodeNotController, Message: "client is not the session controller"}
+	return &protocol.Error{Code: protocol.CodeNotController, Message: "client is not allowed to do this in this session"}
 }
 
 func foreignTarget() error {
 	return &protocol.Error{Code: protocol.CodeNotController, Message: "target belongs to another session"}
 }
 
-// ensureController checks that the client is the controller of its attached
-// session. It does not scope target ids; use the helpers below for that.
-func (c *clientConn) ensureController() error {
+// ensureInput checks that the client may send input to its attached session.
+// Observers are read-only; controller, input-only and interactive attachments
+// may type (ADR 0021).
+func (c *clientConn) ensureInput() error {
 	_, coreID, mode := c.attachment()
-	if coreID == 0 || mode != protocol.AttachController {
+	if coreID == 0 || !mode.Input() {
+		return notController()
+	}
+	return nil
+}
+
+// ensureTransfer checks that the client may use file transfer in its attached
+// session: input-capable clients or a transfer-only attachment.
+func (c *clientConn) ensureTransfer() error {
+	_, coreID, mode := c.attachment()
+	if coreID == 0 || !mode.Transfer() {
+		return notController()
+	}
+	return nil
+}
+
+// ensureResize checks that the client may resize panes or change topology.
+// Several interactive clients may be attached; observers and input-only
+// clients may not.
+func (c *clientConn) ensureResize() error {
+	_, coreID, mode := c.attachment()
+	if coreID == 0 || !mode.Resize() {
 		return notController()
 	}
 	return nil
@@ -53,9 +75,17 @@ func (c *clientConn) ensurePaneOwned(pid protocol.PaneID) (core.PaneInfo, error)
 	return info, nil
 }
 
-// ensureControllerPane requires controller mode and pane ownership.
-func (c *clientConn) ensureControllerPane(pid protocol.PaneID) (core.PaneInfo, error) {
-	if err := c.ensureController(); err != nil {
+// ensureResizePane requires a resize-capable attachment and pane ownership.
+func (c *clientConn) ensureResizePane(pid protocol.PaneID) (core.PaneInfo, error) {
+	if err := c.ensureResize(); err != nil {
+		return core.PaneInfo{}, err
+	}
+	return c.ensurePaneOwned(pid)
+}
+
+// ensureInputPane requires an input-capable attachment and pane ownership.
+func (c *clientConn) ensureInputPane(pid protocol.PaneID) (core.PaneInfo, error) {
+	if err := c.ensureInput(); err != nil {
 		return core.PaneInfo{}, err
 	}
 	return c.ensurePaneOwned(pid)
@@ -77,17 +107,18 @@ func (c *clientConn) ensureTabOwned(tid protocol.TabID) (core.TabInfo, error) {
 	return info, nil
 }
 
-// ensureControllerTab requires controller mode and tab ownership.
-func (c *clientConn) ensureControllerTab(tid protocol.TabID) (core.TabInfo, error) {
-	if err := c.ensureController(); err != nil {
+// ensureResizeTab requires a resize-capable attachment and tab ownership.
+func (c *clientConn) ensureResizeTab(tid protocol.TabID) (core.TabInfo, error) {
+	if err := c.ensureResize(); err != nil {
 		return core.TabInfo{}, err
 	}
 	return c.ensureTabOwned(tid)
 }
 
-// ensureControllerNode requires controller mode and split-node ownership.
-func (c *clientConn) ensureControllerNode(nid protocol.NodeID) error {
-	if err := c.ensureController(); err != nil {
+// ensureResizeNode requires a resize-capable attachment and split-node
+// ownership.
+func (c *clientConn) ensureResizeNode(nid protocol.NodeID) error {
+	if err := c.ensureResize(); err != nil {
 		return err
 	}
 	sid, _, _ := c.attachment()
@@ -101,10 +132,10 @@ func (c *clientConn) ensureControllerNode(nid protocol.NodeID) error {
 	return nil
 }
 
-// ensureControllerSession requires controller mode and that the named session
-// is the client's attached session.
-func (c *clientConn) ensureControllerSession(sid protocol.SessionID) error {
-	if err := c.ensureController(); err != nil {
+// ensureResizeSession requires a resize-capable attachment and that the named
+// session is the client's attached session.
+func (c *clientConn) ensureResizeSession(sid protocol.SessionID) error {
+	if err := c.ensureResize(); err != nil {
 		return err
 	}
 	if sid != c.sessionID() {

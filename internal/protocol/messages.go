@@ -130,7 +130,7 @@ func (*Attach) Type() MessageType { return TypeAttach }
 
 // Encode implements [Message].
 func (m *Attach) Encode() ([]byte, error) {
-	if m.Mode > AttachObserver {
+	if !m.Mode.Valid() {
 		return nil, fmt.Errorf("%w: attach mode %d", ErrInvalidPayload, m.Mode)
 	}
 	enc := &encBuf{}
@@ -151,7 +151,7 @@ func DecodeAttach(payload []byte) (*Attach, error) {
 		Grid:      dec.grid(),
 		CellPx:    dec.cell(),
 	}
-	if dec.err == nil && m.Mode > AttachObserver {
+	if dec.err == nil && !m.Mode.Valid() {
 		dec.fail(fmt.Errorf("%w: attach mode %d", ErrInvalidPayload, m.Mode))
 	}
 	m.QueryBaseline = dec.optionalBaseline()
@@ -1382,6 +1382,46 @@ func DecodeMessage(messageType MessageType, payload []byte) (Message, error) {
 		return DecodeWorkerProgram(payload)
 	case TypeWorkerQueryBaseline:
 		return DecodeWorkerQueryBaseline(payload)
+	case TypeWorkerQuiesce:
+		return DecodeWorkerQuiesce(payload)
+	case TypeWorkerQuiesced:
+		return DecodeWorkerQuiesced(payload)
+	case TypeWorkerAdopt:
+		return DecodeWorkerAdopt(payload)
+	case TypeWorkerAdopted:
+		return DecodeWorkerAdopted(payload)
+	case TypeWorkerResume:
+		return DecodeWorkerResume(payload)
+	case TypeWorkerPing:
+		return DecodeWorkerPing(payload)
+	case TypeWorkerPong:
+		return DecodeWorkerPong(payload)
+	case TypeHandoff:
+		return DecodeHandoff(payload)
+	case TypeHandoffRequest:
+		return DecodeHandoffRequest(payload)
+	case TypeHandoffState:
+		return DecodeHandoffState(payload)
+	case TypeHandoffAck:
+		return DecodeHandoffAck(payload)
+	case TypeHandoffAbort:
+		return DecodeHandoffAbort(payload)
+	case TypeGetSessionConfig:
+		return DecodeGetSessionConfig(payload)
+	case TypeSessionConfig:
+		return DecodeSessionConfig(payload)
+	case TypeWorkerSetScrollback:
+		return DecodeWorkerSetScrollback(payload)
+	case TypeFilePut:
+		return DecodeFilePut(payload)
+	case TypeFileGet:
+		return DecodeFileGet(payload)
+	case TypeFileBegin:
+		return DecodeFileBegin(payload)
+	case TypeFileData:
+		return DecodeFileData(payload)
+	case TypeFileAck:
+		return DecodeFileAck(payload)
 	case TypeMovePane:
 		return nil, fmt.Errorf("%w: %s", ErrUnsupportedPayload, messageType)
 	case MessageInvalid:
@@ -1389,4 +1429,65 @@ func DecodeMessage(messageType MessageType, payload []byte) (Message, error) {
 	default:
 		return nil, fmt.Errorf("%w: %d", ErrUnknownMessage, uint8(messageType))
 	}
+}
+
+// GetSessionConfig asks for the resolved worker config of a session. It is
+// gated by session-config version 2.
+type GetSessionConfig struct {
+	SessionID SessionID
+}
+
+// Type implements [Message].
+func (*GetSessionConfig) Type() MessageType { return TypeGetSessionConfig }
+
+// Encode implements [Message].
+func (m *GetSessionConfig) Encode() ([]byte, error) {
+	enc := &encBuf{}
+	enc.u64(uint64(m.SessionID))
+	return enc.bounded()
+}
+
+// DecodeGetSessionConfig decodes a GET_SESSION_CONFIG payload.
+func DecodeGetSessionConfig(payload []byte) (*GetSessionConfig, error) {
+	dec := newDecBuf(payload)
+	m := &GetSessionConfig{SessionID: SessionID(dec.u64())}
+	if dec.err != nil {
+		return nil, dec.err
+	}
+	if err := dec.finish(); err != nil {
+		return nil, err
+	}
+	return m, nil
+}
+
+// SessionConfig is the resolved config a new pane in the session would use.
+type SessionConfig struct {
+	SessionID SessionID
+	Config    WorkerSessionConfig
+}
+
+// Type implements [Message].
+func (*SessionConfig) Type() MessageType { return TypeSessionConfig }
+
+// Encode implements [Message].
+func (m *SessionConfig) Encode() ([]byte, error) {
+	enc := &encBuf{}
+	enc.u64(uint64(m.SessionID))
+	if err := enc.workerSessionConfig(&m.Config); err != nil {
+		return nil, err
+	}
+	return enc.bounded()
+}
+
+// DecodeSessionConfig decodes a SESSION_CONFIG payload.
+func DecodeSessionConfig(payload []byte) (*SessionConfig, error) {
+	dec := newDecBuf(payload)
+	m := &SessionConfig{SessionID: SessionID(dec.u64()), Config: dec.workerSessionConfig()}
+	if dec.err != nil {
+		return nil, dec.err
+	}
+	if err := dec.finish(); err != nil {
+		return nil, err
+	}
+	return m, nil
 }

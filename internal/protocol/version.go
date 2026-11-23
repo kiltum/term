@@ -12,7 +12,7 @@ const (
 	// the major version to connect.
 	MajorVersion uint16 = 1
 	// MinorVersion is the newest additive version implemented here.
-	MinorVersion uint16 = 3
+	MinorVersion uint16 = 4
 )
 
 // Feature names from the baseline registry in docs/design/CORE-PROTOCOL.md. An
@@ -21,6 +21,8 @@ const (
 	// FeatureObserverClient marks support for observer attach mode.
 	FeatureObserverClient = "observer-client"
 	// FeatureSessionConfig marks CreateSessionEx: per-session worker config.
+	// Version 2 adds GET_SESSION_CONFIG/SESSION_CONFIG so clients and agents
+	// read the resolved config instead of re-parsing a config file.
 	FeatureSessionConfig = "session-config"
 	// FeatureInlineImages marks EventImage inline-image payloads.
 	FeatureInlineImages = "inline-images"
@@ -34,6 +36,13 @@ const (
 	// session picker. It removes a session and its processes even when another
 	// client controls it.
 	FeatureSessionDelete = "session-delete"
+	// FeatureSharedSession gates shared attachments: multiple input-capable
+	// clients per session, AttachInput/AttachInteractive modes and per-client
+	// view state. See ADR 0021.
+	FeatureSharedSession = "shared-session"
+	// FeatureCoreHandoff gates graceful core handoff: handoff control messages
+	// and worker quiesce/adopt (ADR 0020).
+	FeatureCoreHandoff = "core-handoff"
 	// FeatureAgentStatus marks support for agent status fields and events.
 	FeatureAgentStatus = "agent-status"
 	// FeatureFileTransfer marks support for transfer commands and data frames.
