@@ -89,6 +89,11 @@
 # font-index = 0
 # Label size in points. 0 derives it from the tab bar height.
 # font-size = 0
+# Tab width: "fit" keeps the height-derived cap; "fill" gives every tab
+# an equal share of the strip.
+# width = "fit"
+# Maximum tab width in dp. 0 uses the mode's default cap.
+# max-width = 0
 
 [tabbar.colors]
 # Empty values follow the terminal theme and selection accent.

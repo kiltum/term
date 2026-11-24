@@ -419,6 +419,7 @@ type tabBarCache struct {
 	activeBG color.NRGBA
 	accent   color.NRGBA
 	labels   []string
+	tabW     int
 	valid    bool
 }
 
@@ -552,15 +553,23 @@ func tabLabels(tabs []*tabState) []string {
 	return labels
 }
 
-// tabWidth returns the device-pixel width of one tab. Tabs share the window
-// width until they would exceed the height-derived cap, then keep a legible
-// minimum.
-func tabWidth(width, height, count int) int {
-	if count <= 0 {
+// tabWidth returns the device-pixel width of one tab. "fill" gives each tab
+// an equal share of the strip; "fit" (the default) caps that share at the
+// height-derived width. maxPx is the configured cap in device pixels, zero for
+// the mode's default.
+func tabWidth(width, height, count int, mode string, maxPx int) int {
+	if count <= 0 || width <= 0 {
 		return 0
 	}
 	tabW := width / count
-	if capW := height * 9; tabW > capW {
+	capW := height * 9
+	if mode == "fill" {
+		capW = 0
+	}
+	if maxPx > 0 && (capW == 0 || maxPx < capW) {
+		capW = maxPx
+	}
+	if capW > 0 && tabW > capW {
 		tabW = capW
 	}
 	if tabW < 24 {
@@ -574,7 +583,10 @@ func (st *clientState) tabAt(x, width int) int {
 	if n == 0 || width <= 0 || x < 0 {
 		return -1
 	}
-	tabW := tabWidth(width, st.tabBarH, n)
+	tabW := st.tabW
+	if tabW <= 0 {
+		tabW = tabWidth(width, st.tabBarH, n, st.opts.TabBar.WidthMode, 0)
+	}
 	if tabW <= 0 {
 		return -1
 	}
@@ -631,17 +643,19 @@ func (st *clientState) paintTabBar(gtx layout.Context) {
 	cache := &st.tabBar
 	needs := !cache.valid || cache.width != width || cache.height != st.tabBarH ||
 		cache.active != st.activeTab || cache.scroll != st.tabScroll || cache.fontPx != style.fontPx ||
+		cache.tabW != st.tabW ||
 		cache.bg != style.bg || cache.fg != style.fg ||
 		cache.activeBG != style.activeBG || cache.accent != style.accent ||
 		!slices.Equal(cache.labels, labels)
 	if needs {
 		face := st.ensureTabFace(style.fontPx)
-		cache.img = renderTabBar(width, st.tabBarH, labels, st.activeTab, st.tabScroll, face, style)
+		cache.img = renderTabBar(width, st.tabBarH, st.tabW, labels, st.activeTab, st.tabScroll, face, style)
 		cache.width, cache.height = width, st.tabBarH
 		cache.active, cache.scroll, cache.fontPx = st.activeTab, st.tabScroll, style.fontPx
 		cache.bg, cache.fg = style.bg, style.fg
 		cache.activeBG, cache.accent = style.activeBG, style.accent
 		cache.labels = slices.Clone(labels)
+		cache.tabW = st.tabW
 		cache.valid = true
 	}
 	paint.NewImageOp(cache.img).Add(gtx.Ops)
@@ -650,7 +664,7 @@ func (st *clientState) paintTabBar(gtx layout.Context) {
 
 // renderTabBar draws a simple strip: one equal-width cell per tab, an accent
 // bar under the active tab and a left-aligned label.
-func renderTabBar(width, height int, labels []string, active, scroll int, face font.Face, style tabStyle) *image.RGBA {
+func renderTabBar(width, height, tabW int, labels []string, active, scroll int, face font.Face, style tabStyle) *image.RGBA {
 	if width < 1 {
 		width = 1
 	}
@@ -663,7 +677,6 @@ func renderTabBar(width, height int, labels []string, active, scroll int, face f
 	if len(labels) == 0 {
 		return img
 	}
-	tabW := tabWidth(width, height, len(labels))
 	if tabW <= 0 {
 		return img
 	}

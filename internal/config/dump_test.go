@@ -47,6 +47,8 @@ func TestDumpRoundTripCustom(t *testing.T) {
 	cfg.TabBar = TabBar{
 		FontFamily: "Menlo",
 		FontSize:   12,
+		Width:      "fill",
+		MaxWidth:   240,
 		Colors: TabBarColors{
 			Foreground:       "#fafafa",
 			Background:       "#202020",

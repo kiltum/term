@@ -183,6 +183,11 @@ func dumpFor(c Config, path string, explicit bool) string {
 	value(&b, c.TabBar.FontIndex != defaults.TabBar.FontIndex, "font-index = %d", c.TabBar.FontIndex)
 	b.WriteString("# Label size in points. 0 derives it from the tab bar height.\n")
 	value(&b, c.TabBar.FontSize != defaults.TabBar.FontSize, "font-size = %d", c.TabBar.FontSize)
+	b.WriteString("# Tab width: \"fit\" keeps the height-derived cap; \"fill\" gives every tab\n")
+	b.WriteString("# an equal share of the strip.\n")
+	value(&b, c.TabBar.Width != defaults.TabBar.Width, "width = %s", quote(c.TabBar.Width))
+	b.WriteString("# Maximum tab width in dp. 0 uses the mode's default cap.\n")
+	value(&b, c.TabBar.MaxWidth != defaults.TabBar.MaxWidth, "max-width = %d", c.TabBar.MaxWidth)
 	b.WriteString("\n")
 
 	b.WriteString("[tabbar.colors]\n")

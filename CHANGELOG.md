@@ -4,7 +4,14 @@ All notable changes are recorded here. The project follows
 [Semantic Versioning](https://semver.org/): `MAJOR.MINOR.PATCH`, with release
 candidates tagged `-rc.N`.
 
-## [Unreleased]
+## [1.1.5] - 2026-11-24
+
+### Added
+
+- `[tabbar] width = "fit" | "fill"` controls tab header width. `fill` gives
+  every tab an equal share of the strip (two tabs take 50%, three 33%), while
+  the default `fit` keeps the height-derived cap. `max-width` caps one tab in
+  dp, so a full-screen window does not produce very wide headers.
 
 ## [1.1.4] - 2026-11-24
 

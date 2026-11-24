@@ -824,13 +824,14 @@ func (st *clientState) layout(gtx layout.Context) error {
 		st.tabBarH = gtx.Dp(unit.Dp(defaultTabBarHeight))
 	}
 	if st.tabBarH > 0 && size.X > 0 {
-		tabW := tabWidth(size.X, st.tabBarH, len(st.tabs))
+		st.tabW = tabWidth(size.X, st.tabBarH, len(st.tabs), st.opts.TabBar.WidthMode, gtx.Dp(st.opts.TabBar.MaxWidth))
 		if st.activeTab != st.tabScrollActive {
 			st.tabScrollActive = st.activeTab
-			st.tabScroll = revealTab(st.tabScroll, st.activeTab, tabW, size.X, len(st.tabs))
+			st.tabScroll = revealTab(st.tabScroll, st.activeTab, st.tabW, size.X, len(st.tabs))
 		}
-		st.tabScroll = clampTabScroll(st.tabScroll, len(st.tabs), tabW, size.X)
+		st.tabScroll = clampTabScroll(st.tabScroll, len(st.tabs), st.tabW, size.X)
 	} else {
+		st.tabW = 0
 		st.tabScroll = 0
 		st.tabScrollActive = 0
 	}

@@ -98,6 +98,12 @@ type TabBar struct {
 	// FontSize is the label size in sp. Zero derives it from the tab bar
 	// height.
 	FontSize int `toml:"font-size"`
+	// Width is "fit" (default; height-derived cap) or "fill" (equal share of
+	// the strip, optionally capped by MaxWidth).
+	Width string `toml:"width"`
+	// MaxWidth is the maximum tab width in dp. Zero uses the mode's default;
+	// "fit" uses the height-derived cap.
+	MaxWidth int `toml:"max-width"`
 	// Colors overrides the tab strip colors.
 	Colors TabBarColors `toml:"colors"`
 }
@@ -292,6 +298,7 @@ func Default() Config {
 			Selection:  "#3b82f6",
 			Palette:    palette,
 		},
+		TabBar: TabBar{Width: "fit"},
 		Cursor: Cursor{Style: DefaultCursorStyle, Blink: false},
 		Clipboard: Clipboard{
 			OSC52: policy.PolicyAsk,
@@ -867,6 +874,12 @@ func (c Config) Validate() error {
 	}
 	if c.TabBar.FontSize != 0 && (c.TabBar.FontSize < 6 || c.TabBar.FontSize > 200) {
 		return fmt.Errorf("config: tabbar.font-size must be 0 or between 6 and 200, got %d", c.TabBar.FontSize)
+	}
+	if c.TabBar.Width != "fit" && c.TabBar.Width != "fill" {
+		return fmt.Errorf("config: tabbar.width must be \"fit\" or \"fill\", got %q", c.TabBar.Width)
+	}
+	if c.TabBar.MaxWidth < 0 || c.TabBar.MaxWidth > 4096 {
+		return fmt.Errorf("config: tabbar.max-width must be 0..4096 dp, got %d", c.TabBar.MaxWidth)
 	}
 	if c.TabBar.FontIndex < 0 || c.TabBar.FontIndex > 1000 {
 		return fmt.Errorf("config: tabbar.font-index must be between 0 and 1000, got %d", c.TabBar.FontIndex)

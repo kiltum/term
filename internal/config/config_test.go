@@ -554,6 +554,20 @@ func TestTabBarValidation(t *testing.T) {
 			t.Fatalf("tabbar.font-size = %d was accepted", bad)
 		}
 	}
+	for _, bad := range []string{"fixed", ""} {
+		cfg := Default()
+		cfg.TabBar.Width = bad
+		if err := cfg.Validate(); err == nil {
+			t.Fatalf("tabbar.width = %q was accepted", bad)
+		}
+	}
+	for _, bad := range []int{-1, 5000} {
+		cfg := Default()
+		cfg.TabBar.MaxWidth = bad
+		if err := cfg.Validate(); err == nil {
+			t.Fatalf("tabbar.max-width = %d was accepted", bad)
+		}
+	}
 	cfg = Default()
 	cfg.TabBar.FontIndex = 1
 	if err := cfg.Validate(); err == nil {

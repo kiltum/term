@@ -260,7 +260,7 @@ Settings cover:
   `cmd+i` opens a live theme list: ↑/↓ (or j/k) previews on that window only,
   Enter keeps it and Esc restores the previous theme.
 - **Window, tabs and shell** — `[window] title/width/height/quit-on-last-close`,
-  `[tabbar] font-family/font-file/font-index/font-size`,
+  `[tabbar] font-family/font-file/font-index/font-size/width/max-width`,
   `[tabbar.colors] foreground/background/active-background/accent`,
   `[shell] program/args/working-directory`, `[env]`,
   `[cursor] style/blink`, `[cursor.layout-colors]` (macOS: cursor color per

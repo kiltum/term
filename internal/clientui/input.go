@@ -455,7 +455,10 @@ func (st *clientState) handlePointer(gtx layout.Context, ev pointer.Event) {
 	if st.tabBarH > 0 && pt.Y < st.tabBarH {
 		width := gtx.Constraints.Max.X
 		if ev.Kind == pointer.Scroll {
-			tabW := tabWidth(width, st.tabBarH, len(st.tabs))
+			tabW := st.tabW
+			if tabW <= 0 {
+				tabW = tabWidth(width, st.tabBarH, len(st.tabs), st.opts.TabBar.WidthMode, gtx.Dp(st.opts.TabBar.MaxWidth))
+			}
 			st.tabScroll = clampTabScroll(st.tabScroll+int(-ev.Scroll.Y*2), len(st.tabs), tabW, width)
 			return
 		}

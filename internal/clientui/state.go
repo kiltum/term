@@ -558,6 +558,7 @@ type clientState struct {
 	// tabBar caches the rendered strip; tabFace is the parsed label face and
 	// previewFace a smaller face for picker previews.
 	tabBar      tabBarCache
+	tabW        int
 	tabFace     tabFaceCache
 	previewFace tabFaceCache
 

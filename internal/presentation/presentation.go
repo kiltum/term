@@ -120,6 +120,10 @@ type TabBarOptions struct {
 	FontIndex int
 	// FontSize is the label size in sp; zero derives it from the bar height.
 	FontSize unit.Sp
+	// WidthMode is "fit" (default) or "fill".
+	WidthMode string
+	// MaxWidth caps one tab in dp; zero uses the mode's default.
+	MaxWidth unit.Dp
 	// Colors override the tab strip; the zero value follows the theme.
 	Foreground       vt.Color
 	Background       vt.Color

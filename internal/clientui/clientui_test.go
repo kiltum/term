@@ -190,6 +190,28 @@ func TestSyncFrameBatching(t *testing.T) {
 	}
 }
 
+func TestTabWidthModes(t *testing.T) {
+	// Fit keeps the height-derived cap; fill spreads tabs across the strip.
+	if got := tabWidth(1200, 30, 2, "fit", 0); got != 270 {
+		t.Fatalf("fit = %d, want 270", got)
+	}
+	if got := tabWidth(1200, 30, 2, "fill", 0); got != 600 {
+		t.Fatalf("fill = %d, want 600", got)
+	}
+	if got := tabWidth(1200, 30, 2, "fill", 240); got != 240 {
+		t.Fatalf("fill capped = %d, want 240", got)
+	}
+	if got := tabWidth(1200, 30, 2, "fit", 0); got != 270 {
+		t.Fatalf("fit unchanged by fill cap = %d", got)
+	}
+	if got := tabWidth(1200, 30, 2, "fit", 200); got != 200 {
+		t.Fatalf("fit with max-width = %d, want 200", got)
+	}
+	if got := tabWidth(100, 30, 10, "fill", 0); got != 24 {
+		t.Fatalf("minimum = %d, want 24", got)
+	}
+}
+
 func TestTabScrollAndHitTest(t *testing.T) {
 	st := &clientState{tabBarH: 26, tabs: make([]*tabState, 10), tabScroll: 300}
 	if idx := st.tabAt(0, 400); idx != 7 {
