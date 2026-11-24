@@ -166,7 +166,7 @@ func (r *Renderer) primaryCovers(ch rune) bool {
 
 // buildRowLigatures shapes style-uniform ASCII runs in one row and records
 // which cells a shaped mask replaces.
-func (r *Renderer) buildRowLigatures(cells []vt.Cell, cols int) {
+func (r *Renderer) buildRowLigatures(cells []vt.Cell, cols, cursorX int) {
 	lig := r.lig
 	if cap(lig.runCells) < cols {
 		lig.runCells = make([]bool, cols)
@@ -183,7 +183,9 @@ func (r *Renderer) buildRowLigatures(cells []vt.Cell, cols int) {
 
 	x := 0
 	for x < cols && x < len(cells) {
-		if !r.ligatureCell(cells[x]) {
+		// The cursor cell is drawn as a normal glyph so a block cursor never
+		// sits under a different-sized ligature glyph.
+		if x == cursorX || !r.ligatureCell(cells[x]) {
 			x++
 			continue
 		}
@@ -191,6 +193,9 @@ func (r *Renderer) buildRowLigatures(cells []vt.Cell, cols int) {
 		first := cells[x]
 		runes := lig.runes[:0]
 		for x < cols && x < len(cells) && x-start < maxLigatureRun {
+			if x == cursorX {
+				break
+			}
 			c := cells[x]
 			if !r.ligatureCell(c) || c.FG != first.FG || c.BG != first.BG ||
 				c.Attr != first.Attr || c.UL != first.UL || c.Link != first.Link {

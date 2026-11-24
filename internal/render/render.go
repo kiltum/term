@@ -684,6 +684,9 @@ func (r *Renderer) Draw(s ScreenSource, d vt.Damage, view View) {
 		selAccent:    selAccent,
 		searchHits:   searchHits,
 		currentHits:  currentHits,
+		cursorRow:    cur.Y,
+		cursorX:      cur.X,
+		hasCursor:    cur.Visible && offset == 0,
 	}
 	for _, y := range rows {
 		if y < 0 || y >= imgRows {

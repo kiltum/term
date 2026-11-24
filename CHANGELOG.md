@@ -6,6 +6,15 @@ candidates tagged `-rc.N`.
 
 ## [Unreleased]
 
+## [1.1.4] - 2026-11-24
+
+### Fixed
+
+- The cell under the cursor is excluded from ligature shaping, so a block
+  cursor no longer sits under part of a multi-cell ligature (for example Fira
+  Code's `...` or `<=`) at the wrong size. The rest of the row keeps its
+  ligatures; the break moves with the cursor.
+
 ## [1.1.3] - 2026-11-24
 
 ### Fixed

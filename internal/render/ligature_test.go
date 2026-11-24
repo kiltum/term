@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/kiltum/term/internal/fonts"
 	"github.com/kiltum/term/vt"
 )
 
@@ -110,5 +111,36 @@ func TestLigaturesWithGoMonoKeepPixels(t *testing.T) {
 	on.Draw(s, vt.Damage{Full: true}, View{})
 	if !bytes.Equal(off.Image().Pix, on.Image().Pix) {
 		t.Fatal("Go Mono has no ligatures; frames should match")
+	}
+}
+
+func TestCursorBreaksLigatureRun(t *testing.T) {
+	face, err := fonts.Resolve("Fira Code", "", 0)
+	if err != nil {
+		t.Skip("Fira Code is not installed")
+	}
+	r, err := NewWithOptions(Options{FontPx: 32, FontData: face.Data, FontIndex: face.Index, Ligatures: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	s := vt.New(20, 1)
+	s.Write([]byte("...<="))
+	r.Resize(20*r.cellW, r.cellH)
+
+	r.Draw(s, vt.Damage{Full: true}, View{})
+	if !r.lig.runCells[3] {
+		t.Fatal("<= ligature was not built without a cursor")
+	}
+
+	// Put the cursor on the '<'. That cell must render as a normal glyph,
+	// not as part of the two-cell ligature.
+	s.Write([]byte("\x1b[1;4H"))
+	r.Draw(s, vt.Damage{Full: true}, View{CursorOn: true})
+	if r.lig.runCells[3] {
+		t.Fatal("cursor cell is still covered by the ligature mask")
+	}
+	if r.lig.runCells[4] {
+		t.Fatal("the '=' cell should not be covered when its partner is the cursor")
 	}
 }

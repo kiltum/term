@@ -30,6 +30,9 @@ type rowDraw struct {
 	selAccent    color.NRGBA
 	searchHits   map[int][]selection.Range
 	currentHits  map[int][]selection.Range
+	cursorRow    int
+	cursorX      int
+	hasCursor    bool
 }
 
 // drawRow draws one viewport row: its cell backgrounds, glyphs, attributes,
@@ -59,8 +62,12 @@ func (r *Renderer) drawRow(y int, st *rowDraw) {
 	if cells == nil {
 		return
 	}
+	cursorX := -1
+	if st.hasCursor && y == st.cursorRow {
+		cursorX = st.cursorX
+	}
 	if r.lig != nil {
-		r.buildRowLigatures(cells, st.cols)
+		r.buildRowLigatures(cells, st.cols, cursorX)
 	}
 	var pending []pendingLigature
 	var decor []ligatureDecoration
