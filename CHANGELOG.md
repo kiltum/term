@@ -6,8 +6,17 @@ candidates tagged `-rc.N`.
 
 ## [Unreleased]
 
+## [1.1.3] - 2026-11-24
+
 ### Fixed
 
+- Startup font lookup is indexed once per process instead of rescanning and
+  parsing the installed font tree for every family and style. With a custom
+  font and fallback chain, window appearance dropped from about 1.7 s of font
+  work (and 3–4 s end to end on a cold app launch) to a few hundred ms.
+- A tab or split created by a shared-session client now becomes that client's
+  active view. The per-client view previously kept the old tab even though the
+  creator asked for the new one.
 - Starting `term` while the previous core is shutting down no longer fails
   with `launch: core did not become ready`. A core closes its listener before
   releasing the runtime lock, so the new core now waits briefly for that lock;

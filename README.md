@@ -286,6 +286,17 @@ Settings cover:
   `font-increase = ["cmd+equal", "cmd+shift+plus"]`; `"none"` unbinds an
   action. Unknown keys or actions fail startup. The live theme preview is the
   `theme-menu` action (default `cmd+i`).
+- **Shell note (zsh)** — modified arrows arrive as xterm CSI sequences:
+  `ESC[1;3D` / `ESC[1;3C` for Option+Left/Right and `ESC[1;5D` / `ESC[1;5C`
+  for Ctrl+Left/Right. Bash/readline binds these by default; zsh does not, so
+  zsh needs them in `~/.zshrc` (use `bindkey -M viins` in vi mode):
+
+  ```zsh
+  bindkey '^[[1;3D' backward-word
+  bindkey '^[[1;3C' forward-word
+  bindkey '^[[1;5D' backward-word
+  bindkey '^[[1;5C' forward-word
+  ```
 - **Tabs and splits** — `cmd+t` opens a tab, `cmd+1` … `cmd+9` select a tab
   (`cmd+0` stays font reset), `cmd+shift+left/right` cycle tabs,
   `cmd+d` / `cmd+shift+d` split right/down, `cmd+[` / `cmd+]` cycle panes,

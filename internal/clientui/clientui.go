@@ -125,6 +125,8 @@ func Run(opts Options) error {
 			}
 		}()
 	}
+	startupStart := time.Now()
+	slog.Debug("clientui: attach begin")
 	if opts.SessionID == 0 {
 		// With several sessions to choose from, let the user pick instead of
 		// silently attaching to the newest free one. One session (or none)
@@ -138,6 +140,7 @@ func Run(opts Options) error {
 	} else if err := m.open(opts.SessionID, false, ""); err != nil {
 		return err
 	}
+	slog.Debug("clientui: attach done", "elapsed", time.Since(startupStart))
 	<-m.done
 	m.mu.Lock()
 	err := m.firstErr
@@ -649,6 +652,7 @@ func (st *clientState) eventLoop(w *app.Window, windowClosed func(error)) {
 	filters := inputFilters(tag)
 
 	var (
+		firstFrame     bool
 		lastTitle      string
 		titleApplied   bool
 		opacityDone    = st.opts.Opacity >= 1
@@ -681,6 +685,10 @@ func (st *clientState) eventLoop(w *app.Window, windowClosed func(error)) {
 			continue
 
 		case app.FrameEvent:
+			if !firstFrame {
+				firstFrame = true
+				slog.Debug("clientui: first frame")
+			}
 			if closed || st.closing.Load() {
 				// The window is closing: complete the frame handshake and
 				// return to Event, where Gio can deliver the destroy.

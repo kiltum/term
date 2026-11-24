@@ -13,6 +13,7 @@ import (
 	"runtime"
 	"strings"
 	"syscall"
+	"time"
 
 	"gioui.org/app"
 	"gioui.org/unit"
@@ -39,6 +40,7 @@ import (
 )
 
 func main() {
+	startupStart := time.Now()
 	diag.Install()
 	// Hidden pane-worker role: the core passes a socketpair as fd 3 and the
 	// worker reads WORKER_INIT from it.
@@ -354,11 +356,13 @@ func main() {
 	// place before the input context starts.
 	platform.DisablePressAndHold()
 
+	slog.Debug("startup: config loaded", "elapsed", time.Since(startupStart))
 	opts, err := buildUIOptions(cfg, *configPath)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "term: %v\n", err)
 		os.Exit(1)
 	}
+	slog.Debug("startup: presentation ready", "elapsed", time.Since(startupStart))
 
 	reloadCh := make(chan presentation.Options, 1)
 	reloadRequests := make(chan struct{}, 1)

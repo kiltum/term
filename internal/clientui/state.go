@@ -612,6 +612,8 @@ type clientState struct {
 	remoteCore       bool
 	sessionMetadata  bool
 	newWindowPending bool
+	pendingNewTab    bool
+	pendingNewPane   bool
 }
 
 func newClientState(conn coreConn, opts presentation.Options) *clientState {
@@ -885,6 +887,9 @@ func (st *clientState) beginReconnect() {
 	}
 	st.reconnecting = true
 	st.failed = false
+	st.newWindowPending = false
+	st.pendingNewTab = false
+	st.pendingNewPane = false
 	conn := st.conn
 	if st.connDone != nil {
 		close(st.connDone)
@@ -987,6 +992,14 @@ func (st *clientState) applyTopology(tabs []protocol.TabTopology, activeTab prot
 	}
 
 	old := st.panes
+	oldTabs := make(map[protocol.TabID]bool, len(st.tabs))
+	for _, t := range st.tabs {
+		oldTabs[t.id] = true
+	}
+	oldPanes := make(map[protocol.PaneID]bool, len(old))
+	for id := range old {
+		oldPanes[id] = true
+	}
 	fresh := make(map[protocol.PaneID]*paneState, len(old))
 	out := make([]*tabState, 0, len(tabs))
 	for _, spec := range tabs {
@@ -1024,6 +1037,30 @@ func (st *clientState) applyTopology(tabs []protocol.TabTopology, activeTab prot
 			if tab.id == prevTab {
 				st.activeTab = i
 				break
+			}
+		}
+	}
+	// A create this client asked for must move its own view even in a shared
+	// session, where another client's topology hint is otherwise ignored.
+	if st.pendingNewTab {
+		st.pendingNewTab = false
+		for i, tab := range out {
+			if !oldTabs[tab.id] {
+				st.activeTab = i
+				break
+			}
+		}
+	}
+	if st.pendingNewPane {
+		st.pendingNewPane = false
+	outer:
+		for i, tab := range out {
+			for _, p := range tab.panes() {
+				if !oldPanes[p.id] {
+					tab.active = p
+					st.activeTab = i
+					break outer
+				}
 			}
 		}
 	}
@@ -1160,6 +1197,8 @@ func (st *clientState) handleMessage(m protocol.Message) {
 	case *protocol.PolicyRequest:
 		st.handlePolicyRequest(m)
 	case *protocol.Error:
+		st.pendingNewTab = false
+		st.pendingNewPane = false
 		slog.Warn("clientui: core error", "code", m.Code, "message", m.Message)
 	default:
 		slog.Debug("clientui: message ignored", "type", m.Type())

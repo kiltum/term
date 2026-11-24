@@ -514,6 +514,50 @@ func TestCloseWatchdogDropsStuckWindow(t *testing.T) {
 	}
 }
 
+func TestNewTabAndSplitBecomeActiveInSharedSession(t *testing.T) {
+	fake := &fakeConn{}
+	st := newClientState(fake, presentation.Options{})
+	st.applyTopology(sampleTabs(), 10)
+	st.session = 1
+	st.sharedSession = true
+	st.viewInit = true
+
+	st.runAction(layout.Context{}, keybind.ActionNewTab)
+	if len(fake.sent) != 1 {
+		t.Fatalf("new-tab sent %d messages, want CreateTab", len(fake.sent))
+	}
+	if _, ok := fake.sent[0].(*protocol.CreateTab); !ok {
+		t.Fatalf("new-tab sent %T", fake.sent[0])
+	}
+	tabs := append(sampleTabs(), protocol.TabTopology{
+		TabID: 30, Root: protocol.TopologyNode{PaneID: 300}, ActivePane: 300,
+	})
+	st.handleMessage(&protocol.Topology{SessionID: 1, Tabs: tabs, ActiveTab: 30})
+	if st.activeTab < 0 || st.activeTab >= len(st.tabs) || st.tabs[st.activeTab].id != 30 {
+		t.Fatalf("active tab = %+v, want tab 30", st.tabs)
+	}
+
+	fake.sent = nil
+	st.runAction(layout.Context{}, keybind.ActionSplitRight)
+	if len(fake.sent) != 1 {
+		t.Fatalf("split sent %d messages, want SplitPane", len(fake.sent))
+	}
+	splitTab := protocol.TabTopology{
+		TabID: 30,
+		Root: protocol.TopologyNode{
+			NodeID: 31, Direction: protocol.SplitRight, Ratio: 5000,
+			Children: []protocol.TopologyNode{{PaneID: 300}, {PaneID: 301}},
+		},
+		ActivePane: 301,
+	}
+	tabs = append(sampleTabs(), splitTab)
+	st.handleMessage(&protocol.Topology{SessionID: 1, Tabs: tabs, ActiveTab: 30})
+	tab := st.tabs[st.activeTab]
+	if tab.id != 30 || tab.active == nil || tab.active.id != 301 {
+		t.Fatalf("active tab/pane = %d/%v, want 30/301", tab.id, tab.active)
+	}
+}
+
 func TestNewWindowUsesLiveCoreCWD(t *testing.T) {
 	fake := &fakeConn{}
 	opened := make(chan string, 1)

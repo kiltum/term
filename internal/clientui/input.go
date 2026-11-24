@@ -698,6 +698,7 @@ func (st *clientState) runAction(gtx layout.Context, action keybind.Action) {
 	switch action {
 	case keybind.ActionNewTab:
 		if st.session != 0 {
+			st.pendingNewTab = true
 			st.send(&protocol.CreateTab{SessionID: st.session})
 		}
 	case keybind.ActionCloseTab:
@@ -728,10 +729,12 @@ func (st *clientState) runAction(gtx layout.Context, action keybind.Action) {
 		st.activateTab(8)
 	case keybind.ActionSplitRight:
 		if p != nil {
+			st.pendingNewPane = true
 			st.send(&protocol.SplitPane{PaneID: p.id, Direction: protocol.SplitRight})
 		}
 	case keybind.ActionSplitDown:
 		if p != nil {
+			st.pendingNewPane = true
 			st.send(&protocol.SplitPane{PaneID: p.id, Direction: protocol.SplitDown})
 		}
 	case keybind.ActionClosePane:

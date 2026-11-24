@@ -67,6 +67,9 @@ func ResolveDirsStyle(family string, style Style, dirs []string) (Face, bool, er
 		face, err := ResolveDirs(family, dirs)
 		return face, err == nil, err
 	}
+	if sameDirs(dirs) {
+		return resolveDefaultStyle(family, style)
+	}
 
 	searched := make([]string, 0, len(dirs))
 	haveFamily := false

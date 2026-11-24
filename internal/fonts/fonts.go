@@ -93,6 +93,9 @@ func ResolveDirs(family string, dirs []string) (Face, error) {
 	if family == "" {
 		return Face{}, errors.New("fonts: empty font family")
 	}
+	if sameDirs(dirs) {
+		return resolveDefaultFamily(family)
+	}
 
 	var first Face
 	haveFirst := false
