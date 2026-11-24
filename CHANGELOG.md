@@ -6,6 +6,13 @@ candidates tagged `-rc.N`.
 
 ## [Unreleased]
 
+### Fixed
+
+- Starting `term` while the previous core is shutting down no longer fails
+  with `launch: core did not become ready`. A core closes its listener before
+  releasing the runtime lock, so the new core now waits briefly for that lock;
+  the timeout error also includes the core log's last line.
+
 ## [1.1.2] - 2026-11-23
 
 ### Fixed

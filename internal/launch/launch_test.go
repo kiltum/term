@@ -22,6 +22,27 @@ func TestAdvertises(t *testing.T) {
 	}
 }
 
+func TestCoreLogTail(t *testing.T) {
+	// RuntimeDir falls back to /tmp when the XDG path would exceed the Unix
+	// socket limit, so use a short root instead of t.TempDir.
+	dir, err := os.MkdirTemp("/tmp", "term-log-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	t.Setenv("XDG_RUNTIME_DIR", dir)
+	path := CoreLogPath()
+	if path == "" {
+		t.Fatal("CoreLogPath is empty")
+	}
+	if err := os.WriteFile(path, []byte("first\n\nterm core: transport: core already running\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := coreLogTail(); got != "term core: transport: core already running" {
+		t.Fatalf("coreLogTail = %q", got)
+	}
+}
+
 func TestCoreAlive(t *testing.T) {
 	// Unix socket paths are short; t.TempDir under /var/folders can exceed the
 	// platform limit, so keep the probe socket in the system temp directory.

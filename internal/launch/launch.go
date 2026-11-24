@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 
@@ -116,7 +117,46 @@ func ensureCore(configPath string, extraArgs []string, owned bool) (string, func
 		return path, stop, nil
 	}
 	stop()
-	return "", func() {}, errors.New("launch: core did not become ready")
+	msg := "launch: core did not become ready"
+	if tail := coreLogTail(); tail != "" {
+		msg += ": " + tail
+	}
+	return "", func() {}, errors.New(msg)
+}
+
+// coreLogTail returns the last non-empty line of the core log, if any. A
+// launcher timeout is otherwise blind: the child's own error (config parse,
+// lock in use) is written there.
+func coreLogTail() string {
+	path := CoreLogPath()
+	if path == "" {
+		return ""
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return ""
+	}
+	defer func() { _ = f.Close() }()
+	info, err := f.Stat()
+	if err != nil || info.Size() == 0 {
+		return ""
+	}
+	const maxTail = 4096
+	off := info.Size() - maxTail
+	if off < 0 {
+		off = 0
+	}
+	buf := make([]byte, info.Size()-off)
+	if _, err := f.ReadAt(buf, off); err != nil {
+		return ""
+	}
+	lines := strings.Split(strings.TrimSpace(string(buf)), "\n")
+	for i := len(lines) - 1; i >= 0; i-- {
+		if line := strings.TrimSpace(lines[i]); line != "" {
+			return line
+		}
+	}
+	return ""
 }
 
 // CoreLogPath returns the diagnostic log used by a detached core, or empty

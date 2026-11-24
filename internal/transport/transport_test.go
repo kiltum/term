@@ -129,6 +129,37 @@ func TestLock(t *testing.T) {
 	}
 }
 
+func TestAcquireLockWait(t *testing.T) {
+	root := t.TempDir()
+	first, err := AcquireLock(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	released := make(chan struct{})
+	go func() {
+		time.Sleep(100 * time.Millisecond)
+		_ = first.Close()
+		close(released)
+	}()
+	second, err := AcquireLockWait(root, time.Second)
+	if err != nil {
+		t.Fatalf("AcquireLockWait: %v", err)
+	}
+	if err := second.Close(); err != nil {
+		t.Fatal(err)
+	}
+	<-released
+
+	third, err := AcquireLock(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer third.Close()
+	if _, err := AcquireLockWait(root, 50*time.Millisecond); !errors.Is(err, ErrInUse) {
+		t.Fatalf("short AcquireLockWait = %v, want ErrInUse", err)
+	}
+}
+
 func TestPeerUIDTimeoutDoesNotHang(t *testing.T) {
 	root := t.TempDir()
 	path := filepath.Join(root, "core.sock")

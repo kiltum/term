@@ -111,7 +111,9 @@ func Start(opts Options) (*Server, error) {
 		}
 	}
 	dir := filepath.Dir(path)
-	lock, err := transport.AcquireLock(dir)
+	// A core that is exiting closes its listener before releasing the lock;
+	// wait briefly so a start in that window does not fail with ErrInUse.
+	lock, err := transport.AcquireLockWait(dir, 2*time.Second)
 	if err != nil {
 		return nil, err
 	}

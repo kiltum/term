@@ -139,6 +139,20 @@ type Lock struct {
 	f *os.File
 }
 
+// AcquireLockWait retries an exclusive lock for up to timeout. A core that is
+// shutting down has already closed its listener but still holds the lock; a
+// launcher that started in that window must wait for it instead of exiting.
+func AcquireLockWait(dir string, timeout time.Duration) (*Lock, error) {
+	deadline := time.Now().Add(timeout)
+	for {
+		lock, err := AcquireLock(dir)
+		if err == nil || !errors.Is(err, ErrInUse) || time.Now().After(deadline) {
+			return lock, err
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+}
+
 // AcquireLock takes an exclusive non-blocking lock in dir. It returns ErrInUse
 // when another core holds it. The lock file is mode 0600.
 func AcquireLock(dir string) (*Lock, error) {
