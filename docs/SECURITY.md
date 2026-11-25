@@ -203,6 +203,13 @@ clients. Design: [ARCHITECTURE.md](ARCHITECTURE.md),
 add no network listener and use the existing `0700` runtime directory, `0600`
 socket and same-UID peer check.
 
+Each GUI process also listens on a private `c<pid>.sock` for in-window attach
+requests (ADR 0023). It uses the same private directory, `0600` mode and
+same-UID peer check, accepts one bounded JSON request, and can only ask a
+window to display a session the same user could already attach to. Terminal
+output cannot reach this endpoint: a request comes from a process, not from
+parsed bytes.
+
 - A control client can create a session with its own command, cwd and
   environment (`CREATE_SESSION_EX`, feature `session-config`). That session is
   controlled by its creator; later tabs/splits inherit the resolved config.

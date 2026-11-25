@@ -125,6 +125,7 @@ func Start(opts Options) (*Server, error) {
 	if opts.CoreVersion == "" {
 		opts.CoreVersion = "dev"
 	}
+	opts.Path = path
 	// The generation identifies this core epoch. Session ids are per-epoch
 	// counters, so a client that keeps ids across a restart needs it to tell
 	// epochs apart (see SESSION_META_LIST, session-metadata v2).
@@ -712,7 +713,7 @@ func (c *clientConn) createSessionWith(name string, grid protocol.GridSize, cell
 	if c.hello.QueryBaseline != nil {
 		s.setQueryBaseline(sid, *c.hello.QueryBaseline)
 	}
-	if err := s.startWorker(pid, grid, cell, resolved); err != nil {
+	if err := s.startWorker(sid, pid, grid, cell, resolved); err != nil {
 		// A pane that never got a worker keeps a session alive forever. Undo
 		// the whole create so a failed spawn leaves no ghost session.
 		_ = s.ws.CloseSession(sid)
@@ -963,7 +964,7 @@ func (c *clientConn) createTab(m *protocol.CreateTab) error {
 		return err
 	}
 	cfg := workerConfigWithCWD(c.s.workerConfigFor(sid), c.s.paneCWD(info.ActivePane))
-	if err := c.s.startWorker(pid, c.hello.Grid, c.hello.CellPx, cfg); err != nil {
+	if err := c.s.startWorker(core.SessionID(m.SessionID), pid, c.hello.Grid, c.hello.CellPx, cfg); err != nil {
 		_, _ = c.s.ws.CloseTab(tid)
 		return err
 	}
@@ -993,7 +994,7 @@ func (c *clientConn) splitPane(m *protocol.SplitPane) error {
 		return err
 	}
 	cfg := workerConfigWithCWD(c.s.workerConfigFor(info.SessionID), c.s.paneCWD(info.ID))
-	if err := c.s.startWorker(pid, c.hello.Grid, c.hello.CellPx, cfg); err != nil {
+	if err := c.s.startWorker(info.SessionID, pid, c.hello.Grid, c.hello.CellPx, cfg); err != nil {
 		_, _ = c.s.ws.ClosePane(pid)
 		return err
 	}

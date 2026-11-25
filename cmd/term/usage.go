@@ -16,9 +16,10 @@ func mainUsage(w io.Writer) {
 Usage:
   term                      start a terminal, or attach to one
   term [--ssh host] [id]    attach to a remote core over SSH
-  term attach [--ssh host] [--read-only] [session-id]
+  term attach [--ssh host] [--read-only] [--destroy] [session-id]
                             attach a window to a live local or remote session;
-                            --read-only observes without input or resize
+                            --read-only observes without input or resize;
+                            --destroy removes the session when the view closes
   term ls [--ssh host]      list live sessions with their names and titles
   term rename [--ssh host] <id> <name>
                             give a session a display name
@@ -170,11 +171,16 @@ when they point back into this bundle.
 }
 
 func attachUsage(w io.Writer) {
-	_, _ = fmt.Fprint(w, `Usage: term attach [session-id]
+	_, _ = fmt.Fprint(w, `Usage: term attach [--ssh host] [--read-only] [--destroy] [session-id]
 
 Open a UI window attached to a live session. With no id, attach to the newest
 free session (or create one when every session is already attached). Use
 "term ls" to see ids and attached/free status.
+
+When run inside a term pane, the window displaying that pane switches to the
+session instead of opening a new window; cmd+alt+w returns to the previous
+session. --destroy removes the attached session when that view is closed or
+replaced, and needs an explicit session id.
 
 `)
 }

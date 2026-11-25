@@ -14,6 +14,7 @@ import (
 	"gioui.org/io/system"
 
 	"github.com/kiltum/term/internal/client"
+	"github.com/kiltum/term/internal/clientipc"
 	"github.com/kiltum/term/internal/input"
 	"github.com/kiltum/term/internal/keybind"
 	"github.com/kiltum/term/internal/platform"
@@ -494,8 +495,12 @@ type clientState struct {
 	// win is set by Run before the event loop starts.
 	win *app.Window
 	// connect is retained so the session picker can attach after the window
-	// exists without a connection.
-	connect connectFunc
+	// exists without a connection. localConnect dials this machine's core,
+	// and connectTarget builds connectors for in-window attach requests.
+	connect       connectFunc
+	localConnect  connectFunc
+	localCorePath string
+	connectTarget func(clientipc.Target) (connectFunc, error)
 	// picker is non-nil while the window shows the session chooser.
 	picker *pickerState
 	// attachCh carries the result of a picker-initiated attach.
@@ -615,6 +620,21 @@ type clientState struct {
 	newWindowPending bool
 	pendingNewTab    bool
 	pendingNewPane   bool
+
+	// In-window attach (ADR 0023). identity mirrors the session and panes
+	// this window displays for the control endpoint. switchCh carries a
+	// request to the event loop; switchRes carries the background dial back.
+	identityMu      sync.Mutex
+	identityCore    string
+	identitySession protocol.SessionID
+	identityPanes   map[protocol.PaneID]bool
+	identityActive  protocol.PaneID
+	switchCh        chan switchRequest
+	switchRes       chan switchResult
+	switching       bool
+	stack           []windowSession
+	destroyOnDetach bool
+	deleteSupported bool
 }
 
 func newClientState(conn coreConn, opts presentation.Options) *clientState {
@@ -636,6 +656,8 @@ func newClientState(conn coreConn, opts presentation.Options) *clientState {
 		reloadCh:       make(chan presentation.Options, 1),
 		attachCh:       make(chan attachResult, 1),
 		reconnectCh:    make(chan attachResult, 1),
+		switchCh:       make(chan switchRequest, 1),
+		switchRes:      make(chan switchResult, 1),
 		bindings:       bindings,
 		colorGlyph:     makeColorGlyph(opts),
 		bellLimiter:    policy.NewBellLimiter(nil),
@@ -827,6 +849,7 @@ func (st *clientState) close() {
 		}
 		unregisterChordClient(st)
 		close(st.done)
+		st.deleteCurrentSession()
 		if st.conn != nil {
 			_ = st.conn.Close()
 		}
@@ -961,6 +984,7 @@ func (st *clientState) pollReconnect() {
 		st.sessionClosed = false
 		st.failed = false
 		st.reconnectGaveUp = false
+		st.deleteSupported = res.conn.Supports(protocol.FeatureSessionDelete) > 0
 		st.applyTopology(res.attached.Tabs, res.attached.ActiveTab)
 		for _, msg := range res.pending {
 			st.handleMessage(msg)
@@ -1069,6 +1093,7 @@ func (st *clientState) applyTopology(tabs []protocol.TabTopology, activeTab prot
 	if st.focusNotified != nil && fresh[st.focusNotified.id] != st.focusNotified {
 		st.focusNotified = nil
 	}
+	st.updateIdentity()
 	st.syncFocus()
 }
 
@@ -1143,7 +1168,7 @@ func (st *clientState) handleMessage(m protocol.Message) {
 			st.newWindowPending = false
 			dir := st.newWindowCWD()
 			for _, meta := range m.Sessions {
-				if meta.Summary.ID == st.session && meta.CWD != "" {
+				if meta.Summary.ID == st.session && meta.CWD != "" && !st.localWindowsForRemoteView() {
 					dir = meta.CWD
 					break
 				}

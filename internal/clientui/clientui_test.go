@@ -16,6 +16,7 @@ import (
 
 	"github.com/kiltum/term/internal/selection"
 
+	"gioui.org/app"
 	"gioui.org/f32"
 	"gioui.org/io/event"
 	gioinput "gioui.org/io/input"
@@ -25,6 +26,7 @@ import (
 	"gioui.org/op"
 
 	"github.com/kiltum/term/internal/client"
+	"github.com/kiltum/term/internal/clientipc"
 	"github.com/kiltum/term/internal/input"
 	"github.com/kiltum/term/internal/keybind"
 	"github.com/kiltum/term/internal/presentation"
@@ -1679,5 +1681,132 @@ func TestWindowManagerKeepsProcessAliveDuringDial(t *testing.T) {
 	case <-m.done:
 	default:
 		t.Fatal("process done did not close after the last dial")
+	}
+}
+
+func TestSourceVisibleForInWindowAttach(t *testing.T) {
+	st := newClientState(&fakeConn{}, presentation.Options{})
+	st.identityCore = "/tmp/core.sock"
+	st.session = 5
+	st.applyTopology(sampleTabs(), 10)
+	req := clientipc.Request{SourceSession: 5, SourcePane: 101, SourceCore: "/tmp/core.sock"}
+	if !st.sourceVisible(req) {
+		t.Fatal("a pane in the window was not visible")
+	}
+	req.SourceSession, req.SourcePane = 6, 100
+	if st.sourceVisible(req) {
+		t.Fatal("a foreign session was visible")
+	}
+	req.SourceSession, req.SourcePane = 5, 999
+	if st.sourceVisible(req) {
+		t.Fatal("a foreign pane was visible")
+	}
+	req.SourceSession, req.SourcePane, req.SourceCore = 5, 100, "/tmp/other.sock"
+	if st.sourceVisible(req) {
+		t.Fatal("a pane from another core was visible")
+	}
+
+	reply := make(chan clientipc.Response, 1)
+	st.startSwitch(switchRequest{target: clientipc.Target{Session: 5}, reply: reply})
+	if resp := <-reply; resp.Status != clientipc.StatusOK {
+		t.Fatalf("same-session switch = %+v", resp)
+	}
+}
+
+func TestAttachRequestRoutesToVisibleWindow(t *testing.T) {
+	st := newClientState(&fakeConn{}, presentation.Options{})
+	st.setIdentityCore("/tmp/core.sock")
+	st.session = 5
+	st.deleteSupported = true
+	st.applyTopology(sampleTabs(), 10)
+	m := &windowManager{windows: map[*clientState]*app.Window{st: nil}}
+
+	req := clientipc.Request{
+		SourceSession: 5, SourcePane: 101, SourceCore: "/tmp/core.sock",
+		Target: clientipc.Target{Session: 5},
+	}
+	respCh := make(chan clientipc.Response, 1)
+	go func() { respCh <- m.handleAttachRequest(req) }()
+	deadline := time.After(2 * time.Second)
+	for len(st.switchCh) == 0 {
+		select {
+		case <-deadline:
+			t.Fatal("attach request did not reach the window")
+		default:
+			time.Sleep(time.Millisecond)
+		}
+	}
+	st.pollSwitch()
+	select {
+	case resp := <-respCh:
+		if resp.Status != clientipc.StatusOK {
+			t.Fatalf("attach response = %+v", resp)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("attach request was not answered")
+	}
+
+	other := clientipc.Request{SourceSession: 5, SourcePane: 999, SourceCore: "/tmp/core.sock"}
+	if resp := m.handleAttachRequest(other); resp.Status != clientipc.StatusNotMine {
+		t.Fatalf("foreign pane response = %+v", resp)
+	}
+}
+
+func TestApplySwitchStacksSessions(t *testing.T) {
+	old := &fakeConn{}
+	st := newClientState(old, presentation.Options{})
+	st.session = 1
+	st.setIdentityCore("/tmp/core.sock")
+	st.applyTopology(sampleTabs(), 10)
+
+	next := &fakeConn{}
+	st.applySwitch(switchResult{
+		req:      switchRequest{target: clientipc.Target{Session: 2}},
+		conn:     next,
+		attached: &protocol.Attached{SessionID: 2, Tabs: sampleTabs(), ActiveTab: 10},
+		deleteOK: true,
+	})
+	if st.session != 2 || len(st.stack) != 1 || st.stack[0].session != 1 {
+		t.Fatalf("after switch: session=%d stack=%+v", st.session, st.stack)
+	}
+
+	back := &fakeConn{}
+	st.stack = st.stack[:len(st.stack)-1] // returnToPrevious pops before dialing
+	st.applySwitch(switchResult{
+		req:      switchRequest{target: clientipc.Target{Session: 1}, returning: true},
+		conn:     back,
+		attached: &protocol.Attached{SessionID: 1, Tabs: sampleTabs(), ActiveTab: 10},
+		deleteOK: true,
+	})
+	if st.session != 1 || len(st.stack) != 0 {
+		t.Fatalf("after return: session=%d stack=%+v", st.session, st.stack)
+	}
+}
+
+func TestApplySwitchDropsDestroyedSessionFromStack(t *testing.T) {
+	old := &fakeConn{}
+	st := newClientState(old, presentation.Options{})
+	st.session = 1
+	st.deleteSupported = true
+	st.destroyOnDetach = true
+	st.applyTopology(sampleTabs(), 10)
+
+	st.applySwitch(switchResult{
+		req:      switchRequest{target: clientipc.Target{Session: 2}},
+		conn:     &fakeConn{},
+		attached: &protocol.Attached{SessionID: 2, Tabs: sampleTabs(), ActiveTab: 10},
+		deleteOK: true,
+	})
+	if len(st.stack) != 0 {
+		t.Fatalf("destroyed session stayed on the stack: %+v", st.stack)
+	}
+	var deleted bool
+	for _, msg := range old.sent {
+		if d, ok := msg.(*protocol.DeleteSession); ok && d.SessionID == 1 {
+			deleted = true
+		}
+	}
+	if !deleted {
+		t.Fatal("the destroyed session was not deleted")
 	}
 }

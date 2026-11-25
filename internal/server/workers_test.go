@@ -4,12 +4,15 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/kiltum/term/internal/client"
+	"github.com/kiltum/term/internal/core"
 	"github.com/kiltum/term/internal/protocol"
 )
 
@@ -381,5 +384,22 @@ func TestSessionConfigScrollbackClamped(t *testing.T) {
 	got = s.resolveSessionConfig(&protocol.WorkerSessionConfig{})
 	if got.Scrollback != 1000 {
 		t.Fatalf("inherited scrollback = %d, want 1000", got.Scrollback)
+	}
+}
+
+func TestWorkerIdentityEnv(t *testing.T) {
+	cfg := withPaneIdentity(protocol.WorkerSessionConfig{Env: []string{"A=1"}}, "/tmp/core.sock", core.SessionID(7), core.PaneID(42))
+	want := []string{"A=1", "TERM_SESSION_ID=7", "TERM_PANE_ID=42", "TERM_CORE_SOCKET=/tmp/core.sock"}
+	if !slices.Equal(cfg.Env, want) {
+		t.Fatalf("env = %q, want %q", cfg.Env, want)
+	}
+
+	// An unset config env means inherit, not "only these three variables".
+	inherited := withPaneIdentity(protocol.WorkerSessionConfig{}, "/tmp/core.sock", core.SessionID(7), core.PaneID(42))
+	if len(inherited.Env) <= 3 {
+		t.Fatalf("identity env replaced the inherited environment: %q", inherited.Env)
+	}
+	if path := "PATH=" + os.Getenv("PATH"); os.Getenv("PATH") != "" && !slices.Contains(inherited.Env, path) {
+		t.Fatalf("identity env lost PATH: %q", inherited.Env)
 	}
 }

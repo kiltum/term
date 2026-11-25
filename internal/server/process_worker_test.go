@@ -239,3 +239,55 @@ func TestWorkerExitEndsLastSessionAndCore(t *testing.T) {
 		t.Fatalf("core did not exit: sessions=%d workers=%d closed=%v", len(s.Workspace().Sessions()), workers, closed)
 	}
 }
+
+func TestProcessWorkerPaneIdentityEnv(t *testing.T) {
+	path := shortSocket(t)
+	s, err := Start(Options{
+		Path:        path,
+		CoreVersion: "test",
+		Session: protocol.WorkerSessionConfig{
+			Name: "/bin/sh",
+			Args: []string{"-c", `printf 'env:%s:%s:%s' "$TERM_SESSION_ID" "$TERM_PANE_ID" "$TERM_CORE_SOCKET"; sleep 5`},
+		},
+		NewWorker: NewProcessWorker,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+	c := dialTest(t, path)
+	if err := c.Send(&protocol.CreateSession{Name: "env", Grid: protocol.GridSize{Cols: 120, Rows: 10}, CellPx: protocol.CellSize{W: 8, H: 16}}); err != nil {
+		t.Fatal(err)
+	}
+	msg, err := c.Read()
+	if err != nil {
+		t.Fatal(err)
+	}
+	att, ok := msg.(*protocol.Attached)
+	if !ok || len(att.PaneIDs) != 1 {
+		t.Fatalf("attached = %+v", msg)
+	}
+	want := fmt.Sprintf("env:%d:%d:%s", att.SessionID, att.PaneIDs[0], path)
+	mirror := client.NewMirror(1, 1)
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		if time.Now().After(deadline) {
+			t.Fatalf("pane never printed %q", want)
+		}
+		msg, err := c.Read()
+		if err != nil {
+			t.Fatal(err)
+		}
+		switch m := msg.(type) {
+		case *protocol.PaneFull:
+			mirror.ApplyFull(m.Snapshot)
+		case *protocol.PaneDamageUpdate:
+			mirror.ApplyDamage(m.Damage)
+		case *protocol.PaneStateUpdate:
+			mirror.ApplyState(m.State)
+		}
+		if containsText(mirror, want) {
+			return
+		}
+	}
+}

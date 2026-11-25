@@ -69,6 +69,7 @@ make run                # login shell
 ./bin/term ls                 # list live sessions with their ids
 ./bin/term attach 2           # attach a window to session 2
 ./bin/term attach --ssh me@dev 1  # attach to session 1 on me@dev over SSH
+./bin/term attach --destroy 2     # remove session 2 when its window closes
 ./bin/term ls --ssh me@dev    # list that remote machine's sessions
 ./bin/term help               # commands, flags and examples
 ./bin/term ctl ls             # same list, scriptable
@@ -104,7 +105,10 @@ application. Use `term ls` to see which sessions are attached, then
 session when every one is already attached. `term attach <id>` can also join a
 session another window or agent drives: input is shared, resize follows the
 smallest interactive client, and `term attach --read-only <id>` stays an
-observer. `Cmd+N` is a new terminal: it
+observer. Running `term attach` (local or `--ssh`) inside a term pane reuses
+the window showing that pane; `cmd+alt+w` returns to the previous session.
+`term attach --destroy <id>` removes the session when that view closes or is
+replaced. `Cmd+N` is a new terminal: it
 always creates a fresh session rather than reattaching to a detached one.
 When several sessions are available, the launch window shows a picker:
 arrows or `j`/`k` choose, Enter attaches, `r` renames, `d` deletes the selected

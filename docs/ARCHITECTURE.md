@@ -250,6 +250,13 @@ file over a dedicated core connection (ADR 0022). Paths are relative to the
 session's working directory; chunks are acknowledged, hashed and renamed
 atomically. The terminal stream and images are not affected.
 
+### In-window attach
+
+A `term attach` started inside a pane replaces that window's session instead
+of opening a new window, using a same-user client control socket and a
+per-window session stack (ADR 0023); `--destroy` removes the attached session
+when the view closes. `cmd+alt+w` returns to the previous session.
+
 ### Failures
 
 | Failure | Behavior |

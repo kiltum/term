@@ -279,6 +279,8 @@ Post-M6 capabilities, using the core/client boundary.
 - [ ] Agent status adapters on top of program status (attention inbox,
   optional notifications).
 - [ ] Controller/observer clients, session picker and detach/attach UX.
+- [x] In-window attach: `term attach` run in a pane replaces that window's
+  session, with a return stack and `--destroy` (ADR 0023).
 - [x] Remote attach over SSH stdio: `term attach --ssh host [id]`, remote
   `term ls --ssh`, a same-user `__remote-proxy`, and local UI rendering of the
   remote session. No listener and no forwarding; SSH does auth/encryption.

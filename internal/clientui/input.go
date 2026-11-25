@@ -763,6 +763,10 @@ func (st *clientState) runAction(gtx layout.Context, action keybind.Action) {
 		}
 		st.requestClose()
 	case keybind.ActionCloseWindow:
+		if len(st.stack) > 0 {
+			st.returnToPrevious()
+			return
+		}
 		st.requestClose()
 	case keybind.ActionScrollUp:
 		st.scrollFocused(1)
@@ -839,12 +843,22 @@ func (st *clientState) switchTab(step int) {
 // the core message only updates the preview hint, and only a resize-capable
 // attachment may send it. A legacy client leaves the switch to the core.
 // newWindowCWD is the fallback for a core without session-metadata.
+// localWindowsForRemoteView reports that this process opens new windows on its
+// local core even while the window shows a remote session, so a remote path
+// from the current view does not belong in one.
+func (st *clientState) localWindowsForRemoteView() bool {
+	return st.remoteCore && st.localCorePath != ""
+}
+
 func (st *clientState) newWindowCWD() string {
 	p := st.activePane()
 	if p == nil {
 		return ""
 	}
 	if st.remoteCore {
+		if st.localWindowsForRemoteView() {
+			return ""
+		}
 		return cwd.PathAnyHost(p.mirror.CWD())
 	}
 	return cwd.Path(p.mirror.CWD())
@@ -859,6 +873,7 @@ func (st *clientState) activateTab(idx int) {
 		return
 	}
 	st.activeTab = idx
+	st.updateIdentity()
 	if st.attachMode.Resize() {
 		st.send(&protocol.SetActiveTab{TabID: st.tabs[idx].id})
 	}
@@ -879,6 +894,7 @@ func (st *clientState) activatePane(p *paneState) {
 	if tab := st.activeTabState(); tab != nil {
 		tab.active = p
 	}
+	st.updateIdentity()
 	if st.attachMode.Resize() {
 		st.send(&protocol.SetActivePane{PaneID: p.id})
 	}

@@ -9,10 +9,11 @@ reload and a multiple-session picker. Multiple windows live in one UI process.
 The M7 control plane is live through `internal/control`, `term ctl` and the
 stdio `term mcp` adapter (ADR 0016). Remote attach over an SSH stdio tunnel is
 implemented (ADR 0017); the TUI fallback and transport hardening remain.
-Shared sessions (ADR 0021), graceful core handoff (ADR 0020) and direct file
-transfer (ADR 0022) are implemented. Remaining client work is replaying image
-placements to a client that attaches after they were created, a UI drag-and-drop
-transfer target, and optional presentation defaults for thin clients.
+Shared sessions (ADR 0021), graceful core handoff (ADR 0020), direct file
+transfer (ADR 0022) and in-window attach (ADR 0023) are implemented. Remaining
+client work is replaying image placements to a client that attaches after they
+were created, a UI drag-and-drop transfer target, and optional presentation
+defaults for thin clients.
 
 | Document | Purpose | Status |
 |---|---|---|
@@ -25,6 +26,7 @@ transfer target, and optional presentation defaults for thin clients.
 | [../adr/0020-graceful-core-handoff.md](../adr/0020-graceful-core-handoff.md) | update the core without ending sessions | accepted |
 | [../adr/0021-shared-sessions.md](../adr/0021-shared-sessions.md) | multiple input clients, capabilities, per-client view | accepted |
 | [../adr/0022-direct-file-transfer.md](../adr/0022-direct-file-transfer.md) | `term cp`/MCP transfer over the attach path | accepted |
+| [../adr/0023-in-window-attach.md](../adr/0023-in-window-attach.md) | in-window `term attach` and `--destroy` | accepted |
 | [../ROADMAP.md](../ROADMAP.md) | M6 milestones and parity gates | updated |
 
 ## Review checklist

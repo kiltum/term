@@ -4,6 +4,7 @@ import (
 	"errors"
 	"log/slog"
 	"os"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -56,9 +57,30 @@ func (slot *workerSlot) readDoneChan() <-chan struct{} {
 	return slot.readDone
 }
 
+// withPaneIdentity adds the environment a command in the pane uses to find the
+// window displaying it (ADR 0023). The copy avoids mutating a shared config.
+func withPaneIdentity(cfg protocol.WorkerSessionConfig, corePath string, sid core.SessionID, pane core.PaneID) protocol.WorkerSessionConfig {
+	base := cfg.Env
+	if len(base) == 0 {
+		// A nil worker env means "inherit the core's environment" in
+		// session.mergeEnv. Keep that meaning: appending identity entries
+		// alone would otherwise replace the whole inherited environment.
+		base = os.Environ()
+	}
+	env := make([]string, 0, len(base)+3)
+	env = append(env, base...)
+	env = append(env,
+		"TERM_SESSION_ID="+strconv.FormatUint(uint64(sid), 10),
+		"TERM_PANE_ID="+strconv.FormatUint(uint64(pane), 10),
+		"TERM_CORE_SOCKET="+corePath,
+	)
+	cfg.Env = env
+	return cfg
+}
+
 // startWorker spawns and initializes a pane worker. A nil factory leaves the
 // pane starting, which is useful for topology-only tests.
-func (s *Server) startWorker(pane core.PaneID, grid protocol.GridSize, cell protocol.CellSize, cfg protocol.WorkerSessionConfig) error {
+func (s *Server) startWorker(sid core.SessionID, pane core.PaneID, grid protocol.GridSize, cell protocol.CellSize, cfg protocol.WorkerSessionConfig) error {
 	if s.opts.NewWorker == nil {
 		return nil
 	}
@@ -68,6 +90,7 @@ func (s *Server) startWorker(pane core.PaneID, grid protocol.GridSize, cell prot
 	if cell.W == 0 || cell.H == 0 {
 		cell = protocol.CellSize{W: 8, H: 16}
 	}
+	cfg = withPaneIdentity(cfg, s.opts.Path, sid, pane)
 	worker, err := s.opts.NewWorker(protocol.PaneID(pane), grid, cell, cfg)
 	if err != nil {
 		return err

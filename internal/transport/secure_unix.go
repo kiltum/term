@@ -8,6 +8,11 @@ import (
 	"syscall"
 )
 
+// EnsurePrivateDir creates or validates a per-user private directory (0700,
+// owned by the current user, not a symlink). Packages that place another
+// socket beside the core use it before listening.
+func EnsurePrivateDir(dir string) error { return ensurePrivateDir(dir) }
+
 // ensurePrivateDir creates dir if needed and guarantees it is a real directory
 // owned by the current user with no group/other permissions.
 func ensurePrivateDir(dir string) error {

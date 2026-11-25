@@ -4,6 +4,17 @@ All notable changes are recorded here. The project follows
 [Semantic Versioning](https://semver.org/): `MAJOR.MINOR.PATCH`, with release
 candidates tagged `-rc.N`.
 
+## [1.1.6] - 2026-11-25
+
+### Added
+
+- `term attach` (local or `--ssh`) run inside a term pane now replaces that
+  window's session instead of opening a second window and taskbar entry. The
+  previous session stays in the core; `cmd+alt+w` returns to it. This uses a
+  same-user client control socket and the new `TERM_SESSION_ID`, `TERM_PANE_ID` and `TERM_CORE_SOCKET` pane environment variables.
+- `term attach --destroy <id>` removes the attached session when that view is
+  closed or replaced. Nothing is destroyed without the flag.
+
 ## [1.1.5] - 2026-11-24
 
 ### Added

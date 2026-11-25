@@ -43,6 +43,11 @@ in `vt`, `internal/*` and esctest2; this file is the interactive layer.
 - [ ] With `[window] quit-on-last-close = false`, run `term ls` and open a
       second window with `Cmd+N`: both windows belong to one UI process (one
       Dock/Cmd-Tab entry), not one application per window.
+- [ ] In a term pane, `term attach <id>` switches that window to the session
+      instead of opening a second taskbar entry; `cmd+alt+w` returns to the
+      previous session, whose shell is still running.
+- [ ] `term attach --destroy <id>` deletes that session when its view is
+      closed or replaced; without `--destroy`, closing only detaches.
 - [ ] `-e 'printf "hello\n"; read x'` starts that command and exits on Enter.
 - [ ] `term -e 'sleep 30'` then press `Cmd+W`: the window closes and the process
       exits 0 instead of reporting the child's kill status as a failure.
@@ -59,6 +64,9 @@ in `vt`, `internal/*` and esctest2; this file is the interactive layer.
       session free; `term attach --ssh localhost ... <id>` reattaches it.
 - [ ] A host requiring a password or an unknown host key fails with a clear
       ssh error instead of prompting on the GUI's non-TTY.
+- [ ] Running `term attach --ssh ...` inside a term pane switches that window
+      to the remote session; key-based auth is required because the GUI process
+      may have no terminal for ssh prompts.
 - [ ] `--ssh-env KEY=VALUE`, `--ssh-arg`, `--ssh-port` and `--remote-config`
       pass through as documented.
 

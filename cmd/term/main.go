@@ -11,6 +11,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -20,6 +21,7 @@ import (
 
 	"github.com/kiltum/term/icon"
 	"github.com/kiltum/term/internal/client"
+	"github.com/kiltum/term/internal/clientipc"
 	"github.com/kiltum/term/internal/clientui"
 	"github.com/kiltum/term/internal/config"
 	"github.com/kiltum/term/internal/corecmd"
@@ -195,6 +197,7 @@ func main() {
 	flag.Var(&fontScripts, "script", "with -list-fonts: required script (repeatable)")
 	sshHost := flag.String("ssh", "", "attach to a core on a remote host over SSH")
 	readOnly := flag.Bool("read-only", false, "attach as an observer (no input or resize); needs a session id")
+	destroy := flag.Bool("destroy", false, "destroy the attached session when the attach ends; needs a session id")
 	sshPort := flag.Int("ssh-port", 0, "remote SSH port (0 = ssh config)")
 	jump := flag.String("J", "", "ssh ProxyJump host(s), like ssh -J")
 	remoteTerm := flag.String("remote-term", "term-headless", "remote headless executable or path")
@@ -302,6 +305,48 @@ func main() {
 		}
 	}
 
+	if *destroy {
+		if !attachRequested && !remoteMode {
+			fmt.Fprintln(os.Stderr, "term: -destroy needs attach or --ssh")
+			os.Exit(2)
+		}
+		if attachID == 0 {
+			fmt.Fprintln(os.Stderr, "term: -destroy needs a session id")
+			os.Exit(2)
+		}
+	}
+
+	if (attachRequested || remoteMode) && os.Getenv("TERM_PROGRAM") == "term" {
+		if srcSession, srcPane, srcCore, ok := paneIdentity(); ok {
+			req := clientipc.Request{
+				SourceSession: srcSession,
+				SourcePane:    srcPane,
+				SourceCore:    srcCore,
+				ReadOnly:      *readOnly,
+				Destroy:       *destroy,
+				Target: clientipc.Target{
+					Session: attachID,
+					Remote:  remoteMode,
+				},
+			}
+			if remoteMode {
+				req.Target.Host = *sshHost
+				req.Target.Port = *sshPort
+				req.Target.Term = *remoteTerm
+				req.Target.Config = *remoteConfig
+				req.Target.SSHArgs = sshArgs
+				req.Target.SSHEnv = sshEnv
+			}
+			if resp, claimed := clientipc.Try(req); claimed {
+				if resp.Status == clientipc.StatusOK {
+					return
+				}
+				fmt.Fprintf(os.Stderr, "term attach: %s\n", resp.Error)
+				os.Exit(1)
+			}
+		}
+	}
+
 	if os.Getenv("TERM_DEBUG") != "" {
 		slog.SetDefault(slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelDebug})))
 	}
@@ -384,6 +429,7 @@ func main() {
 		runOpts := clientui.Options{
 			SessionID:      attachID,
 			ReadOnly:       *readOnly,
+			Destroy:        *destroy,
 			Remote:         remoteMode,
 			UI:             opts,
 			Reload:         reloadCh,
@@ -392,13 +438,25 @@ func main() {
 				return buildPresentation(*configPath, *fontSize, *theme)
 			},
 		}
-		if remoteMode {
-			target := remote.Target{
-				Host: *sshHost, Port: *sshPort, Term: *remoteTerm,
-				Config: *remoteConfig, SSHArgs: sshArgs, Env: sshEnv,
+		remoteTarget := remote.Target{
+			Host: *sshHost, Port: *sshPort, Term: *remoteTerm,
+			Config: *remoteConfig, SSHArgs: sshArgs, Env: sshEnv,
+		}
+		remoteConnect := func(t remote.Target) clientui.ConnectFunc {
+			return func(hello protocol.Hello) (*client.Conn, error) {
+				return remote.Connect(context.Background(), t, hello)
 			}
-			runOpts.Connect = func(hello protocol.Hello) (*client.Conn, error) {
-				return remote.Connect(context.Background(), target, hello)
+		}
+		if remoteMode {
+			runOpts.Connect = remoteConnect(remoteTarget)
+			runOpts.ConnectTarget = func(t clientipc.Target) (clientui.ConnectFunc, error) {
+				if !t.Remote {
+					return nil, errors.New("in-window attach to a local session is not available in a remote window")
+				}
+				return remoteConnect(remote.Target{
+					Host: t.Host, Port: t.Port, Term: t.Term, Config: t.Config,
+					SSHArgs: t.SSHArgs, Env: t.SSHEnv,
+				}), nil
 			}
 		} else {
 			corePath, stop, err := ensureCoreForLaunch(*configPath, *execCmd, flag.Args(), attachID)
@@ -408,6 +466,17 @@ func main() {
 			}
 			defer stop()
 			runOpts.CorePath = corePath
+			runOpts.ConnectTarget = func(t clientipc.Target) (clientui.ConnectFunc, error) {
+				if t.Remote {
+					return remoteConnect(remote.Target{
+						Host: t.Host, Port: t.Port, Term: t.Term, Config: t.Config,
+						SSHArgs: t.SSHArgs, Env: t.SSHEnv,
+					}), nil
+				}
+				return func(hello protocol.Hello) (*client.Conn, error) {
+					return client.Dial(corePath, hello)
+				}, nil
+			}
 		}
 		errCh <- clientui.Run(runOpts)
 	}()
@@ -587,6 +656,24 @@ func applyCLIFontSize(cfg *config.Config, size int) error {
 		cfg.FontSize = size
 	}
 	return cfg.Validate()
+}
+
+// paneIdentity reads the session and pane exported by the core for a shell
+// running in a term pane.
+func paneIdentity() (protocol.SessionID, protocol.PaneID, string, bool) {
+	core := os.Getenv("TERM_CORE_SOCKET")
+	if core == "" {
+		return 0, 0, "", false
+	}
+	sid, err := strconv.ParseUint(os.Getenv("TERM_SESSION_ID"), 10, 64)
+	if err != nil || sid == 0 {
+		return 0, 0, "", false
+	}
+	pid, err := strconv.ParseUint(os.Getenv("TERM_PANE_ID"), 10, 64)
+	if err != nil || pid == 0 {
+		return 0, 0, "", false
+	}
+	return protocol.SessionID(sid), protocol.PaneID(pid), core, true
 }
 
 // ensureCoreForLaunch returns the core socket this UI process should use.

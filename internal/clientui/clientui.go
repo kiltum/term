@@ -16,6 +16,7 @@ import (
 	"log/slog"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"gioui.org/app"
@@ -27,6 +28,7 @@ import (
 	"gioui.org/unit"
 
 	"github.com/kiltum/term/internal/client"
+	"github.com/kiltum/term/internal/clientipc"
 	"github.com/kiltum/term/internal/platform"
 	"github.com/kiltum/term/internal/presentation"
 	"github.com/kiltum/term/internal/protocol"
@@ -59,10 +61,21 @@ type Options struct {
 	// ReadOnly attaches as an observer: input and resize are ignored. It needs
 	// an explicit session id.
 	ReadOnly bool
+	// Destroy removes the attached session when the window closes or the
+	// view is replaced. It needs an explicit session id.
+	Destroy bool
 	// Remote marks a client attached to a core on another machine. OSC 7
 	// paths are then interpreted by that core, so any reported host is usable.
 	Remote bool
+
+	// ConnectTarget builds the connection factory for an in-window attach
+	// request (ADR 0023). Nil disables the client control endpoint.
+	ConnectTarget func(clientipc.Target) (ConnectFunc, error)
 }
+
+// ConnectFunc opens one core connection. It is the exported form of the
+// client's connection factory.
+type ConnectFunc = connectFunc
 
 type connectFunc func(protocol.Hello) (*client.Conn, error)
 
@@ -87,7 +100,24 @@ func Run(opts Options) error {
 	if opts.ReadOnly && opts.SessionID == 0 {
 		return errors.New("clientui: --read-only needs a session id")
 	}
-	m := &windowManager{connect: connect, ui: uio, readOnly: opts.ReadOnly, remote: opts.Remote, done: make(chan struct{}), reloadConfig: opts.ReloadConfig}
+	m := &windowManager{
+		connect: connect, ui: uio, readOnly: opts.ReadOnly,
+		remote: opts.Remote, connectTarget: opts.ConnectTarget, corePath: opts.CorePath,
+		done: make(chan struct{}), reloadConfig: opts.ReloadConfig,
+	}
+	m.destroyPending.Store(opts.Destroy)
+	if !opts.Remote {
+		m.localConnect = connect
+	}
+	if opts.ConnectTarget != nil {
+		ipc, err := clientipc.Listen(m.handleAttachRequest)
+		if err != nil {
+			slog.Warn("clientui: in-window attach disabled", "err", err)
+		} else {
+			m.ipc = ipc
+			defer ipc.Close()
+		}
+	}
 	// Keyboard layout switches update the configured per-layout cursor color.
 	// The platform reads the source on the AppKit main thread and delivers it
 	// on a dispatcher goroutine: calling Window.Invalidate on the main thread
@@ -156,6 +186,13 @@ type windowManager struct {
 	ui       presentation.Options
 	readOnly bool
 	remote   bool
+	// localConnect dials this machine's core; nil for a remote-only window.
+	localConnect connectFunc
+	// connectTarget builds connectors for in-window attach targets.
+	connectTarget func(clientipc.Target) (connectFunc, error)
+	// corePath identifies this machine's core in attach requests.
+	corePath string
+	ipc      *clientipc.Server
 	// layoutID is the last keyboard layout reported by the platform, cached
 	// so a window that opens before the first query result still gets it.
 	layoutID string
@@ -172,6 +209,10 @@ type windowManager struct {
 	doneOnce sync.Once
 
 	reloadConfig func() (presentation.Options, error)
+
+	// destroyPending applies --destroy to the first session attached by this
+	// process, not to windows created later with Cmd+N.
+	destroyPending atomic.Bool
 }
 
 // open dials the core, attaches (or creates) a session and runs one window's
@@ -225,6 +266,12 @@ func (m *windowManager) openInitial() error {
 func (m *windowManager) startAttached(conn *client.Conn, ui presentation.Options, attached *protocol.Attached, pending []protocol.Message) {
 	st := newClientState(conn, ui)
 	st.connect = m.connect
+	st.localConnect = m.localConnect
+	st.connectTarget = m.connectTarget
+	st.localCorePath = m.corePath
+	if !m.remote {
+		st.setIdentityCore(m.corePath)
+	}
 	st.quitAll = m.closeAll
 	st.reloadConfig = m.requestReload
 	registerChordClient(st)
@@ -239,6 +286,13 @@ func (m *windowManager) startAttached(conn *client.Conn, ui presentation.Options
 	st.readOnlyAttach = m.readOnly
 	st.remoteCore = m.remote
 	st.sessionMetadata = conn.Supports(protocol.FeatureSessionMetadata) > 0
+	st.deleteSupported = conn.Supports(protocol.FeatureSessionDelete) > 0
+	if m.destroyPending.CompareAndSwap(true, false) {
+		st.destroyOnDetach = true
+		if !st.deleteSupported {
+			slog.Warn("clientui: --destroy is not supported by this core")
+		}
+	}
 	st.session = attached.SessionID
 	st.applyTopology(attached.Tabs, attached.ActiveTab)
 	// A fast worker can produce a snapshot before ATTACHED reaches us. Replay
@@ -700,6 +754,7 @@ func (st *clientState) eventLoop(w *app.Window, windowClosed func(error)) {
 			st.drainReload()
 			st.pollReconnect()
 			st.pollAttach()
+			st.pollSwitch()
 			st.pollPicker()
 
 			// A focused tag is required for key.EditEvent and for the platform
@@ -751,10 +806,16 @@ func (st *clientState) eventLoop(w *app.Window, windowClosed func(error)) {
 			}
 
 			if closeNow := st.processMessages(); closeNow {
-				if st.sessionClosed || !st.canReconnect() {
+				switch {
+				case st.sessionClosed && len(st.stack) > 0:
+					if !st.switching {
+						slog.Debug("clientui: returning to previous session")
+						st.returnToPrevious()
+					}
+				case st.sessionClosed || !st.canReconnect():
 					slog.Debug("clientui: closing window after session end")
 					st.requestClose()
-				} else {
+				default:
 					st.beginReconnect()
 				}
 			}

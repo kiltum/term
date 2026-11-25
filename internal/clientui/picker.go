@@ -75,6 +75,13 @@ func (m *windowManager) openPicker(sessions []protocol.SessionSummary, meta map[
 	m.mu.Unlock()
 	st := newClientState(nil, ui)
 	st.connect = m.connect
+	st.localConnect = m.localConnect
+	st.connectTarget = m.connectTarget
+	st.localCorePath = m.corePath
+	st.remoteCore = m.remote
+	if !m.remote {
+		st.setIdentityCore(m.corePath)
+	}
 	st.picker = &pickerState{
 		sessions: sessions,
 		meta:     meta,

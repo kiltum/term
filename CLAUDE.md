@@ -31,6 +31,7 @@ intentionally has no images, mouse, selection or scrollback browsing. **Read the
 - `docs/adr/0015-process-architecture.md` — decision record
 - `docs/adr/0016-agent-control-and-mcp.md` — headless control/MCP
 - `docs/adr/0017-remote-attach-over-ssh.md` — SSH remote attach
+- `docs/adr/0023-in-window-attach.md` — in-window attach and `--destroy`
 
 Do not implement target-only package layouts or protocol messages as if they
 already exist. M6 changes are gated by the roadmap and parity tests. The
@@ -109,6 +110,7 @@ internal/server/      headless per-user core: listener, workers, forwarding
 internal/worker/      one pane: PTY + vt.Screen, snapshots, damage, history
 internal/workerproc/  hidden worker-process loop
 internal/client/      core connection and client-side pane mirror
+internal/clientipc/   same-user GUI socket for in-window attach requests
 internal/control/     headless control client: list/create/input/capture/wait
 internal/mcp/         stdio MCP adapter over internal/control
 internal/protocol/    TERM-IPC/1 framing, negotiation and message codecs
@@ -214,6 +216,17 @@ Run flags: `-e <command>`, `-config <path>`, `-font-size <sp>`, `-theme <name|fi
   defaults and live scrollback (`WORKER_SET_SCROLLBACK`), while explicit
   `CREATE_SESSION_EX` configs are kept. `GET_SESSION_CONFIG` returns the
   resolved config.
+- In-window attach (ADR 0023): `TERM_SESSION_ID`, `TERM_PANE_ID` and
+  `TERM_CORE_SOCKET` are exported into every pane's environment; each GUI
+  process listens on a 0600 `c<pid>.sock` beside the core socket with a
+  peer-UID check. `term attach` inside a pane asks local clients for the window
+  whose active pane is the source; that window dials the target first, then
+  swaps sessions and pushes the previous one on a stack. `cmd+alt+w` pops the
+  stack (second press closes); a session that ends pops automatically.
+  `--destroy` needs an explicit id and deletes over the attach connection
+  (drained before close); a new-window `--destroy` applies to that window's
+  first attachment only.
+  The endpoint is not reachable from terminal output.
 - `SessionSummary` and the 1.0 message layouts are frozen. Session titles,
   working directories, previews and renames travel in the optional
   `session-metadata` feature (`LIST_SESSION_META`, `SESSION_META_LIST`,
