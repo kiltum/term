@@ -45,15 +45,17 @@ func TestDumpRoundTripCustom(t *testing.T) {
 	cfg.Window = Window{Title: "dev", Width: 1200, Height: 800, Padding: 12, Opacity: 0.95}
 	cfg.Background = Background{Fit: "contain", Opacity: 0.8}
 	cfg.TabBar = TabBar{
-		FontFamily: "Menlo",
-		FontSize:   12,
-		Width:      "fill",
-		MaxWidth:   240,
+		FontFamily:    "Menlo",
+		FontSize:      12,
+		Width:         "fill",
+		MaxWidth:      240,
+		DelimiterSize: 2,
 		Colors: TabBarColors{
 			Foreground:       "#fafafa",
 			Background:       "#202020",
 			ActiveBackground: "#303030",
 			Accent:           "#ff8800",
+			Delimiter:        "#555555",
 		},
 	}
 	cfg.Shell = Shell{Program: "/bin/zsh", Args: []string{"-l"}, WorkingDirectory: "/tmp"}

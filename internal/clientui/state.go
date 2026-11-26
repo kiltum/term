@@ -356,6 +356,10 @@ func (p *paneState) applyFull(s protocol.PaneSnapshot) {
 // rows stay as row damage so the renderer can repaint only those bands.
 func (p *paneState) applyDamage(d protocol.PaneDamage) {
 	oldTotal, oldRetained, oldAlt := p.frameState()
+	if d.Generation != 0 && p.mirror.Generation() != 0 && d.Generation != p.mirror.Generation() {
+		return
+	}
+	p.mirror.PreserveHistory(oldTotal, d.State.ScrollbackTotal, int(d.State.Scrollback), p.scrollOffset, p.rows)
 	if !p.mirror.ApplyDamage(d) {
 		return
 	}
@@ -374,6 +378,7 @@ func (p *paneState) applyDamage(d protocol.PaneDamage) {
 // background, so row damage is not enough.
 func (p *paneState) applyState(s protocol.PaneState) {
 	oldTotal, oldRetained, oldAlt := p.frameState()
+	p.mirror.PreserveHistory(oldTotal, s.ScrollbackTotal, int(s.Scrollback), p.scrollOffset, p.rows)
 	p.mirror.ApplyState(s)
 	p.anchorScroll(oldTotal, oldRetained, oldAlt)
 	p.clampScroll()
@@ -394,16 +399,22 @@ func (p *paneState) anchorScroll(oldTotal uint64, oldRetained int, oldAlt bool) 
 	total := p.mirror.ScrollbackTotal()
 	retained := p.mirror.ScrollbackLen()
 	if evicted := (int64(total) - int64(retained)) - (int64(oldTotal) - int64(oldRetained)); evicted > 0 {
-		p.mirror.ClearHistory()
+		hadHighlights := !p.sel.Empty() || len(p.searchMatches) > 0
 		p.resetHighlights()
-		p.viewportDirty = true
+		if hadHighlights {
+			p.viewportDirty = true
+		}
 	}
 	if p.scrollOffset > 0 && total > oldTotal {
+		// The offset grows with the document, so the visible text does not
+		// move. No repaint is needed; PreserveHistory cached the rows that
+		// just left the live screen.
 		p.scrollOffset += int(total - oldTotal)
 		if limit := p.mirror.ScrollbackLen(); p.scrollOffset > limit {
 			p.scrollOffset = limit
+			// Clamping shows different text, not the anchored rows.
+			p.viewportDirty = true
 		}
-		p.viewportDirty = true
 	}
 	if p.mirror.Modes().AlternateScreen != oldAlt {
 		p.resetHighlights()
@@ -1184,14 +1195,17 @@ func (st *clientState) handleMessage(m protocol.Message) {
 	case *protocol.PaneFull:
 		if p := st.panes[m.PaneID]; p != nil {
 			p.applyFull(m.Snapshot)
+			st.ensureHistory(p)
 		}
 	case *protocol.PaneDamageUpdate:
 		if p := st.panes[m.PaneID]; p != nil {
 			p.applyDamage(m.Damage)
+			st.ensureHistory(p)
 		}
 	case *protocol.PaneStateUpdate:
 		if p := st.panes[m.PaneID]; p != nil {
 			p.applyState(m.State)
+			st.ensureHistory(p)
 		}
 	case *protocol.PaneRows:
 		if p := st.panes[m.PaneID]; p != nil {

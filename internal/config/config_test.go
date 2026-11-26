@@ -568,6 +568,13 @@ func TestTabBarValidation(t *testing.T) {
 			t.Fatalf("tabbar.max-width = %d was accepted", bad)
 		}
 	}
+	for _, bad := range []int{-1, 33} {
+		cfg := Default()
+		cfg.TabBar.DelimiterSize = bad
+		if err := cfg.Validate(); err == nil {
+			t.Fatalf("tabbar.delimiter-size = %d was accepted", bad)
+		}
+	}
 	cfg = Default()
 	cfg.TabBar.FontIndex = 1
 	if err := cfg.Validate(); err == nil {
@@ -577,6 +584,11 @@ func TestTabBarValidation(t *testing.T) {
 	cfg.TabBar.Colors.Accent = "not-a-color"
 	if err := cfg.Validate(); err == nil {
 		t.Fatal("invalid tabbar.colors.accent was accepted")
+	}
+	cfg = Default()
+	cfg.TabBar.Colors.Delimiter = "not-a-color"
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("invalid tabbar.colors.delimiter was accepted")
 	}
 	// Empty tab bar colors mean "follow the theme"; they must not be parsed.
 	cfg = Default()

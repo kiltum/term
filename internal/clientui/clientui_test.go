@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"image"
+	"image/color"
 	"io"
 	"net"
 	"reflect"
@@ -1154,7 +1155,7 @@ func TestScrollAnchorsWhenOutputArrives(t *testing.T) {
 	}
 }
 
-func TestEvictionClearsHistoryAndHighlights(t *testing.T) {
+func TestEvictionShiftsHistoryAndClearsHighlights(t *testing.T) {
 	p := newPaneState(1, client.Colors{})
 	p.mirror.SetScrollback(100)
 	p.mirror.SetScrollbackTotal(100)
@@ -1166,8 +1167,11 @@ func TestEvictionClearsHistoryAndHighlights(t *testing.T) {
 	p.searchMatches = []selection.Range{{Anchor: selection.Point{Row: 50}, Focus: selection.Point{Row: 50, Col: 1}}}
 
 	p.applyState(protocol.PaneState{Scrollback: 100, ScrollbackTotal: 110}) // 10 evicted
+	if p.mirror.ScrollbackRow(40) == nil {
+		t.Fatal("history page was not shifted by the eviction")
+	}
 	if p.mirror.ScrollbackRow(50) != nil {
-		t.Fatal("stale history survived an eviction")
+		t.Fatal("old page index survived the eviction")
 	}
 	if !p.sel.Empty() || p.searchMatches != nil {
 		t.Fatalf("highlights survived an eviction: sel=%+v matches=%v", p.sel.Range, p.searchMatches)
@@ -1808,5 +1812,154 @@ func TestApplySwitchDropsDestroyedSessionFromStack(t *testing.T) {
 	}
 	if !deleted {
 		t.Fatal("the destroyed session was not deleted")
+	}
+}
+
+func TestScrollAnchorDoesNotRepaintOnPlainGrowth(t *testing.T) {
+	p := newPaneState(1, client.Colors{})
+	p.mirror.SetScrollback(100)
+	p.mirror.SetScrollbackTotal(100)
+	p.scrollOffset = 10
+	oldTotal, oldRetained, oldAlt := p.frameState()
+
+	p.mirror.SetScrollback(101)
+	p.mirror.SetScrollbackTotal(101)
+	p.anchorScroll(oldTotal, oldRetained, oldAlt)
+
+	if p.scrollOffset != 11 {
+		t.Fatalf("scrollOffset = %d, want 11", p.scrollOffset)
+	}
+	if p.viewportDirty {
+		t.Fatal("anchored growth forced a repaint of uncached history rows")
+	}
+}
+
+func TestEnsureHistoryFindsNewlyLiveRows(t *testing.T) {
+	fake := &fakeConn{}
+	st := newClientState(fake, presentation.Options{})
+	st.applyTopology(sampleTabs()[:1], 10)
+	p := st.activePane()
+	p.rows = 24
+	p.mirror.SetScrollback(101)
+	rows := make([][]vt.Cell, 10)
+	for i := range rows {
+		rows[i] = []vt.Cell{{Rune: 'x', Width: 1}}
+	}
+	p.mirror.SetHistory(90, rows, make([]bool, len(rows)))
+	p.scrollOffset = 11 // history rows 90..99 cached, 100 is newly history
+
+	st.ensureHistory(p)
+	if len(fake.sent) != 1 {
+		t.Fatalf("sent %d messages, want one history request", len(fake.sent))
+	}
+	req, ok := fake.sent[0].(*protocol.PaneScrollRequest)
+	if !ok || req.FirstDocRow != 100 || req.MaxRows != 24 {
+		t.Fatalf("request = %#v, want first row 100", fake.sent[0])
+	}
+}
+
+func TestEvictionKeepsScrolledViewportCached(t *testing.T) {
+	fake := &fakeConn{}
+	st := newClientState(fake, presentation.Options{})
+	st.applyTopology(sampleTabs()[:1], 10)
+	p := st.activePane()
+	p.rows = 24
+
+	visible := make([][]vt.Cell, 24)
+	for i := range visible {
+		visible[i] = []vt.Cell{{Rune: 'v', Width: 1}}
+	}
+	p.mirror.SetVisible(100, visible, make([]bool, 24))
+	p.mirror.SetScrollbackTotal(100)
+	history := make([][]vt.Cell, 20)
+	for i := range history {
+		history[i] = []vt.Cell{{Rune: 'h', Width: 1}}
+	}
+	p.mirror.SetHistory(80, history, make([]bool, 20))
+	p.scrollOffset = 10 // top document row 80
+
+	// Ten output lines: every cached document row shifts left by ten and the
+	// rows leaving the live screen fill the new tail of the cache.
+	p.applyState(protocol.PaneState{Scrollback: 100, ScrollbackTotal: 110})
+	if p.scrollOffset != 20 {
+		t.Fatalf("scrollOffset = %d, want 20", p.scrollOffset)
+	}
+	for doc := 80; doc < 100; doc++ {
+		if p.mirror.ScrollbackRow(doc) == nil {
+			t.Fatalf("document row %d is not cached after eviction", doc)
+		}
+	}
+	fake.sent = nil
+	st.ensureHistory(p)
+	if len(fake.sent) != 0 {
+		t.Fatalf("visible rows still missing after eviction: %#v", fake.sent)
+	}
+}
+
+func TestOutputGrowthWhileScrolledStaysIncremental(t *testing.T) {
+	p := newPaneState(1, client.Colors{})
+	p.rows = 24
+	visible := make([][]vt.Cell, 24)
+	for i := range visible {
+		visible[i] = []vt.Cell{{Rune: 'v', Width: 1}}
+	}
+	p.mirror.SetVisible(100, visible, make([]bool, 24))
+	p.mirror.SetScrollbackTotal(100)
+	p.scrollOffset = 10
+
+	p.applyDamage(protocol.PaneDamage{
+		State: protocol.PaneState{Scrollback: 101, ScrollbackTotal: 101},
+		Rows:  []protocol.CellRow{{Index: 0, Cells: []vt.Cell{{Rune: 'n', Width: 1}}}},
+	})
+	d := p.takeDamage()
+	if d.Full {
+		t.Fatal("output growth forced a full repaint while scrolled")
+	}
+	if len(d.Rows) != 1 || d.Rows[0] != 11 {
+		t.Fatalf("damage rows = %v, want the shifted live row 11", d.Rows)
+	}
+	if got := p.mirror.ScrollbackRow(100); len(got) != 1 || got[0].Rune != 'v' {
+		t.Fatalf("new history row = %+v, want the old live top row", got)
+	}
+}
+
+func TestRenderTabBarDelimiter(t *testing.T) {
+	red := color.NRGBA{R: 0xff, A: 0xff}
+	style := tabStyle{
+		bg:        color.NRGBA{R: 0x20, G: 0x20, B: 0x20, A: 0xff},
+		fg:        color.NRGBA{R: 0xff, G: 0xff, B: 0xff, A: 0xff},
+		delimiter: red, delimiterPx: 2,
+	}
+	img := renderTabBar(120, 20, 40, []string{"a", "b", "c"}, 0, 0, nil, style)
+	for _, x := range []int{0, 39, 40, 79, 80, 119} {
+		if got := img.RGBAAt(x, 5); got.R < 0xf0 {
+			t.Fatalf("delimiter missing at x=%d: %+v", x, got)
+		}
+	}
+	if got := img.RGBAAt(20, 5); got.R > 0x80 {
+		t.Fatalf("delimiter color painted inside a tab: %+v", got)
+	}
+
+	style.delimiterPx = 0
+	img = renderTabBar(120, 20, 40, []string{"a", "b", "c"}, 0, 0, nil, style)
+	if got := img.RGBAAt(39, 5); got.R > 0x80 {
+		t.Fatalf("zero delimiter size still painted a border: %+v", got)
+	}
+}
+
+func TestShowSessionPicker(t *testing.T) {
+	if showSessionPicker(nil, false) || showSessionPicker([]protocol.SessionSummary{{Controllers: 0}}, false) {
+		t.Fatal("a single session should not open the picker")
+	}
+	free := []protocol.SessionSummary{{Controllers: 1}, {Controllers: 0}, {Controllers: 1}}
+	if !showSessionPicker(free, false) {
+		t.Fatal("several sessions with a free slot should open the picker")
+	}
+	allAttached := []protocol.SessionSummary{{Controllers: 1}, {Controllers: 1}}
+	if showSessionPicker(allAttached, false) {
+		t.Fatal("a plain launch with all attached should create a new session")
+	}
+	if !showSessionPicker(allAttached, true) {
+		t.Fatal("an explicit attach should still offer the picker")
 	}
 }

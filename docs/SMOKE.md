@@ -294,9 +294,11 @@ in `vt`, `internal/*` and esctest2; this file is the interactive layer.
       opens the prompt.
 - [ ] `copy = "none"` unbinds the action without failing startup; an unknown
       key or action fails startup with a clear message.
-- [ ] With two or more live sessions, running `term` shows the session picker
-      instead of attaching to one: Up/Down choose, Enter attaches, Esc closes
-      the picker, attached rows are marked and `+ New session` starts one.
+- [ ] With two or more live sessions that include a free one, running `term`
+      shows the session picker: Up/Down choose, Enter attaches, Esc closes the
+      picker, attached rows are marked and `+ New session` starts one.
+- [ ] When every live session is attached, running `term` creates a new
+      session, while `term attach` with no id still opens the picker.
 - [ ] `cmd+t` opens a second tab with its own shell and the tab bar appears;
       `cmd+shift+left/right` cycles tabs; `cmd+w` on the last pane of the last
       tab closes the window.
@@ -461,6 +463,8 @@ new processes after a restart.
       only the tab labels, not terminal text; `font-size` changes their size
       and `font-file`/`font-index` load a file/collection. Empty family/file
       follows the terminal font.
+- [ ] `[tabbar] delimiter-size` and `[tabbar.colors] delimiter` change the
+      vertical borders between tabs; every tab has a left and right edge.
 - [ ] `[tabbar.colors] foreground/background/active-background/accent` change
       only the tab strip; empty values follow the theme and selection accent.
       An invalid tab bar color, font size or font index fails startup.

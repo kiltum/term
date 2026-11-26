@@ -110,11 +110,14 @@ the window showing that pane; `cmd+alt+w` returns to the previous session.
 `term attach --destroy <id>` removes the session when that view closes or is
 replaced. `Cmd+N` is a new terminal: it
 always creates a fresh session rather than reattaching to a detached one.
-When several sessions are available, the launch window shows a picker:
-arrows or `j`/`k` choose, Enter attaches, `r` renames, `d` deletes the selected
-session after a `y`/`N` confirmation (this works even for a session another
-window controls, so a wedged program can be removed without entering it),
-`n` creates a session and `q` quits.
+When several sessions are available and at least one is free, the launch
+window shows a picker: arrows or `j`/`k` choose, Enter attaches, `r` renames,
+`d` deletes the selected session after a `y`/`N` confirmation (this works even
+for a session another window controls, so a wedged program can be removed
+without entering it), `n` creates a session and `q` quits. When every session
+is already attached, a plain `term` launch creates a new session instead;
+`term attach` with no id still opens the picker, and `term attach <id>` joins
+one explicitly.
 
 `term ctl` is the headless control CLI (`ls`, `new`, `panes`, `send`, `keys`,
 `capture`, `wait`, `resize`, `close`); a session it creates keeps running after
@@ -264,8 +267,8 @@ Settings cover:
   `cmd+i` opens a live theme list: ↑/↓ (or j/k) previews on that window only,
   Enter keeps it and Esc restores the previous theme.
 - **Window, tabs and shell** — `[window] title/width/height/quit-on-last-close`,
-  `[tabbar] font-family/font-file/font-index/font-size/width/max-width`,
-  `[tabbar.colors] foreground/background/active-background/accent`,
+  `[tabbar] font-family/font-file/font-index/font-size/width/max-width/delimiter-size`,
+  `[tabbar.colors] foreground/background/active-background/accent/delimiter`,
   `[shell] program/args/working-directory`, `[env]`,
   `[cursor] style/blink`, `[cursor.layout-colors]` (macOS: cursor color per
   keyboard layout).

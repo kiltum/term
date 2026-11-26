@@ -15,6 +15,7 @@ import (
 	"gioui.org/op"
 	"gioui.org/op/clip"
 	"gioui.org/op/paint"
+	"gioui.org/unit"
 	"golang.org/x/image/font"
 	"golang.org/x/image/font/gofont/gomono"
 	"golang.org/x/image/font/opentype"
@@ -408,19 +409,21 @@ func nextBlink(now time.Time) time.Time {
 // --- tab bar ---------------------------------------------------------------
 
 type tabBarCache struct {
-	img      *image.RGBA
-	width    int
-	height   int
-	active   int
-	scroll   int
-	fontPx   int
-	bg       color.NRGBA
-	fg       color.NRGBA
-	activeBG color.NRGBA
-	accent   color.NRGBA
-	labels   []string
-	tabW     int
-	valid    bool
+	img         *image.RGBA
+	width       int
+	height      int
+	active      int
+	scroll      int
+	fontPx      int
+	bg          color.NRGBA
+	fg          color.NRGBA
+	activeBG    color.NRGBA
+	accent      color.NRGBA
+	delimiter   color.NRGBA
+	delimiterPx int
+	labels      []string
+	tabW        int
+	valid       bool
 }
 
 // tabFaceCache keeps the parsed tab-label font alive alongside its face.
@@ -506,11 +509,13 @@ func (st *clientState) tabBarFontPx(gtx layout.Context) int {
 }
 
 type tabStyle struct {
-	bg       color.NRGBA
-	fg       color.NRGBA
-	activeBG color.NRGBA
-	accent   color.NRGBA
-	fontPx   int
+	bg          color.NRGBA
+	fg          color.NRGBA
+	activeBG    color.NRGBA
+	accent      color.NRGBA
+	delimiter   color.NRGBA
+	delimiterPx int
+	fontPx      int
 }
 
 func (st *clientState) tabStyle() tabStyle {
@@ -533,7 +538,11 @@ func (st *clientState) tabStyle() tabStyle {
 	if c := st.opts.TabBar.Accent; c.Mode == vt.ColorRGB {
 		accent = color.NRGBA{R: c.R, G: c.G, B: c.B, A: 255}
 	}
-	return tabStyle{bg: bg, fg: fg, activeBG: activeBG, accent: accent}
+	delimiter := blend(fg, bg, 0.7)
+	if c := st.opts.TabBar.Delimiter; c.Mode == vt.ColorRGB {
+		delimiter = color.NRGBA{R: c.R, G: c.G, B: c.B, A: 255}
+	}
+	return tabStyle{bg: bg, fg: fg, activeBG: activeBG, accent: accent, delimiter: delimiter}
 }
 
 func tabLabels(tabs []*tabState) []string {
@@ -641,11 +650,13 @@ func (st *clientState) paintTabBar(gtx layout.Context) {
 	style := st.tabStyle()
 	style.fontPx = st.tabBarFontPx(gtx)
 	cache := &st.tabBar
+	style.delimiterPx = gtx.Dp(unit.Dp(st.opts.TabBar.DelimiterSize))
 	needs := !cache.valid || cache.width != width || cache.height != st.tabBarH ||
 		cache.active != st.activeTab || cache.scroll != st.tabScroll || cache.fontPx != style.fontPx ||
 		cache.tabW != st.tabW ||
 		cache.bg != style.bg || cache.fg != style.fg ||
 		cache.activeBG != style.activeBG || cache.accent != style.accent ||
+		cache.delimiter != style.delimiter || cache.delimiterPx != style.delimiterPx ||
 		!slices.Equal(cache.labels, labels)
 	if needs {
 		face := st.ensureTabFace(style.fontPx)
@@ -654,6 +665,7 @@ func (st *clientState) paintTabBar(gtx layout.Context) {
 		cache.active, cache.scroll, cache.fontPx = st.activeTab, st.tabScroll, style.fontPx
 		cache.bg, cache.fg = style.bg, style.fg
 		cache.activeBG, cache.accent = style.activeBG, style.accent
+		cache.delimiter, cache.delimiterPx = style.delimiter, style.delimiterPx
 		cache.labels = slices.Clone(labels)
 		cache.tabW = st.tabW
 		cache.valid = true
@@ -663,7 +675,8 @@ func (st *clientState) paintTabBar(gtx layout.Context) {
 }
 
 // renderTabBar draws a simple strip: one equal-width cell per tab, an accent
-// bar under the active tab and a left-aligned label.
+// bar under the active tab, vertical borders between tabs and a left-aligned
+// label.
 func renderTabBar(width, height, tabW int, labels []string, active, scroll int, face font.Face, style tabStyle) *image.RGBA {
 	if width < 1 {
 		width = 1
@@ -680,14 +693,21 @@ func renderTabBar(width, height, tabW int, labels []string, active, scroll int, 
 	if tabW <= 0 {
 		return img
 	}
+	delimW := 0
+	if style.delimiterPx > 0 {
+		delimW = min(style.delimiterPx, max(1, tabW/2))
+	}
 	pad := max(6, height/4)
+	if delimW > 0 {
+		pad = max(pad, delimW/2+2)
+	}
 	bounds := img.Bounds()
 	paintRect := func(r image.Rectangle, c color.NRGBA) {
 		if r = r.Intersect(bounds); !r.Empty() {
 			draw.Draw(img, r, image.NewUniform(c), image.Point{}, draw.Src)
 		}
 	}
-	for i, label := range labels {
+	for i := range labels {
 		x := i*tabW - scroll
 		if x >= width {
 			break
@@ -701,10 +721,34 @@ func renderTabBar(width, height, tabW int, labels []string, active, scroll int, 
 			bar := max(2, height/13)
 			paintRect(image.Rect(x, height-bar, end, height), style.accent)
 		}
-		if i > 0 {
-			paintRect(image.Rect(x, 0, x+1, height), style.bg)
+	}
+	// One border at every tab edge. Centering it on the boundary gives each
+	// tab a visible left and right edge without doubling the shared line.
+	if delimW > 0 {
+		for i := 0; i <= len(labels); i++ {
+			x := i*tabW - scroll
+			if x-delimW/2 >= width {
+				break
+			}
+			left := x - delimW/2
+			if i == 0 {
+				left = x
+			} else if i == len(labels) {
+				left = x - delimW
+			}
+			paintRect(image.Rect(left, 0, left+delimW, height), style.delimiter)
 		}
-		if face == nil {
+	}
+	if face == nil {
+		return img
+	}
+	for i, label := range labels {
+		x := i*tabW - scroll
+		if x >= width {
+			break
+		}
+		end := min(x+tabW, width)
+		if end <= 0 {
 			continue
 		}
 		labelColor := style.fg

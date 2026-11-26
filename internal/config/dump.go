@@ -188,6 +188,8 @@ func dumpFor(c Config, path string, explicit bool) string {
 	value(&b, c.TabBar.Width != defaults.TabBar.Width, "width = %s", quote(c.TabBar.Width))
 	b.WriteString("# Maximum tab width in dp. 0 uses the mode's default cap.\n")
 	value(&b, c.TabBar.MaxWidth != defaults.TabBar.MaxWidth, "max-width = %d", c.TabBar.MaxWidth)
+	b.WriteString("# Vertical border between tabs in dp. 0 hides the borders.\n")
+	value(&b, c.TabBar.DelimiterSize != defaults.TabBar.DelimiterSize, "delimiter-size = %d", c.TabBar.DelimiterSize)
 	b.WriteString("\n")
 
 	b.WriteString("[tabbar.colors]\n")
@@ -200,6 +202,8 @@ func dumpFor(c Config, path string, explicit bool) string {
 		"active-background = %s", quote(c.TabBar.Colors.ActiveBackground))
 	value(&b, c.TabBar.Colors.Accent != defaults.TabBar.Colors.Accent,
 		"accent = %s", quote(c.TabBar.Colors.Accent))
+	value(&b, c.TabBar.Colors.Delimiter != defaults.TabBar.Colors.Delimiter,
+		"delimiter = %s", quote(c.TabBar.Colors.Delimiter))
 	b.WriteString("\n")
 
 	b.WriteString("[shell]\n")

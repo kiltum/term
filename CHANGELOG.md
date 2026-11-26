@@ -4,6 +4,32 @@ All notable changes are recorded here. The project follows
 [Semantic Versioning](https://semver.org/): `MAJOR.MINOR.PATCH`, with release
 candidates tagged `-rc.N`.
 
+## [1.1.7] - 2026-11-26
+
+### Added
+
+- `[tabbar] delimiter-size` (dp; default 1) and `[tabbar.colors] delimiter`
+  draw a configurable vertical border on both edges of every tab, so inactive
+  tabs are visually separated. An empty color derives a subtle contrast from
+  the tab foreground and background; size 0 hides the borders.
+
+### Changed
+
+- A plain `term` launch no longer opens the session picker when every live
+  session is already attached; it creates a new session. The picker still
+  appears when at least one session is free, and an explicit `term attach`
+  with no id still opens it; `term attach <id>` joins one directly.
+
+### Fixed
+
+- A viewport scrolled back while output continues no longer blanks rows.
+  Plain scrollback growth no longer forces a full repaint of rows that had not
+  been fetched as history, newly scrolled-off live rows are kept in the
+  client's cache, and cached pages shift with evictions instead of being
+  dropped.
+- New output in a scrolled-back viewport no longer leaves unpainted gaps that
+  remained until the viewport was moved again.
+
 ## [1.1.6] - 2026-11-25
 
 ### Added

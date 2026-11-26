@@ -663,18 +663,28 @@ func (st *clientState) ensureHistory(p *paneState) {
 	if first < 0 {
 		first = 0
 	}
-	if p.mirror.ScrollbackRow(first) != nil {
+	rows := max(1, p.rows)
+	// Output turns formerly live rows into history. They are not in the
+	// fetched-page cache yet, so look for the first missing row anywhere in the
+	// visible history, not just at the top.
+	firstMissing := -1
+	for doc := first; doc < sb && doc < first+rows; doc++ {
+		if p.mirror.ScrollbackRow(doc) == nil {
+			firstMissing = doc
+			break
+		}
+	}
+	if firstMissing < 0 {
 		p.historyRequested = historyNone
 		return
 	}
-	if p.historyRequested == first {
+	if p.historyRequested != historyNone && firstMissing >= p.historyRequested && firstMissing < p.historyRequested+rows {
 		return
 	}
-	p.historyRequested = first
-	rows := max(1, p.rows)
+	p.historyRequested = firstMissing
 	st.send(&protocol.PaneScrollRequest{
 		PaneID:      p.id,
-		FirstDocRow: uint64(first),
+		FirstDocRow: uint64(firstMissing),
 		MaxRows:     uint32(rows),
 	})
 }

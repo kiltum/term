@@ -132,3 +132,44 @@ func TestMirrorResetAndSources(t *testing.T) {
 		t.Fatalf("search source = %+v", src)
 	}
 }
+
+func TestPreserveHistoryCopiesLiveRows(t *testing.T) {
+	m := NewMirror(2, 2)
+	m.SetVisible(0, [][]vt.Cell{{{Rune: 'a', Width: 1}}, {{Rune: 'b', Width: 1}}}, []bool{false, false})
+	m.PreserveHistory(0, 1, 1, 1, 2)
+	m.SetScrollback(1)
+	got := m.ScrollbackRow(0)
+	if len(got) != 1 || got[0].Rune != 'a' {
+		t.Fatalf("new scrollback row = %+v, want the old live top row", got)
+	}
+}
+
+func TestPreserveHistoryShiftsCachedPages(t *testing.T) {
+	m := NewMirror(2, 2)
+	m.SetScrollback(10)
+	m.SetHistory(5, [][]vt.Cell{{{Rune: 'x', Width: 1}}}, []bool{false})
+	m.SetVisible(10, [][]vt.Cell{{{Rune: 'a', Width: 1}}, {{Rune: 'b', Width: 1}}}, []bool{false, false})
+
+	m.PreserveHistory(10, 11, 10, 1, 2) // one push, one eviction
+	if got := m.ScrollbackRow(4); len(got) != 1 || got[0].Rune != 'x' {
+		t.Fatalf("shifted page = %+v, want doc 4", got)
+	}
+	if got := m.ScrollbackRow(9); len(got) != 1 || got[0].Rune != 'a' {
+		t.Fatalf("new page = %+v, want the old live top row at doc 9", got)
+	}
+	if m.ScrollbackRow(5) != nil {
+		t.Fatal("old page index survived the shift")
+	}
+}
+
+func TestPreserveHistoryShiftsOnLimitReduction(t *testing.T) {
+	m := NewMirror(2, 2)
+	m.SetScrollback(10)
+	m.SetHistory(5, [][]vt.Cell{{{Rune: 'x', Width: 1}}}, []bool{false})
+
+	m.PreserveHistory(10, 10, 8, 0, 2) // retained limit shrank, no pushes
+	m.SetScrollback(8)
+	if got := m.ScrollbackRow(3); len(got) != 1 || got[0].Rune != 'x' {
+		t.Fatalf("page after limit reduction = %+v, want doc 3", got)
+	}
+}

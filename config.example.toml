@@ -94,6 +94,8 @@
 # width = "fit"
 # Maximum tab width in dp. 0 uses the mode's default cap.
 # max-width = 0
+# Vertical border between tabs in dp. 0 hides the borders.
+# delimiter-size = 1
 
 [tabbar.colors]
 # Empty values follow the terminal theme and selection accent.
@@ -101,6 +103,7 @@
 # background = ""
 # active-background = ""
 # accent = ""
+# delimiter = ""
 
 [shell]
 # Shell executable. Empty uses $SHELL (or /bin/sh). The -e flag

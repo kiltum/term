@@ -64,6 +64,10 @@ type Options struct {
 	// Destroy removes the attached session when the window closes or the
 	// view is replaced. It needs an explicit session id.
 	Destroy bool
+	// Picker forces the session chooser when several sessions exist, even if
+	// every one is attached. `term attach` sets it; a plain launch creates a
+	// session when no free one is available.
+	Picker bool
 	// Remote marks a client attached to a core on another machine. OSC 7
 	// paths are then interpreted by that core, so any reported host is usable.
 	Remote bool
@@ -101,7 +105,7 @@ func Run(opts Options) error {
 		return errors.New("clientui: --read-only needs a session id")
 	}
 	m := &windowManager{
-		connect: connect, ui: uio, readOnly: opts.ReadOnly,
+		connect: connect, ui: uio, readOnly: opts.ReadOnly, pickerOnLaunch: opts.Picker,
 		remote: opts.Remote, connectTarget: opts.ConnectTarget, corePath: opts.CorePath,
 		done: make(chan struct{}), reloadConfig: opts.ReloadConfig,
 	}
@@ -182,10 +186,11 @@ func Run(opts Options) error {
 // core client with its own connection and session, exactly like a separate
 // process, but they share one AppKit application.
 type windowManager struct {
-	connect  connectFunc
-	ui       presentation.Options
-	readOnly bool
-	remote   bool
+	connect        connectFunc
+	ui             presentation.Options
+	readOnly       bool
+	pickerOnLaunch bool
+	remote         bool
 	// localConnect dials this machine's core; nil for a remote-only window.
 	localConnect connectFunc
 	// connectTarget builds connectors for in-window attach targets.
@@ -245,7 +250,7 @@ func (m *windowManager) openInitial() error {
 		return err
 	}
 	sessions := conn.HelloOK().Sessions
-	if len(sessions) >= 2 {
+	if showSessionPicker(sessions, m.pickerOnLaunch) {
 		meta, _ := fetchSessionMeta(conn, pickerPreviewCols, pickerPreviewRows)
 		programs, _ := fetchSessionProgram(conn)
 		_ = conn.Close()
@@ -259,6 +264,24 @@ func (m *windowManager) openInitial() error {
 	}
 	m.startAttached(conn, ui, attached, pending)
 	return nil
+}
+
+// showSessionPicker reports whether a plain launch should offer the chooser.
+// Several sessions with no free slot means the user asked for a new terminal,
+// not a manager of already-open ones; that path creates a session instead.
+func showSessionPicker(sessions []protocol.SessionSummary, force bool) bool {
+	if len(sessions) < 2 {
+		return false
+	}
+	if force {
+		return true
+	}
+	for _, s := range sessions {
+		if s.Controllers == 0 {
+			return true
+		}
+	}
+	return false
 }
 
 // startAttached installs the connection as a window. It takes ownership of

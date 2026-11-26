@@ -124,11 +124,14 @@ type TabBarOptions struct {
 	WidthMode string
 	// MaxWidth caps one tab in dp; zero uses the mode's default.
 	MaxWidth unit.Dp
+	// DelimiterSize is the vertical tab border width in dp; zero hides it.
+	DelimiterSize unit.Dp
 	// Colors override the tab strip; the zero value follows the theme.
 	Foreground       vt.Color
 	Background       vt.Color
 	ActiveBackground vt.Color
 	Accent           vt.Color
+	Delimiter        vt.Color
 }
 
 // Background is a decoded window background image.

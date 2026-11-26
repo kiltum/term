@@ -182,6 +182,67 @@ func (m *Mirror) SetWrapped(y int, wrapped bool) {
 	}
 }
 
+// PreserveHistory keeps the scrollback cache valid across a frame whose
+// scrollback counters grew. Call it before applying that frame, while the old
+// visible grid is still current. Cached pages shift left by the number of
+// evicted rows, and the live rows that just moved into scrollback are copied
+// into the cache so a scrolled-back repaint does not show blanks.
+func (m *Mirror) PreserveHistory(oldTotal, newTotal uint64, newRetained, oldOffset, rows int) {
+	if newRetained < 0 {
+		return
+	}
+	if newTotal < oldTotal {
+		// The document was cleared or reset; no cached page names these rows.
+		clear(m.history)
+		clear(m.historyWrap)
+		return
+	}
+	delta := int(newTotal - oldTotal)
+	evicted := m.scrollback + delta - newRetained
+	if evicted > 0 {
+		m.shiftHistory(evicted, newRetained)
+	}
+	if delta == 0 {
+		return
+	}
+	// Only the live rows that were inside the anchored viewport need to be
+	// cached; once the viewport is a full screen above the live grid, new
+	// output is below it and can be fetched on demand.
+	if oldOffset <= 0 {
+		return
+	}
+	count := min(delta, len(m.visible), rows-oldOffset)
+	if count <= 0 || delta > newRetained {
+		return
+	}
+	first := newRetained - delta
+	for i := 0; i < count; i++ {
+		doc := first + i
+		if doc < 0 || doc >= newRetained {
+			continue
+		}
+		m.history[doc] = append([]vt.Cell(nil), m.visible[i]...)
+		if i < len(m.visibleWrap) {
+			m.historyWrap[doc] = m.visibleWrap[i]
+		}
+	}
+}
+
+func (m *Mirror) shiftHistory(evicted, retained int) {
+	history := make(map[int][]vt.Cell, len(m.history))
+	wrapped := make(map[int]bool, len(m.historyWrap))
+	for doc, cells := range m.history {
+		next := doc - evicted
+		if next < 0 || next >= retained {
+			continue
+		}
+		history[next] = cells
+		wrapped[next] = m.historyWrap[doc]
+	}
+	m.history = history
+	m.historyWrap = wrapped
+}
+
 // SetHistory installs a copied scrollback page. first is the absolute document
 // row of rows[0]. Pages may arrive in any order.
 func (m *Mirror) SetHistory(first int, rows [][]vt.Cell, wrapped []bool) {
@@ -195,13 +256,6 @@ func (m *Mirror) SetHistory(first int, rows [][]vt.Cell, wrapped []bool) {
 			m.historyWrap[doc] = wrapped[i]
 		}
 	}
-}
-
-// ClearHistory forgets every cached scrollback page. Evictions shift document
-// row indices, so callers drop the cache rather than keep rows at stale keys.
-func (m *Mirror) ClearHistory() {
-	clear(m.history)
-	clear(m.historyWrap)
 }
 
 // AddClusters merges decoded grapheme-cluster strings into the mirror. The

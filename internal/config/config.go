@@ -104,6 +104,9 @@ type TabBar struct {
 	// MaxWidth is the maximum tab width in dp. Zero uses the mode's default;
 	// "fit" uses the height-derived cap.
 	MaxWidth int `toml:"max-width"`
+	// DelimiterSize is the width of the vertical border between tabs in dp.
+	// Zero hides the borders.
+	DelimiterSize int `toml:"delimiter-size"`
 	// Colors overrides the tab strip colors.
 	Colors TabBarColors `toml:"colors"`
 }
@@ -115,6 +118,9 @@ type TabBarColors struct {
 	Background       string `toml:"background"`
 	ActiveBackground string `toml:"active-background"`
 	Accent           string `toml:"accent"`
+	// Delimiter is the vertical border color between tabs. Empty derives it
+	// from the foreground and background.
+	Delimiter string `toml:"delimiter"`
 }
 
 // Shell selects the program started in the terminal.
@@ -298,7 +304,7 @@ func Default() Config {
 			Selection:  "#3b82f6",
 			Palette:    palette,
 		},
-		TabBar: TabBar{Width: "fit"},
+		TabBar: TabBar{Width: "fit", DelimiterSize: 1},
 		Cursor: Cursor{Style: DefaultCursorStyle, Blink: false},
 		Clipboard: Clipboard{
 			OSC52: policy.PolicyAsk,
@@ -881,6 +887,9 @@ func (c Config) Validate() error {
 	if c.TabBar.MaxWidth < 0 || c.TabBar.MaxWidth > 4096 {
 		return fmt.Errorf("config: tabbar.max-width must be 0..4096 dp, got %d", c.TabBar.MaxWidth)
 	}
+	if c.TabBar.DelimiterSize < 0 || c.TabBar.DelimiterSize > 32 {
+		return fmt.Errorf("config: tabbar.delimiter-size must be 0..32 dp, got %d", c.TabBar.DelimiterSize)
+	}
 	if c.TabBar.FontIndex < 0 || c.TabBar.FontIndex > 1000 {
 		return fmt.Errorf("config: tabbar.font-index must be between 0 and 1000, got %d", c.TabBar.FontIndex)
 	}
@@ -1033,6 +1042,7 @@ func (c Config) Validate() error {
 		{"tabbar.colors.background", c.TabBar.Colors.Background},
 		{"tabbar.colors.active-background", c.TabBar.Colors.ActiveBackground},
 		{"tabbar.colors.accent", c.TabBar.Colors.Accent},
+		{"tabbar.colors.delimiter", c.TabBar.Colors.Delimiter},
 	} {
 		if strings.HasPrefix(spec.name, "tabbar.") && spec.value == "" {
 			continue
