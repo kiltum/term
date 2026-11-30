@@ -366,7 +366,14 @@ func Text(start, end Point, mode Mode, line func(absRow int) []vt.Cell, cellText
 				to = end.Col
 			}
 		}
-		b.WriteString(strings.TrimRight(extract(cells, from, to, cellText), " "))
+		text := extract(cells, from, to, cellText)
+		// Spaces at the end of a soft-wrapped row are inside the logical line;
+		// trimming them joins words across the wrap boundary. Only hard line
+		// ends and the end of the selection drop trailing blanks.
+		if row == end.Row || !wrapped(row) {
+			text = strings.TrimRight(text, " ")
+		}
+		b.WriteString(text)
 		if row < end.Row && !wrapped(row) {
 			b.WriteByte('\n')
 		}

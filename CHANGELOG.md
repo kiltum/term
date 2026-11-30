@@ -4,6 +4,15 @@ All notable changes are recorded here. The project follows
 [Semantic Versioning](https://semver.org/): `MAJOR.MINOR.PATCH`, with release
 candidates tagged `-rc.N`.
 
+## [1.1.8] - 2026-11-30
+
+### Fixed
+
+- Copying a selection across a soft-wrapped line no longer trims spaces at the
+  wrap boundary, so text such as `12 34  56 78` pastes with the spaces that
+  were displayed instead of joining into `12 3456 78`. Trailing blanks are
+  still removed at hard line ends and at the end of the selection.
+
 ## [1.1.7] - 2026-11-26
 
 ### Added

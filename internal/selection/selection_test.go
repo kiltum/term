@@ -601,3 +601,16 @@ func TestShiftMovesAnchorAndFocus(t *testing.T) {
 		t.Fatal("zero shift cleared the selection")
 	}
 }
+
+func TestTextKeepsSpacesAtWrapBoundary(t *testing.T) {
+	d := newDoc("12 34  ", "56 78")
+	d.wrapped[0] = true
+	if got, want := d.text(Point{0, 0}, Point{1, 5}, Char), "12 34  56 78"; got != want {
+		t.Fatalf("wrapped spaces = %q, want %q", got, want)
+	}
+
+	// A selection that ends on the first visual row still trims its tail.
+	if got, want := d.text(Point{0, 0}, Point{0, 6}, Char), "12 34"; got != want {
+		t.Fatalf("final wrapped row = %q, want %q", got, want)
+	}
+}
