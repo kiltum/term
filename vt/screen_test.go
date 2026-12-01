@@ -1,6 +1,7 @@
 package vt
 
 import (
+	"strings"
 	"testing"
 )
 
@@ -433,33 +434,44 @@ func TestResizeReflowWiden(t *testing.T) {
 	}
 }
 
-// TestResizeUnwrappedTruncates checks that a single line is not reflowed: it is
-// truncated or padded just like before.
-func TestResizeUnwrappedTruncates(t *testing.T) {
+// TestResizeUnwrappedLongLineWrapsInsteadOfTruncating pins the no-loss rule:
+// a hard line that no longer fits wraps rather than losing cells, and widening
+// joins it back into one row.
+func TestResizeUnwrappedLongLineWrapsInsteadOfTruncating(t *testing.T) {
 	tm := newTerm(10, 2)
 	tm.write("abcdef")
 	tm.s.Resize(3, 2)
 
-	if got := tm.line(0); got != "abc" {
-		t.Fatalf("row 0 = %q, want truncation to %q", got, "abc")
+	var all strings.Builder
+	for i := 0; i < tm.s.ScrollbackLen(); i++ {
+		all.WriteString(tm.scrollLine(i))
 	}
-	if tm.s.RowWrapped(0) {
-		t.Fatal("truncated line must not be wrapped")
+	for y := 0; y < 2; y++ {
+		all.WriteString(tm.line(y))
 	}
-	if got := tm.line(1); got != "" {
-		t.Fatalf("row 1 = %q, want blank", got)
-	}
-	if c := tm.s.Cursor(); c.X != 2 || c.Y != 0 {
-		t.Fatalf("cursor = %+v, want x=2 y=0", c)
+	if !strings.Contains(all.String(), "abcdef") {
+		t.Fatalf("shrink lost text: %q", all.String())
 	}
 
-	// Widening pads without changing the cells.
-	tm.s.Resize(8, 2)
-	if got := tm.line(0); got != "abc" {
-		t.Fatalf("after widening row 0 = %q", got)
+	tm.s.Resize(10, 2)
+	if got := tm.line(0); got != "abcdef" {
+		t.Fatalf("after widening row 0 = %q, want %q", got, "abcdef")
 	}
-	if got := len(tm.s.Row(0)); got != 8 {
-		t.Fatalf("row width = %d, want 8", got)
+	if tm.s.RowWrapped(0) {
+		t.Fatal("widened line must not stay wrapped")
+	}
+}
+
+func TestResizeUnwrappedLineThatFitsIsPadded(t *testing.T) {
+	tm := newTerm(10, 2)
+	tm.write("abc")
+	tm.s.Resize(3, 2)
+	if got := tm.line(0); got != "abc" || tm.s.RowWrapped(0) {
+		t.Fatalf("fitting line = %q wrapped=%t", got, tm.s.RowWrapped(0))
+	}
+	tm.s.Resize(8, 2)
+	if got := tm.line(0); got != "abc" || len(tm.s.Row(0)) != 8 {
+		t.Fatalf("after widening = %q width=%d", got, len(tm.s.Row(0)))
 	}
 }
 
@@ -1397,5 +1409,23 @@ func TestShellIntegrationAccessors(t *testing.T) {
 	}
 	if got := tm.s.ScrollbackExitCode(0); got != -1 {
 		t.Fatalf("empty scrollback exit = %d, want -1", got)
+	}
+}
+
+func TestResizeStyledPaddingDoesNotWrap(t *testing.T) {
+	tm := newTerm(20, 3)
+	// A whole-line background is common in colored listings. The spaces are
+	// invisible padding, not content that should produce another row.
+	tm.write("\x1b[41mname" + strings.Repeat(" ", 16) + "\x1b[0m\n")
+	tm.s.Resize(10, 3)
+
+	if got := tm.line(0); got != "name" {
+		t.Fatalf("row 0 = %q, want %q", got, "name")
+	}
+	if tm.s.RowWrapped(0) {
+		t.Fatal("styled padding created a wrapped continuation row")
+	}
+	if got := tm.line(1); got != "" {
+		t.Fatalf("row 1 = %q, want blank", got)
 	}
 }

@@ -900,9 +900,10 @@ func (s *Screen) clearAltScreen() {
 
 // Resize changes the visible grid. A width change reflows the primary screen
 // and its scrollback: soft-wrapped runs (lines joined by Line.Wrapped) become
-// logical lines that are rewrapped at the new width, while unwrapped lines are
-// truncated or padded. A height-only change keeps the old truncate/pad
-// behavior because the wraps cannot change.
+// logical lines that are rewrapped at the new width. An unwrapped line that
+// still fits is padded or truncated; one with content beyond the new width is
+// wrapped instead of cut, so widening restores it. A height-only change keeps
+// the old truncate/pad behavior because the wraps cannot change.
 //
 // The alternate screen is never reflowed. It has no scrollback (see
 // docs/ARCHITECTURE.md), applications repaint it after SIGWINCH, and xterm

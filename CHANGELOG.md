@@ -4,6 +4,24 @@ All notable changes are recorded here. The project follows
 [Semantic Versioning](https://semver.org/): `MAJOR.MINOR.PATCH`, with release
 candidates tagged `-rc.N`.
 
+## [1.1.9] - 2026-12-01
+
+### Added
+
+- Dragging a selection above or below a pane auto-scrolls the viewport while
+  the button is held, extending the selection continuously. The scroll speed
+  grows with the distance from the edge, and the top and bottom rows act as
+  drop zones so the window edge does not stop the drag.
+
+### Fixed
+
+- Shrinking the window no longer truncates and permanently loses an unwrapped
+  line whose content is wider than the new grid. Such a line wraps like a
+  soft-wrapped run, and widening the window joins it back together.
+- Wrapping a hard line now uses its visible glyphs only. Colored or otherwise
+  styled trailing padding no longer becomes an extra blank row under every
+  line when the window narrows.
+
 ## [1.1.8] - 2026-11-30
 
 ### Fixed

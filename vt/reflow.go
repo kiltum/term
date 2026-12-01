@@ -73,8 +73,18 @@ func (s *Screen) reflowPrimary(cols, rows int, live, saved reflowCursor, extra [
 		end := i
 		i = end + 1
 
+		// A hard line reflows based on what it actually draws. Attribute-only
+		// padding (colored spaces filling the old width) is not content; counting
+		// it would turn every padded line into extra blank continuation rows.
+		hardLimit := -1
 		if start == end {
-			// Not part of a soft-wrapped run: truncate or pad in place.
+			hardLimit = reflowVisualLen(all[start])
+		}
+		if start == end && hardLimit <= cols {
+			// A hard line that still fits is padded or truncated in place.
+			// One whose cells no longer fit falls through to the rewrap path:
+			// truncating would silently destroy text that the user can still
+			// see at the old width.
 			cells := resizeCells(all[start].Cells, cols, blank)
 			fixWideLine(cells, blank)
 			if cursorAbs == start {
@@ -192,6 +202,9 @@ func (s *Screen) reflowPrimary(cols, rows int, live, saved reflowCursor, extra [
 		// when a remapped position sits in the padding so its logical
 		// position survives; content after the positions always wins.
 		trimmed := reflowTrimBlanks(run)
+		if hardLimit >= 0 && hardLimit < trimmed {
+			trimmed = hardLimit
+		}
 		maxOff := -1
 		for k := range anchors {
 			maxOff = max(maxOff, anchors[k].off)
@@ -338,6 +351,22 @@ func (s *Screen) reflowPrimary(cols, rows int, live, saved reflowCursor, extra [
 // reflowTrimBlanks returns the length of a logical line made of consecutive
 // source lines after dropping its trailing unstyled blanks. Colored blanks and
 // blanks inside hyperlinks are content and are preserved.
+// reflowVisualLen returns the cell count up to the last cell that draws a
+// glyph. Trailing spaces are padding even when they carry color, underline or
+// other attributes; only a non-space cluster is visible content.
+func reflowVisualLen(line Line) int {
+	for i := len(line.Cells) - 1; i >= 0; i-- {
+		c := line.Cells[i]
+		if c.Width == 0 {
+			continue
+		}
+		if c.Rune != ' ' || c.Cluster != 0 {
+			return i + 1
+		}
+	}
+	return 0
+}
+
 func reflowTrimBlanks(lines []Line) int {
 	n := 0
 	for _, line := range lines {

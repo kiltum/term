@@ -601,6 +601,10 @@ type clientState struct {
 	sessionClosed bool
 	failed        bool
 	lastMouse     input.MouseButton
+	// Selection auto-scroll while dragging outside a pane.
+	selAutoDir  int
+	selAutoPos  image.Point
+	selAutoNext time.Time
 
 	// bellFlashStart marks an active visual-bell flash. Zero means idle.
 	bellFlashStart time.Time

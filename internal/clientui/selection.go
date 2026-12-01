@@ -11,6 +11,7 @@ import (
 
 	"gioui.org/io/clipboard"
 	"gioui.org/layout"
+	"gioui.org/op"
 
 	"github.com/kiltum/term/internal/platform"
 	"github.com/kiltum/term/internal/policy"
@@ -18,7 +19,14 @@ import (
 	"github.com/kiltum/term/vt"
 )
 
-const maxPasteSize = 256 << 20
+const (
+	maxPasteSize = 256 << 20
+	// selectionScrollInterval paces auto-scroll while a drag is held beyond
+	// the pane. One step moves at least one row, more when the pointer is
+	// farther outside.
+	selectionScrollInterval = 40 * time.Millisecond
+	selectionScrollMaxLines = 10
+)
 
 // docPoint maps a pane-local pixel position to an absolute document cell.
 func (p *paneState) docPoint(pt image.Point) selection.Point {
@@ -27,19 +35,25 @@ func (p *paneState) docPoint(pt image.Point) selection.Point {
 	x := pt.X - p.rect.Min.X
 	y := pt.Y - p.rect.Min.Y
 	col := x / cw
-	row := (p.mirror.ScrollbackLen() - p.scrollOffset) + y/ch
 	cols, rows := p.mirror.Size()
+	top := p.mirror.ScrollbackLen() - p.scrollOffset
+	if top < 0 {
+		top = 0
+	}
+	row := top + y/ch
 	if col < 0 {
 		col = 0
 	}
 	if col >= cols {
 		col = cols - 1
 	}
-	if row < 0 {
-		row = 0
+	// A drag outside the pane extends to the edge of what is visible, not to
+	// the start or end of the whole document. Auto-scroll moves that edge.
+	if row < top {
+		row = top
 	}
-	if row >= p.mirror.ScrollbackLen()+rows {
-		row = p.mirror.ScrollbackLen() + rows - 1
+	if maxRow := top + rows - 1; row > maxRow {
+		row = maxRow
 	}
 	return selection.Point{Row: row, Col: col}
 }
@@ -78,6 +92,7 @@ func (st *clientState) beginSelection(gtx layout.Context, p *paneState, pt image
 	p.selSelecting = true
 	p.selMoved = false
 	p.damage.Full = true
+	st.stopSelectionScroll()
 	_ = gtx
 }
 
@@ -91,6 +106,87 @@ func (st *clientState) extendSelection(p *paneState, pt image.Point) {
 	p.damage.Full = true
 }
 
+// selectionAutoScroll returns the viewport direction and line count for a
+// pointer outside the pane. Positive direction scrolls toward older content.
+func selectionAutoScroll(p *paneState, pt image.Point) (dir, lines int) {
+	if p == nil {
+		return 0, 0
+	}
+	// Include the first/last row so dragging to the window edge works even
+	// when the pointer cannot leave the window.
+	edge := max(1, p.cellH)
+	switch {
+	case pt.Y < p.rect.Min.Y+edge:
+		dir = 1
+		if d := p.rect.Min.Y - pt.Y; d > 0 {
+			lines = 1 + d/edge
+		} else {
+			lines = 1
+		}
+	case pt.Y >= p.rect.Max.Y-edge:
+		dir = -1
+		if d := pt.Y - p.rect.Max.Y; d > 0 {
+			lines = 1 + d/edge
+		} else {
+			lines = 1
+		}
+	default:
+		return 0, 0
+	}
+	return dir, min(lines, selectionScrollMaxLines)
+}
+
+func (st *clientState) stopSelectionScroll() {
+	st.selAutoDir = 0
+	st.selAutoNext = time.Time{}
+}
+
+// updateSelectionScroll records where the drag is and whether it asks the
+// viewport to follow.
+func (st *clientState) updateSelectionScroll(gtx layout.Context, p *paneState, pt image.Point) {
+	st.selAutoPos = pt
+	dir, _ := selectionAutoScroll(p, pt)
+	if dir == 0 {
+		st.stopSelectionScroll()
+		return
+	}
+	if dir != st.selAutoDir {
+		st.selAutoNext = gtx.Now
+	}
+	st.selAutoDir = dir
+}
+
+// pollSelectionScroll advances a held drag that is outside the pane. It runs
+// on the event loop once per frame and asks for another frame while active.
+func (st *clientState) pollSelectionScroll(gtx layout.Context) {
+	p := st.selPane
+	if p == nil || !p.selSelecting {
+		st.stopSelectionScroll()
+		return
+	}
+	if st.selAutoDir == 0 {
+		return
+	}
+	if !gtx.Now.Before(st.selAutoNext) {
+		dir, lines := selectionAutoScroll(p, st.selAutoPos)
+		if dir == 0 {
+			st.stopSelectionScroll()
+			return
+		}
+		st.selAutoDir = dir
+		before := p.scrollOffset
+		st.scrollPane(p, dir*lines)
+		st.extendSelection(p, st.selAutoPos)
+		if p.scrollOffset == before {
+			// The document ends here. Stay put until the pointer moves again.
+			st.stopSelectionScroll()
+			return
+		}
+		st.selAutoNext = gtx.Now.Add(selectionScrollInterval)
+	}
+	gtx.Execute(op.InvalidateCmd{At: st.selAutoNext})
+}
+
 // finishSelection ends a drag. A plain click clears the selection; an opted-in
 // copy-on-select copies it.
 func (st *clientState) finishSelection(gtx layout.Context) {
@@ -102,6 +198,7 @@ func (st *clientState) finishSelection(gtx layout.Context) {
 		p.sel.Clear()
 	}
 	p.selSelecting = false
+	st.stopSelectionScroll()
 	p.damage.Full = true
 	if st.opts.CopyOnSelect {
 		st.copySelection(gtx)
@@ -112,6 +209,7 @@ func (st *clientState) finishSelection(gtx layout.Context) {
 func (st *clientState) cancelSelection() {
 	if p := st.selPane; p != nil {
 		p.selSelecting = false
+		st.stopSelectionScroll()
 		p.damage.Full = true
 	}
 }

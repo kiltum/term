@@ -500,6 +500,9 @@ func (st *clientState) handlePointer(gtx layout.Context, ev pointer.Event) {
 		case pointer.Drag, pointer.Move:
 			if ev.Buttons.Contain(pointer.ButtonPrimary) {
 				st.extendSelection(p, pt)
+				st.updateSelectionScroll(gtx, p, pt)
+			} else {
+				st.stopSelectionScroll()
 			}
 			return
 		case pointer.Release, pointer.Cancel:

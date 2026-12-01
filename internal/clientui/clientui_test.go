@@ -970,6 +970,14 @@ func TestDocPointAndSelectionText(t *testing.T) {
 	if got := p.docPoint(image.Pt(25, 35)); got != (selection.Point{Row: 6, Col: 1}) {
 		t.Fatalf("docPoint cell = %+v", got)
 	}
+	p.scrollOffset = 3
+	if got := p.docPoint(image.Pt(10, 5)); got != (selection.Point{Row: 2, Col: 0}) {
+		t.Fatalf("scrolled docPoint above = %+v", got)
+	}
+	if got := p.docPoint(image.Pt(10, 500)); got != (selection.Point{Row: 11, Col: 0}) {
+		t.Fatalf("scrolled docPoint below = %+v", got)
+	}
+	p.scrollOffset = 0
 	p.sel.Start(st.selectionSource(p), selection.Char, selection.Point{Row: 5, Col: 0})
 	p.sel.Extend(st.selectionSource(p), selection.Point{Row: 5, Col: 1})
 	if got := selection.Text(p.sel.Range.Anchor, p.sel.Range.Focus, p.sel.Mode, p.mirror.DocumentRow, p.mirror.CellText, p.mirror.Wrapped); got != "ab" {
@@ -1961,5 +1969,52 @@ func TestShowSessionPicker(t *testing.T) {
 	}
 	if !showSessionPicker(allAttached, true) {
 		t.Fatal("an explicit attach should still offer the picker")
+	}
+}
+
+func TestSelectionAutoScrollDirection(t *testing.T) {
+	p := &paneState{rect: image.Rect(10, 20, 110, 120)}
+	p.cellH = 10
+	if dir, lines := selectionAutoScroll(p, image.Pt(50, 50)); dir != 0 || lines != 0 {
+		t.Fatalf("inside = %d,%d", dir, lines)
+	}
+	if dir, lines := selectionAutoScroll(p, image.Pt(50, 5)); dir != 1 || lines != 2 {
+		t.Fatalf("above = %d,%d", dir, lines)
+	}
+	if dir, lines := selectionAutoScroll(p, image.Pt(50, 145)); dir != -1 || lines != 3 {
+		t.Fatalf("below = %d,%d", dir, lines)
+	}
+	if dir, lines := selectionAutoScroll(p, image.Pt(50, 115)); dir != -1 || lines != 1 {
+		t.Fatalf("bottom edge = %d,%d", dir, lines)
+	}
+}
+
+func TestSelectionAutoScrollAdvancesViewport(t *testing.T) {
+	fake := &fakeConn{}
+	st := newClientState(fake, presentation.Options{})
+	st.applyTopology(sampleTabs()[:1], 10)
+	p := st.activePane()
+	p.rect = image.Rect(0, 0, 100, 100)
+	p.cellW, p.cellH = 10, 10
+	p.rows = 10
+	p.mirror.SetScrollback(20)
+	p.mirror.SetScrollbackTotal(20)
+	p.scrollOffset = 5
+	p.sel.Start(st.selectionSource(p), selection.Char, p.docPoint(image.Pt(1, 1)))
+	p.selSelecting = true
+	st.selPane = p
+	st.selAutoPos = image.Pt(50, 130) // below the pane
+	st.selAutoDir = -1
+	st.selAutoNext = time.Time{}
+
+	st.pollSelectionScroll(layout.Context{Now: time.Now(), Ops: new(op.Ops)})
+	if p.scrollOffset != 1 {
+		t.Fatalf("scrollOffset = %d, want 1", p.scrollOffset)
+	}
+	if got := p.sel.Range.Focus.Row; got <= p.sel.Range.Anchor.Row {
+		t.Fatalf("selection focus = %d, anchor = %d", got, p.sel.Range.Anchor.Row)
+	}
+	if st.selAutoDir != -1 || st.selAutoNext.IsZero() {
+		t.Fatalf("auto scroll state = dir %d next %v", st.selAutoDir, st.selAutoNext)
 	}
 }

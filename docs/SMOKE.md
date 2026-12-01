@@ -114,6 +114,11 @@ in `vt`, `internal/*` and esctest2; this file is the interactive layer.
       held-out wheel scrolling do not move it.
 - [ ] Resize the window narrower and wider over a wrapped paragraph: the text
       rewraps instead of being truncated, and the cursor stays on its text.
+- [ ] Print an unwrapped long line with `cat`, shrink the window below its
+      width, then widen it again: the line wraps instead of being cut and comes
+      back intact.
+- [ ] Colored output (for example `ls --color=always -1`) narrowed enough to
+      reflow does not gain a blank line between entries.
 - [ ] While scrolled back, run a command that prints; the viewport stays
       anchored instead of jumping.
 

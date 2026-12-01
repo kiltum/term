@@ -874,6 +874,7 @@ func (st *clientState) eventLoop(w *app.Window, windowClosed func(error)) {
 			default:
 				st.processEvents(gtx, filters)
 			}
+			st.pollSelectionScroll(gtx)
 			st.pollKeyChords(gtx)
 			st.coalesceHidden()
 			st.draw(gtx)
