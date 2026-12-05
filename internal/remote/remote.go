@@ -38,7 +38,8 @@ type Target struct {
 	Host string
 	// Port is the ssh -p value; zero uses the user's ssh config.
 	Port int
-	// Term is the remote launcher path or name. Empty uses "term".
+	// Term is the remote launcher path or name. Empty uses
+	// "term-headless".
 	Term string
 	// Config is an optional remote config path passed to __remote-proxy.
 	Config string
@@ -110,23 +111,7 @@ func Open(ctx context.Context, target Target) (io.ReadWriteCloser, error) {
 	if strings.HasPrefix(target.Host, "-") {
 		return nil, fmt.Errorf("remote: invalid ssh host %q: put ssh flags (like -J) before --ssh, or use --ssh=host", target.Host)
 	}
-	term := target.Term
-	if term == "" {
-		term = "term-headless"
-	}
-	remoteCmd := shellJoin(term, "__remote-proxy")
-	if target.Config != "" {
-		remoteCmd += " -config " + shellQuote(target.Config)
-	}
-	if len(target.Env) > 0 {
-		env := []string{"env"}
-		env = append(env, target.Env...)
-		env = append(env, term, "__remote-proxy")
-		if target.Config != "" {
-			env = append(env, "-config", target.Config)
-		}
-		remoteCmd = shellJoin(env...)
-	}
+	remoteCmd := remoteCommand(target)
 	prompts := mayPrompt()
 	args := connectionArgs(target, prompts)
 	args = append(args, target.Host, remoteCmd)
@@ -326,6 +311,72 @@ func (b *tailBuffer) String() string {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return string(b.buf)
+}
+
+// remoteCommand builds the remote shell command. A bare executable name is
+// resolved by a POSIX sh wrapper: it prepends the usual per-user/system
+// install directories to PATH. Non-interactive ssh shells often omit
+// ~/.local/bin, where term install-cli puts term-headless. The wrapper is
+// passed as one double-quoted argument so the remote login shell does not need
+// to understand the script itself. An explicit path is used as is.
+func remoteCommand(target Target) string {
+	term := target.Term
+	if term == "" {
+		term = "term-headless"
+	}
+	args := []string{"__remote-proxy"}
+	if target.Config != "" {
+		args = append(args, "-config", target.Config)
+	}
+	if strings.ContainsRune(term, '/') {
+		return execCommand(shellQuote(term), args, target.Env)
+	}
+	var script strings.Builder
+	script.WriteString("t=" + shellQuote(term) + "; ")
+	script.WriteString("if ! command -v \"$t\" >/dev/null 2>&1; then ")
+	script.WriteString("PATH=\"$HOME/.local/bin:$HOME/bin:/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin:$PATH\"; export PATH; fi; ")
+	script.WriteString("if ! command -v \"$t\" >/dev/null 2>&1; then echo ")
+	script.WriteString(shellQuote("term: remote " + term + " was not found (tried PATH, ~/.local/bin, ~/bin, /usr/local/bin, /opt/homebrew/bin, /usr/bin, /bin); install term-headless or pass --remote-term PATH"))
+	script.WriteString(" >&2; exit 127; fi; ")
+	script.WriteString(execCommand("\"$t\"", args, target.Env))
+	return "/bin/sh -c " + doubleQuote(script.String())
+}
+
+// doubleQuote quotes one token for the remote login shell. The inner script is
+// POSIX; escaping $, backtick, backslash and double quote keeps the login shell
+// from expanding or interpreting any part of it before /bin/sh sees it.
+func doubleQuote(s string) string {
+	var b strings.Builder
+	b.WriteByte('"')
+	for _, r := range s {
+		switch r {
+		case '\\', '"', '$', '`':
+			b.WriteByte('\\')
+		}
+		b.WriteRune(r)
+	}
+	b.WriteByte('"')
+	return b.String()
+}
+
+// execCommand formats an exec of expr (an already shell-quoted path or a
+// quoted variable) with optional remote environment entries.
+func execCommand(expr string, args, env []string) string {
+	var b strings.Builder
+	b.WriteString("exec ")
+	if len(env) > 0 {
+		b.WriteString("env ")
+		for _, e := range env {
+			b.WriteString(shellQuote(e))
+			b.WriteByte(' ')
+		}
+	}
+	b.WriteString(expr)
+	for _, a := range args {
+		b.WriteByte(' ')
+		b.WriteString(shellQuote(a))
+	}
+	return b.String()
 }
 
 // shellQuote quotes one token for the remote POSIX shell.

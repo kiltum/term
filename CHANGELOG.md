@@ -4,6 +4,23 @@ All notable changes are recorded here. The project follows
 [Semantic Versioning](https://semver.org/): `MAJOR.MINOR.PATCH`, with release
 candidates tagged `-rc.N`.
 
+## [1.1.10] - 2026-12-05
+
+### Fixed
+
+- Remote attach no longer fails when the remote `term-headless` lives in
+  `~/.local/bin` (the usual `term install-cli` fallback) but the
+  non-interactive ssh `PATH` omits it. A bare remote name is resolved through
+  the common per-user and system install directories; `--remote-term PATH`
+  still forces a custom executable.
+
+### Added
+
+- `term mcp help` (and `term-headless mcp help`) prints a detailed operating
+  guide for LLM/automation agents: safety rules, the recommended
+  create/send/wait/capture workflow, every MCP tool with its arguments, and a
+  client configuration example.
+
 ## [1.1.9] - 2026-12-01
 
 ### Added

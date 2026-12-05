@@ -3,7 +3,9 @@ package remote
 import (
 	"bufio"
 	"bytes"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -84,5 +86,52 @@ func TestSSHLevelFailure(t *testing.T) {
 	var nilErr error
 	if sshLevelFailure(nilErr) {
 		t.Fatal("nil error reported as failure")
+	}
+}
+
+func TestRemoteCommandResolvesBareName(t *testing.T) {
+	got := remoteCommand(Target{Host: "h"})
+	for _, want := range []string{
+		"/bin/sh -c ",
+		`t='term-headless'`,
+		`\$HOME/.local/bin`,
+		`exec \"\$t\" '__remote-proxy'`,
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("remote command lacks %q:\n%s", want, got)
+		}
+	}
+}
+
+func TestRemoteCommandExplicitPathAndEnv(t *testing.T) {
+	got := remoteCommand(Target{
+		Host: "h", Term: "/opt/term app", Config: "/tmp/a b",
+		Env: []string{"A=1", "B=x y"},
+	})
+	want := "exec env 'A=1' 'B=x y' '/opt/term app' '__remote-proxy' '-config' '/tmp/a b'"
+	if got != want {
+		t.Fatalf("remote command =\n%s\nwant\n%s", got, want)
+	}
+}
+
+func TestRemoteCommandFindsLocalInstall(t *testing.T) {
+	home := t.TempDir()
+	bin := filepath.Join(home, ".local", "bin")
+	if err := os.MkdirAll(bin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	script := "#!/bin/sh\nprintf 'found:%s\\n' \"$1\"\n"
+	if err := os.WriteFile(filepath.Join(bin, "term-headless"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+	cmd := exec.Command("/bin/sh", "-c", remoteCommand(Target{Host: "h"}))
+	cmd.Env = append(os.Environ(), "PATH=/usr/bin:/bin")
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("remote command failed: %v\n%s", err, out)
+	}
+	if !strings.Contains(string(out), "found:__remote-proxy") {
+		t.Fatalf("remote command output = %q", out)
 	}
 }

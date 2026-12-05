@@ -62,6 +62,9 @@ in `vt`, `internal/*` and esctest2; this file is the interactive layer.
       --remote-term ...` lists it.
 - [ ] Closing the remote window leaves the remote core/worker running and the
       session free; `term attach --ssh localhost ... <id>` reattaches it.
+- [ ] With `term-headless` only in the remote `~/.local/bin` (not the
+      non-interactive ssh PATH), a plain `term attach --ssh localhost` finds
+      it; a custom `--remote-term PATH` still wins.
 - [ ] A host requiring a password or an unknown host key fails with a clear
       ssh error instead of prompting on the GUI's non-TTY.
 - [ ] Running `term attach --ssh ...` inside a term pane switches that window

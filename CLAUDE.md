@@ -79,6 +79,7 @@ background/keybindings/policy and render session content themselves.
 | `term help [cmd]` | top-level CLI help; unknown commands print usage and exit 2 |
 | `term ctl <cmd>` | headless control CLI: `ls`, `new`, `panes`, `send`, `keys`, `capture`, `wait`, `resize`, `close` |
 | `term mcp` | stdio MCP server for local agents (sessions, input, capture, wait, screenshot, upload/download) |
+| `term mcp help` | print the agent-oriented MCP operating guide (also `term-headless mcp help`) |
 | `term attach --ssh host [id]` | attach the local client to a remote core over SSH stdio |
 | `term ls --ssh host` | list a remote core's sessions over SSH |
 | `term ls` | list live sessions (id, tabs, panes, attached/free) |

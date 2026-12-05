@@ -77,6 +77,7 @@ make run                # login shell
 ./bin/term ctl send 2 1 'make test' --enter
 ./bin/term ctl capture 2 1    # print the pane's visible text
 ./bin/term mcp                # stdio MCP server for local agents
+./bin/term mcp help           # agent-oriented guide to the MCP tools
 ./bin/term tui                # text-mode client in the current terminal
 ./bin/term tui 2              # ... attached to session 2
 ./bin/term tui --ssh me@dev   # ... to a session on a remote core
@@ -132,7 +133,9 @@ UI-owned session with input only (no resize), and an older core makes it
 read-only. The
 tools include `term_screenshot`, which renders a pane's visible grid to PNG with
 the headless software renderer, so an agent can look at the screen without a
-display server or macOS screen-recording permission. An
+display server or macOS screen-recording permission. `term mcp help` prints a
+task-oriented guide written for an LLM/automation agent, including the safety
+rules, recommended workflow and per-tool reference. An
 example MCP client configuration:
 
 ```json
@@ -158,6 +161,10 @@ browsing are not available.
 when it is writable, otherwise `~/.local/bin`; the app menu has the same action
 under “Install Command Line Tool…”. It is never automatic and refuses to
 replace files it did not create. `term uninstall-cli` removes only those links.
+For `--ssh`, a bare remote `term-headless` is resolved through the remote
+`PATH`, then `~/.local/bin`, `~/bin`, `/usr/local/bin`, `/opt/homebrew/bin`,
+`/usr/bin` and `/bin`; pass `--remote-term /path/to/term-headless` for a custom
+install.
 
 On macOS the main binary checks for a Metal device at startup and, when there
 is none (most GPU-less virtual machines), runs the `term-gl` OpenGL build that

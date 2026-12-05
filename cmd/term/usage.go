@@ -36,6 +36,7 @@ Usage:
   build "term-gl" next to the binary; -opengl forces it.
   term ctl <command>        headless control CLI (see: term ctl help)
   term mcp                  stdio MCP server for local agents
+  term mcp help             agent-oriented guide to the MCP tools
   term tui [session-id]     attach in this terminal (text UI, no GPU)
   term input-source         print the active macOS keyboard layout id
   term install-cli          link term and term-headless into PATH
@@ -63,6 +64,7 @@ Examples:
   term ctl new --name build
   term ctl send 3 1 'make test' --enter
   term mcp                  run the MCP server over stdio
+  term mcp help             read the guide written for LLM agents
   term cp --ssh me@dev ./build.log :/tmp/   upload to the remote session cwd
   term cp --ssh me@dev :logs/app.log .      download into the current directory
 `)

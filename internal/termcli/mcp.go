@@ -17,9 +17,16 @@ import (
 // MCP serves the terminal core to an MCP client over stdio. Standard output
 // carries JSON-RPC only; diagnostics go to stderr.
 func MCP(args []string) error {
-	if len(args) == 1 && (args[0] == "-h" || args[0] == "--help") {
-		MCPUsage(os.Stdout)
-		return nil
+	if len(args) == 1 {
+		switch args[0] {
+		case "help":
+			// The detailed guide is written for an LLM/automation agent.
+			MCPAgentGuide(os.Stdout)
+			return nil
+		case "-h", "--help":
+			MCPUsage(os.Stdout)
+			return nil
+		}
 	}
 	fs := flag.NewFlagSet("mcp", flag.ContinueOnError)
 	// stdout carries JSON-RPC; flag errors and usage must go to stderr.

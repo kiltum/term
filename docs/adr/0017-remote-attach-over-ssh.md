@@ -136,3 +136,15 @@ error text: ssh exits 255 for its own failures (auth, connection, host key)
 and passes the remote command's status through otherwise (127 for a missing
 binary). A "no terminal for prompts" hint is appended only for the
 non-interactive case.
+
+## Amendment 2026-12-05: resolving the remote launcher
+
+A bare remote launcher name is now resolved by a small `/bin/sh` wrapper: it
+checks the login shell's `PATH`, and if the executable is absent, prepends
+`$HOME/.local/bin`, `$HOME/bin`, `/usr/local/bin`, `/opt/homebrew/bin`,
+`/usr/bin` and `/bin` before `exec`. This matters because `term install-cli`
+falls back to `~/.local/bin`, while a non-interactive ssh shell often has a
+PATH without it. The wrapper is passed as one double-quoted argument to
+`/bin/sh -c`, so the remote login shell does not need to understand the script
+syntax. An explicit `--remote-term` path is executed directly. SSH arguments
+are still passed as argv; the remote command is still shell-quoted.
