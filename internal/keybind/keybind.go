@@ -59,6 +59,7 @@ const (
 	ActionSelectTab9     Action = "select-tab-9"
 	ActionSplitRight     Action = "split-right"
 	ActionSplitDown      Action = "split-down"
+	ActionBroadcastInput Action = "broadcast-input"
 	ActionClosePane      Action = "close-pane"
 	ActionNextPane       Action = "next-pane"
 	ActionPrevPane       Action = "prev-pane"
@@ -116,6 +117,7 @@ var actionByName = map[string]Action{
 	string(ActionSelectTab9):     ActionSelectTab9,
 	string(ActionSplitRight):     ActionSplitRight,
 	string(ActionSplitDown):      ActionSplitDown,
+	string(ActionBroadcastInput): ActionBroadcastInput,
 	string(ActionClosePane):      ActionClosePane,
 	string(ActionNextPane):       ActionNextPane,
 	string(ActionPrevPane):       ActionPrevPane,
@@ -403,6 +405,7 @@ func Defaults() map[string]string {
 		"cmd+9":           "select-tab-9",
 		"cmd+d":           "split-right",
 		"cmd+shift+d":     "split-down",
+		"cmd+shift+i":     "broadcast-input",
 		"cmd+w":           "close-pane",
 		"cmd+]":           "next-pane",
 		"cmd+[":           "prev-pane",

@@ -109,7 +109,8 @@ smallest interactive client, and `term attach --read-only <id>` stays an
 observer. Running `term attach` (local or `--ssh`) inside a term pane reuses
 the window showing that pane; `cmd+alt+w` returns to the previous session.
 `term attach --destroy <id>` removes the session when that view closes or is
-replaced. `Cmd+N` is a new terminal: it
+replaced. Set `[window] attach-in-place = false` to make attach open a new
+window instead. `Cmd+N` is a new terminal: it
 always creates a fresh session rather than reattaching to a detached one.
 When several sessions are available and at least one is free, the launch
 window shows a picker: arrows or `j`/`k` choose, Enter attaches, `r` renames,
@@ -296,7 +297,8 @@ Settings cover:
   running settings untouched and is not retried until the file changes again;
   set `watch = false` to disable automatic reloads.
 - **Keybindings** — `[keybindings]` is written action first, for example
-  `paste = "cmd+v"`, `new-tab = "cmd+t"`, `split-right = "cmd+d"` or
+  `paste = "cmd+v"`, `new-tab = "cmd+t"`, `split-right = "cmd+d"`,
+  `broadcast-input = "cmd+shift+i"` or
   `font-increase = ["cmd+equal", "cmd+shift+plus"]`; `"none"` unbinds an
   action. Unknown keys or actions fail startup. The live theme preview is the
   `theme-menu` action (default `cmd+i`).
@@ -313,7 +315,10 @@ Settings cover:
   ```
 - **Tabs and splits** — `cmd+t` opens a tab, `cmd+1` … `cmd+9` select a tab
   (`cmd+0` stays font reset), `cmd+shift+left/right` cycle tabs,
-  `cmd+d` / `cmd+shift+d` split right/down, `cmd+[` / `cmd+]` cycle panes,
+  `cmd+d` / `cmd+shift+d` split right/down, `cmd+shift+i` toggles broadcast
+  input (typing and paste go to every pane and tab in this window; the title
+  shows `[broadcast]`; mouse, focus reports and other windows are unaffected),
+  `cmd+[` / `cmd+]` cycle panes,
   `cmd+w` closes the focused pane (and the window when it was the last),
   `cmd+alt+arrows` moves focus in a direction, `cmd+alt+r` reloads the config
   and `cmd+alt+w` closes the whole window. A new window, tab or split starts in

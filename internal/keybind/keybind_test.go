@@ -282,6 +282,7 @@ func TestParseAction(t *testing.T) {
 func TestActions(t *testing.T) {
 	got := Actions()
 	want := []string{
+		"broadcast-input",
 		"clear-search",
 		"close-pane",
 		"close-tab",
@@ -340,7 +341,7 @@ func TestActions(t *testing.T) {
 
 	// The returned slice must be a fresh copy.
 	got[0] = "mutated"
-	if again := Actions(); again[0] != "clear-search" {
+	if again := Actions(); again[0] != "broadcast-input" {
 		t.Errorf("Actions() exposes shared state: %q", again[0])
 	}
 }
@@ -507,6 +508,7 @@ func TestDefaults(t *testing.T) {
 		"cmd+9":           "select-tab-9",
 		"cmd+d":           "split-right",
 		"cmd+shift+d":     "split-down",
+		"cmd+shift+i":     "broadcast-input",
 		"cmd+w":           "close-pane",
 		"cmd+]":           "next-pane",
 		"cmd+[":           "prev-pane",

@@ -4,6 +4,19 @@ All notable changes are recorded here. The project follows
 [Semantic Versioning](https://semver.org/): `MAJOR.MINOR.PATCH`, with release
 candidates tagged `-rc.N`.
 
+## [1.1.11] - 2026-12-08
+
+### Added
+
+- Broadcast input: `cmd+shift+i` toggles sending keyboard and paste input to
+  every pane and tab in the current window, for driving two matching systems
+  with one keyboard. The title shows `[broadcast]`; mouse, focus notifications,
+  other windows and other clients are unaffected. `cmd+d` remains split-right;
+  the action is configurable as `broadcast-input`.
+- `[window] attach-in-place = false` makes `term attach` (local or `--ssh`)
+  run inside a pane open a new window instead of replacing the current one.
+  The default remains `true`.
+
 ## [1.1.10] - 2026-12-05
 
 ### Fixed

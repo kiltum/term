@@ -42,7 +42,7 @@ func TestDumpRoundTripCustom(t *testing.T) {
 	cfg.LineHeight = 1.25
 	cfg.Scrollback = 5000
 	cfg.ScrollMultiplier = 2.5
-	cfg.Window = Window{Title: "dev", Width: 1200, Height: 800, Padding: 12, Opacity: 0.95}
+	cfg.Window = Window{Title: "dev", Width: 1200, Height: 800, Padding: 12, Opacity: 0.95, AttachInPlace: false}
 	cfg.Background = Background{Fit: "contain", Opacity: 0.8}
 	cfg.TabBar = TabBar{
 		FontFamily:    "Menlo",

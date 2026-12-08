@@ -296,18 +296,20 @@ func (st *clientState) deliverPaste(p *paneState, data []byte, truncated bool) {
 }
 
 func (st *clientState) writePaste(p *paneState, data []byte) {
-	bracketed := p.mirror.Modes().BracketedPaste
-	for off := 0; off < len(data); off += pasteMaxWireChunk {
-		end := min(off+pasteMaxWireChunk, len(data))
-		chunk := data[off:end]
-		if off == 0 && bracketed {
-			chunk = append([]byte("\x1b[200~"), chunk...)
+	for _, target := range st.inputTargets(p) {
+		bracketed := target.mirror.Modes().BracketedPaste
+		for off := 0; off < len(data); off += pasteMaxWireChunk {
+			end := min(off+pasteMaxWireChunk, len(data))
+			chunk := data[off:end]
+			if off == 0 && bracketed {
+				chunk = append([]byte("\x1b[200~"), chunk...)
+			}
+			if end == len(data) && bracketed {
+				chunk = append(chunk, "\x1b[201~"...)
+			}
+			st.noteUserInput(target)
+			st.sendToPane(target, chunk)
 		}
-		if end == len(data) && bracketed {
-			chunk = append(chunk, "\x1b[201~"...)
-		}
-		st.noteUserInput(p)
-		st.sendToPane(p, chunk)
 	}
 }
 

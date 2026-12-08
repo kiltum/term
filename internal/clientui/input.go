@@ -379,9 +379,7 @@ func (st *clientState) flushHeld(held **key.EditEvent) {
 	if ev.Text == "" {
 		return
 	}
-	p := st.activePane()
-	st.noteUserInput(p)
-	st.sendToPane(p, input.EncodeText(ev.Text))
+	st.sendInput(st.activePane(), input.EncodeText(ev.Text))
 }
 
 func (st *clientState) handleKey(gtx layout.Context, e key.Event, held **key.EditEvent, claimEdit *bool) {
@@ -444,8 +442,7 @@ func (st *clientState) handleKey(gtx layout.Context, e key.Event, held **key.Edi
 		return
 	}
 	if data := input.EncodeEvent(ev, modes); len(data) > 0 {
-		st.noteUserInput(p)
-		st.sendToPane(p, data)
+		st.sendKeyInput(p, ev, data)
 	}
 }
 
@@ -748,6 +745,9 @@ func (st *clientState) runAction(gtx layout.Context, action keybind.Action) {
 			st.pendingNewPane = true
 			st.send(&protocol.SplitPane{PaneID: p.id, Direction: protocol.SplitRight})
 		}
+	case keybind.ActionBroadcastInput:
+		st.broadcastInput = !st.broadcastInput
+		st.invalidate()
 	case keybind.ActionSplitDown:
 		if p != nil {
 			st.pendingNewPane = true

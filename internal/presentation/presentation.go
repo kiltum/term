@@ -105,6 +105,10 @@ type Options struct {
 	TabBar TabBarOptions
 	// Padding insets the terminal panes in device-independent points.
 	Padding unit.Dp
+	// AttachNewWindow makes `term attach` run inside a pane open a new window
+	// instead of replacing the current one. It is the inverse of the config's
+	// attach-in-place option.
+	AttachNewWindow bool
 	// Opacity sets the macOS window opacity, 0.1 to 1. Zero means opaque.
 	Opacity float32
 	// Background is an optional image painted behind all panes. Nil uses the

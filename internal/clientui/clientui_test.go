@@ -2018,3 +2018,47 @@ func TestSelectionAutoScrollAdvancesViewport(t *testing.T) {
 		t.Fatalf("auto scroll state = dir %d next %v", st.selAutoDir, st.selAutoNext)
 	}
 }
+
+func TestBroadcastInputSendsEveryPane(t *testing.T) {
+	fake := &fakeConn{}
+	st := newClientState(fake, presentation.Options{})
+	st.applyTopology(sampleTabs(), 10)
+	st.attachMode = protocol.AttachController
+	st.broadcastInput = true
+
+	p := st.activePane()
+	st.sendInput(p, []byte("ls\n"))
+	got := make(map[protocol.PaneID]string)
+	for _, msg := range fake.sent {
+		if in, ok := msg.(*protocol.PaneInput); ok {
+			got[in.PaneID] = string(in.Data)
+		}
+	}
+	for _, id := range []protocol.PaneID{100, 101, 200} {
+		if got[id] != "ls\n" {
+			t.Fatalf("pane %d input = %q, want all panes to receive it (%+v)", id, got[id], got)
+		}
+	}
+
+	fake = &fakeConn{}
+	st.conn = fake
+	fake.sent = nil
+	st.broadcastInput = false
+	st.sendInput(p, []byte("x"))
+	if len(fake.sent) != 1 {
+		t.Fatalf("broadcast off sent %d messages, want one", len(fake.sent))
+	}
+}
+
+func TestBroadcastInputTogglesAndTitles(t *testing.T) {
+	st := newClientState(&fakeConn{}, presentation.Options{Title: "term"})
+	st.applyTopology(sampleTabs()[:1], 10)
+	st.runAction(layout.Context{}, keybind.ActionBroadcastInput)
+	if !st.broadcastInput || !strings.Contains(st.windowTitle(), "[broadcast]") {
+		t.Fatalf("broadcast on = %t title %q", st.broadcastInput, st.windowTitle())
+	}
+	st.runAction(layout.Context{}, keybind.ActionBroadcastInput)
+	if st.broadcastInput || strings.Contains(st.windowTitle(), "[broadcast]") {
+		t.Fatalf("broadcast off = %t title %q", st.broadcastInput, st.windowTitle())
+	}
+}

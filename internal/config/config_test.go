@@ -30,6 +30,9 @@ func TestDefault(t *testing.T) {
 	if !cfg.Window.QuitOnLastClose {
 		t.Fatal("quit-on-last-close should default to true")
 	}
+	if !cfg.Window.AttachInPlace {
+		t.Fatal("attach-in-place should default to true")
+	}
 	if cfg.Window.Padding != 0 || cfg.Window.Opacity != 1 {
 		t.Fatalf("window padding/opacity defaults = %d/%g", cfg.Window.Padding, cfg.Window.Opacity)
 	}

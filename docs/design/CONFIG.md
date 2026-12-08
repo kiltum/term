@@ -42,6 +42,7 @@ application intent** and overrides client defaults when explicitly set.
 | `[window] width`, `height` | client | initial client geometry |
 | `[window] padding`, `opacity` | client | pure presentation |
 | `[window] quit-on-last-close` | client policy | semantics change; see below |
+| `[window] attach-in-place` | client policy | in-window vs new-window attach; see below |
 | `[background]` | client | image path resolves on the client machine |
 | `[tabbar]`, `[tabbar.colors]` | client | chrome |
 | `[theme] name`, `file` and base colors | client | base palette/defaults |
@@ -163,6 +164,9 @@ size, as described above. Local values always win.
   from closing/detaching a window.
 - `quit` must choose detach-client or shutdown-all-sessions; do not overload
   Cmd+Q silently.
+- `attach-in-place` is client policy. When false, a `term attach` run inside a
+  pane asks the window's control endpoint and, declined, falls back to the
+  normal new-window launch. The target window's client config decides.
 - Window geometry remains client/OS-owned and is not persisted; session/tab/
   split topology is core-owned.
 - First-run config creation remains client-side for a local launch; a remote

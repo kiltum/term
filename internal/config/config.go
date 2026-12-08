@@ -72,6 +72,9 @@ type Window struct {
 	// false the app keeps running and a Dock click reopens a window; the quit
 	// action (Cmd+Q) still exits.
 	QuitOnLastClose bool `toml:"quit-on-last-close"`
+	// AttachInPlace lets `term attach` run inside a pane replace that window's
+	// session. When false it opens a new window instead.
+	AttachInPlace bool `toml:"attach-in-place"`
 }
 
 // Background controls the window background image.
@@ -291,6 +294,7 @@ func Default() Config {
 			Padding:         0,
 			Opacity:         1,
 			QuitOnLastClose: true,
+			AttachInPlace:   true,
 		},
 		Background:  Background{Fit: "cover", Opacity: 1},
 		Shell:       Shell{Args: []string{}},

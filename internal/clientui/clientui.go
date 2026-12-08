@@ -989,19 +989,19 @@ func (st *clientState) coalesceHidden() {
 // windowTitle follows the focused pane's OSC 0/2 title, falling back to the
 // configured window title.
 func (st *clientState) windowTitle() string {
+	title := "term"
 	if st.picker != nil {
 		return "term — select a session"
-	}
-	if p := st.activePane(); p != nil {
-		if title := p.mirror.Title(); title != "" {
-			if glyph := programGlyph(p.programState()); glyph != "" {
-				return glyph + " " + title
-			}
-			return title
+	} else if p := st.activePane(); p != nil && p.mirror.Title() != "" {
+		title = p.mirror.Title()
+		if glyph := programGlyph(p.programState()); glyph != "" {
+			title = glyph + " " + title
 		}
+	} else if st.opts.Title != "" {
+		title = st.opts.Title
 	}
-	if st.opts.Title != "" {
-		return st.opts.Title
+	if st.broadcastInput {
+		title += " [broadcast]"
 	}
-	return "term"
+	return title
 }

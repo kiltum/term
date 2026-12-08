@@ -601,6 +601,8 @@ type clientState struct {
 	sessionClosed bool
 	failed        bool
 	lastMouse     input.MouseButton
+	// broadcastInput duplicates user input to every pane in this window.
+	broadcastInput bool
 	// Selection auto-scroll while dragging outside a pane.
 	selAutoDir  int
 	selAutoPos  image.Point
@@ -1348,6 +1350,75 @@ func (st *clientState) sendToPane(p *paneState, data []byte) {
 		p.damage.Full = true
 	}
 	st.send(&protocol.PaneInput{PaneID: p.id, Data: data})
+}
+
+// inputTargets returns the panes user input goes to: the focused pane, plus
+// every other live pane in this window while broadcast is on. Only this
+// client duplicates; other windows and clients are untouched.
+func (st *clientState) inputTargets(p *paneState) []*paneState {
+	if p == nil {
+		return nil
+	}
+	out := []*paneState{p}
+	if !st.broadcastInput {
+		return out
+	}
+	for _, other := range st.allPanes() {
+		if other != p && !other.dead {
+			out = append(out, other)
+		}
+	}
+	return out
+}
+
+// sendKeyInput sends one key event to the focused pane and, while broadcast is
+// on, re-encodes it for every other live pane so each pane's kitty keyboard,
+// application-cursor and modifyOtherKeys modes are honored.
+func (st *clientState) sendKeyInput(p *paneState, ev input.Event, activeData []byte) {
+	if p == nil || len(activeData) == 0 {
+		return
+	}
+	st.noteUserInput(p)
+	st.sendToPane(p, activeData)
+	if !st.broadcastInput {
+		return
+	}
+	for _, other := range st.allPanes() {
+		if other == p || other.dead {
+			continue
+		}
+		data := input.EncodeEvent(ev, other.mirror.Modes())
+		if len(data) == 0 && ev.Text != "" {
+			// A printable key claimed by the focused pane's kitty mode still
+			// needs the text path in a peer that did not enable kitty.
+			data = input.EncodeText(ev.Text)
+		}
+		if len(data) == 0 {
+			continue
+		}
+		st.noteUserInput(other)
+		st.sendToPane(other, data)
+	}
+}
+
+// sendInput sends encoded keyboard or text input to the focused pane and,
+// while broadcast is on, to every other live pane in this window.
+func (st *clientState) sendInput(p *paneState, data []byte) {
+	if p == nil || len(data) == 0 {
+		return
+	}
+	st.noteUserInput(p)
+	st.sendToPane(p, data)
+	if !st.broadcastInput {
+		return
+	}
+	for _, other := range st.allPanes() {
+		if other == p || other.dead {
+			continue
+		}
+		st.noteUserInput(other)
+		st.sendToPane(other, data)
+	}
 }
 
 // syncFocus reports a pane focus change to children that enabled DECSET 1004.

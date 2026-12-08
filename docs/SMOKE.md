@@ -48,6 +48,8 @@ in `vt`, `internal/*` and esctest2; this file is the interactive layer.
       previous session, whose shell is still running.
 - [ ] `term attach --destroy <id>` deletes that session when its view is
       closed or replaced; without `--destroy`, closing only detaches.
+- [ ] With `[window] attach-in-place = false`, `term attach` run in a pane
+      opens a separate window instead of replacing it.
 - [ ] `-e 'printf "hello\n"; read x'` starts that command and exits on Enter.
 - [ ] `term -e 'sleep 30'` then press `Cmd+W`: the window closes and the process
       exits 0 instead of reporting the child's kill status as a failure.
@@ -314,6 +316,10 @@ in `vt`, `internal/*` and esctest2; this file is the interactive layer.
       visible, each pane keeps its own prompt, output, selection and search,
       and the cursor appears only in the focused pane. Clicking a pane focuses
       it (and reports focus events when the child enabled DECSET 1004).
+- [ ] Open two tabs or panes, press `cmd+shift+i`, and type in the focused pane:
+      the same input appears in every pane of that window and the title shows
+      `[broadcast]`. `cmd+shift+i` again stops duplication; another window is
+      unaffected.
 - [ ] `cmd+[` / `cmd+]` cycle panes; `cmd+alt+left/right/up/down` moves focus
       to the pane in that direction; `cmd+w` closes the focused pane and
       promotes its sibling; closing the last pane closes the tab.

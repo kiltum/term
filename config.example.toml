@@ -69,6 +69,9 @@
 # Exit when the last window closes. When false the app stays running
 # and a Dock click opens a new window; the quit action still exits.
 # quit-on-last-close = true
+# Let `term attach` run inside a pane replace this window's session.
+# When false, attach opens a new window instead.
+# attach-in-place = true
 
 [background]
 # Window background image (PNG, JPEG, or the first frame of a
@@ -210,7 +213,8 @@
 # Two actions cannot claim the same key. Unknown keys or actions fail
 # startup.
 #
-# Actions: clear-search, close-pane, close-tab, close-window, copy, focus-down, focus-left, focus-right, focus-up, font-decrease, font-increase, font-reset, new-tab, new-window, next-pane, next-tab, paste, prev-pane, prev-tab, quit, reload-config, scroll-bottom, scroll-down, scroll-page-down, scroll-page-up, scroll-top, scroll-up, search, search-next, search-prev, select-tab-1, select-tab-2, select-tab-3, select-tab-4, select-tab-5, select-tab-6, select-tab-7, select-tab-8, select-tab-9, split-down, split-right, theme-menu
+# Actions: broadcast-input, clear-search, close-pane, close-tab, close-window, copy, focus-down, focus-left, focus-right, focus-up, font-decrease, font-increase, font-reset, new-tab, new-window, next-pane, next-tab, paste, prev-pane, prev-tab, quit, reload-config, scroll-bottom, scroll-down, scroll-page-down, scroll-page-up, scroll-top, scroll-up, search, search-next, search-prev, select-tab-1, select-tab-2, select-tab-3, select-tab-4, select-tab-5, select-tab-6, select-tab-7, select-tab-8, select-tab-9, split-down, split-right, theme-menu
+# broadcast-input = "cmd+shift+i"
 # close-pane = "cmd+w"
 # close-tab = "cmd+shift+w"
 # close-window = "cmd+alt+w"

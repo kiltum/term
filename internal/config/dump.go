@@ -161,6 +161,10 @@ func dumpFor(c Config, path string, explicit bool) string {
 	b.WriteString("# and a Dock click opens a new window; the quit action still exits.\n")
 	value(&b, c.Window.QuitOnLastClose != defaults.Window.QuitOnLastClose,
 		"quit-on-last-close = %t", c.Window.QuitOnLastClose)
+	b.WriteString("# Let `term attach` run inside a pane replace this window's session.\n")
+	b.WriteString("# When false, attach opens a new window instead.\n")
+	value(&b, c.Window.AttachInPlace != defaults.Window.AttachInPlace,
+		"attach-in-place = %t", c.Window.AttachInPlace)
 	b.WriteString("\n")
 
 	b.WriteString("[background]\n")

@@ -227,7 +227,9 @@ Run flags: `-e <command>`, `-config <path>`, `-font-size <sp>`, `-theme <name|fi
   `--destroy` needs an explicit id and deletes over the attach connection
   (drained before close); a new-window `--destroy` applies to that window's
   first attachment only.
-  The endpoint is not reachable from terminal output.
+  `[window] attach-in-place = false` makes the GUI answer new-window, so the
+  CLI falls back to its normal separate-window path. The endpoint is not
+  reachable from terminal output.
 - `SessionSummary` and the 1.0 message layouts are frozen. Session titles,
   working directories, previews and renames travel in the optional
   `session-metadata` feature (`LIST_SESSION_META`, `SESSION_META_LIST`,
@@ -326,6 +328,13 @@ Run flags: `-e <command>`, `-config <path>`, `-font-size <sp>`, `-theme <name|fi
   late `metal:` failure from the window loop tries the same fallback once.
   `TERM_GL_ACTIVE=1` guards against exec loops. Never solve this by changing
   Gio's backend at runtime: the choice is a build tag in `gioui.org/app`.
+- Broadcast input (`cmd+shift+i`, action `broadcast-input`) is client-local and
+  per window: `sendInput` sends the focused pane's encoded keyboard/paste bytes
+  to every other live pane in every tab of that clientState via `sendToPane`.
+  It never crosses the core, other windows or other clients; mouse, focus
+  notifications and paste confirmations stay on the focused pane. The window
+  title gets a `[broadcast]` suffix while active. `cmd+d` remains split-right;
+  do not move this into the core.
 - Per-layout cursor colors (`[cursor.layout-colors]`, macOS): the GUI reads the
   active input source through `platform.CurrentInputSource` (TIS) and swaps
   each pane's `BaseCursor` on layout changes, so application OSC 12 colors
