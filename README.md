@@ -101,7 +101,11 @@ the target with a `run 'make tools' once` hint instead of a shell error.
 Closing a window detaches it; the core and its panes keep running. Additional
 windows (`Cmd+N`) are created inside the same UI process, so macOS shows one
 application. Use `term ls` to see which sessions are attached, then
-`term attach <id>` to choose one explicitly. Without an id, `term` and
+`term attach <id>` to choose one explicitly. A session is a workspace, not a
+tab: `cmd+t` adds a tab or split (one pane and worker) inside the current
+session, while `cmd+n` creates a separate session/window. Human `term ls`
+lists sessions; use `term ls --json` or `term ctl panes <id>` for the tab and
+pane counts. Without an id, `term` and
 `term attach` join the newest session that has no resize owner, or create a new
 session when every one is already attached. `term attach <id>` can also join a
 session another window or agent drives: input is shared, resize follows the

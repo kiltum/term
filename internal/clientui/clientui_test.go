@@ -2062,3 +2062,47 @@ func TestBroadcastInputTogglesAndTitles(t *testing.T) {
 		t.Fatalf("broadcast off = %t title %q", st.broadcastInput, st.windowTitle())
 	}
 }
+
+func TestRemoteNewWindowOpensImmediately(t *testing.T) {
+	fake := &fakeConn{}
+	opened := make(chan string, 1)
+	st := newClientState(fake, presentation.Options{NewWindow: func(dir string) { opened <- dir }})
+	st.applyTopology(sampleTabs(), 10)
+	st.session = 7
+	st.sessionMetadata = true
+	st.remoteCore = true
+
+	st.runAction(layout.Context{}, keybind.ActionNewWindow)
+	if len(fake.sent) != 0 {
+		t.Fatalf("remote new window sent %d core messages, want none", len(fake.sent))
+	}
+	select {
+	case <-opened:
+	case <-time.After(time.Second):
+		t.Fatal("remote new window was not opened")
+	}
+}
+
+func TestNewWindowMetadataTimeoutFallsBack(t *testing.T) {
+	fake := &fakeConn{}
+	opened := make(chan string, 1)
+	now := time.Now()
+	st := newClientState(fake, presentation.Options{NewWindow: func(dir string) { opened <- dir }})
+	st.applyTopology(sampleTabs(), 10)
+	st.session = 7
+	st.sessionMetadata = true
+
+	st.runAction(layout.Context{Now: now, Ops: new(op.Ops)}, keybind.ActionNewWindow)
+	if !st.newWindowPending {
+		t.Fatal("metadata request did not mark a pending new window")
+	}
+	st.pollNewWindow(layout.Context{Now: now.Add(300 * time.Millisecond), Ops: new(op.Ops)})
+	select {
+	case <-opened:
+	case <-time.After(time.Second):
+		t.Fatal("new window did not open after the metadata timeout")
+	}
+	if st.newWindowPending {
+		t.Fatal("new window still pending after the timeout")
+	}
+}

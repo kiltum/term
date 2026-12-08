@@ -4,6 +4,7 @@ import (
 	"image"
 	"io"
 	"strings"
+	"time"
 	"unicode"
 
 	"gioui.org/io/clipboard"
@@ -12,6 +13,7 @@ import (
 	"gioui.org/io/pointer"
 	"gioui.org/io/transfer"
 	"gioui.org/layout"
+	"gioui.org/op"
 
 	"github.com/kiltum/term/internal/cwd"
 	"github.com/kiltum/term/internal/input"
@@ -824,14 +826,20 @@ func (st *clientState) runAction(gtx layout.Context, action keybind.Action) {
 		st.clearSearch()
 	case keybind.ActionNewWindow:
 		if st.opts.NewWindow != nil && !st.newWindowPending {
-			if st.sessionMetadata && st.session != 0 && st.conn != nil {
+			dir := st.newWindowCWD()
+			if !st.remoteCore && st.sessionMetadata && st.session != 0 && st.conn != nil {
 				// Ask the core for the live cwd: a silent `cd` produces no
-				// terminal frame, so the mirror can be stale. The metadata
-				// reply opens the window with the shell's actual directory.
+				// terminal frame, so the mirror can be stale. A short deadline
+				// keeps an unanswered request from disabling Cmd+N forever.
 				st.newWindowPending = true
+				st.newWindowFallback = dir
+				st.newWindowDeadline = gtx.Now.Add(250 * time.Millisecond)
 				st.send(&protocol.ListSessionMeta{})
+				if gtx.Ops != nil {
+					gtx.Execute(op.InvalidateCmd{At: st.newWindowDeadline})
+				}
 			} else {
-				st.opts.NewWindow(st.newWindowCWD())
+				st.opts.NewWindow(dir)
 			}
 		}
 	case keybind.ActionThemeMenu:

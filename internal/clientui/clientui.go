@@ -875,6 +875,7 @@ func (st *clientState) eventLoop(w *app.Window, windowClosed func(error)) {
 				st.processEvents(gtx, filters)
 			}
 			st.pollSelectionScroll(gtx)
+			st.pollNewWindow(gtx)
 			st.pollKeyChords(gtx)
 			st.coalesceHidden()
 			st.draw(gtx)
@@ -988,6 +989,22 @@ func (st *clientState) coalesceHidden() {
 
 // windowTitle follows the focused pane's OSC 0/2 title, falling back to the
 // configured window title.
+// pollNewWindow opens a new window if the live-CWD metadata reply did not
+// arrive in time. Local windows ask the core; remote views open immediately
+// because a core connection can be slow or an older core may not answer.
+func (st *clientState) pollNewWindow(gtx layout.Context) {
+	if !st.newWindowPending || st.newWindowDeadline.IsZero() || gtx.Now.Before(st.newWindowDeadline) {
+		return
+	}
+	st.newWindowPending = false
+	dir := st.newWindowFallback
+	st.newWindowFallback = ""
+	st.newWindowDeadline = time.Time{}
+	if st.opts.NewWindow != nil {
+		st.opts.NewWindow(dir)
+	}
+}
+
 func (st *clientState) windowTitle() string {
 	title := "term"
 	if st.picker != nil {

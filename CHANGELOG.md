@@ -4,6 +4,15 @@ All notable changes are recorded here. The project follows
 [Semantic Versioning](https://semver.org/): `MAJOR.MINOR.PATCH`, with release
 candidates tagged `-rc.N`.
 
+## [1.1.12] - 2026-12-08
+
+### Fixed
+
+- `cmd+n` no longer stops opening windows after the client has switched to a
+  remote session. Remote views open a new window immediately instead of
+  waiting for session metadata, and a local live-CWD lookup now falls back
+  after a short deadline instead of leaving the action pending forever.
+
 ## [1.1.11] - 2026-12-08
 
 ### Added

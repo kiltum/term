@@ -627,16 +627,18 @@ type clientState struct {
 	// Reconnect state (ADR 0020). connDone stops the reader of an abandoned
 	// connection; reconnectCh receives a new attachment from the keep-alive
 	// goroutine. These fields are only touched by the event loop.
-	connDone         chan struct{}
-	reconnecting     bool
-	reconnectGaveUp  bool
-	reconnectCh      chan attachResult
-	readOnlyAttach   bool
-	remoteCore       bool
-	sessionMetadata  bool
-	newWindowPending bool
-	pendingNewTab    bool
-	pendingNewPane   bool
+	connDone          chan struct{}
+	reconnecting      bool
+	reconnectGaveUp   bool
+	reconnectCh       chan attachResult
+	readOnlyAttach    bool
+	remoteCore        bool
+	sessionMetadata   bool
+	newWindowPending  bool
+	newWindowFallback string
+	newWindowDeadline time.Time
+	pendingNewTab     bool
+	pendingNewPane    bool
 
 	// In-window attach (ADR 0023). identity mirrors the session and panes
 	// this window displays for the control endpoint. switchCh carries a
@@ -929,6 +931,7 @@ func (st *clientState) beginReconnect() {
 	st.reconnecting = true
 	st.failed = false
 	st.newWindowPending = false
+	st.newWindowDeadline = time.Time{}
 	st.pendingNewTab = false
 	st.pendingNewPane = false
 	conn := st.conn
@@ -1183,6 +1186,8 @@ func (st *clientState) handleMessage(m protocol.Message) {
 	case *protocol.SessionMetaList:
 		if st.newWindowPending {
 			st.newWindowPending = false
+			st.newWindowDeadline = time.Time{}
+			st.newWindowFallback = ""
 			dir := st.newWindowCWD()
 			for _, meta := range m.Sessions {
 				if meta.Summary.ID == st.session && meta.CWD != "" && !st.localWindowsForRemoteView() {
@@ -1245,6 +1250,8 @@ func (st *clientState) handleMessage(m protocol.Message) {
 	case *protocol.Error:
 		st.pendingNewTab = false
 		st.pendingNewPane = false
+		st.newWindowPending = false
+		st.newWindowDeadline = time.Time{}
 		slog.Warn("clientui: core error", "code", m.Code, "message", m.Message)
 	default:
 		slog.Debug("clientui: message ignored", "type", m.Type())

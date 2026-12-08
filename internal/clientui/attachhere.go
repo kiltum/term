@@ -326,6 +326,8 @@ func (st *clientState) clearView() {
 	st.pendingNewTab = false
 	st.pendingNewPane = false
 	st.newWindowPending = false
+	st.newWindowFallback = ""
+	st.newWindowDeadline = time.Time{}
 	st.updateIdentity()
 }
 
