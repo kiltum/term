@@ -411,7 +411,7 @@ func TestDumpCommentsUnchangedDefaults(t *testing.T) {
 		"# width = 900",
 		"# style = \"block\"",
 		"# osc52 = \"ask\"",
-		"# case = \"smart\"",
+		"# case = \"insensitive\"",
 		"# copy = \"cmd+c\"",
 		"# font-increase = [\"cmd+equal\", \"cmd+plus\", \"cmd+shift+equal\", \"cmd+shift+plus\"]",
 	} {

@@ -4,6 +4,30 @@ All notable changes are recorded here. The project follows
 [Semantic Versioning](https://semver.org/): `MAJOR.MINOR.PATCH`, with release
 candidates tagged `-rc.N`.
 
+## [1.1.13] - 2026-12-13
+
+### Added
+
+- `cmd+f` opens an in-window find bar instead of a native text prompt. It has
+  a text field, previous/next buttons, a current/total match counter, a close
+  button, an `Aa` case toggle and a `Screen`/`History` scope toggle. Up/Down,
+  Enter/Shift+Enter and `cmd+g`/`cmd+shift+g` also move between matches; Esc
+  or clicking outside closes it and clears the highlight.
+- Search scope is limited to the active pane. `Screen` searches the live
+  screen; `History` searches the live screen plus all retained scrollback.
+
+### Changed
+
+- `[search] case` now only sets the find bar's initial case mode and defaults
+  to `insensitive`. The legacy `smart` value is accepted and starts
+  insensitive; the bar toggles case at runtime.
+
+### Fixed
+
+- Search no longer omits the visible screen when scrollback exists.
+- Searching starts at the first match near the current viewport instead of
+  jumping to the oldest scrollback match on every keystroke.
+
 ## [1.1.12] - 2026-12-08
 
 ### Fixed

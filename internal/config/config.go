@@ -193,9 +193,10 @@ type Paste struct {
 	MaxBytes int `toml:"max-bytes"`
 }
 
-// Search controls scrollback search behavior.
+// Search controls the find bar's initial case mode.
 type Search struct {
-	// Case is "smart" (the default), "sensitive" or "insensitive".
+	// Case is "insensitive" (the default), "sensitive" or the legacy "smart";
+	// the find bar toggles case at runtime and treats smart as insensitive.
 	Case string `toml:"case"`
 }
 
@@ -317,7 +318,7 @@ func Default() Config {
 		Bell:          Bell{Sound: true},
 		Paste:         Paste{Warn: true, MaxBytes: DefaultPasteMaxBytes},
 		Selection:     Selection{},
-		Search:        Search{Case: "smart"},
+		Search:        Search{Case: "insensitive"},
 		Reload:        Reload{Watch: true},
 	}
 }

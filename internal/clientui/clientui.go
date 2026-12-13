@@ -856,7 +856,7 @@ func (st *clientState) eventLoop(w *app.Window, windowClosed func(error)) {
 				continue
 			}
 			st.pollClipboardAsk()
-			st.pollSearchPrompt()
+			st.pollSearchOverlay(gtx)
 			st.pollPasteAsk()
 			st.pollFont()
 			if st.clipboardWrite != "" {
@@ -869,6 +869,8 @@ func (st *clientState) eventLoop(w *app.Window, windowClosed func(error)) {
 			switch {
 			case st.picker != nil:
 				st.processPickerEvents(gtx, filters)
+			case st.search != nil:
+				st.processSearchOverlayEvents(gtx, filters)
 			case st.themeMenu != nil:
 				st.processThemeMenuEvents(gtx, filters)
 			default:

@@ -291,17 +291,23 @@ in `vt`, `internal/*` and esctest2; this file is the interactive layer.
 
 ## Search and keybindings
 
-- [ ] `Cmd+F` prompts for text; a match in scrollback scrolls into view and is
-      highlighted, with all visible matches highlighted.
-- [ ] `Cmd+G` / `Cmd+Shift+G` move to the next/previous match.
-- [ ] `Escape` clears the search highlight; typing does not affect the query.
+- [ ] `Cmd+F` opens the find bar at the top right; typing searches the active
+      pane, the counter shows the current/total matches and the first match is
+      highlighted, with all matches highlighted.
+- [ ] The bar's `↑`/`↓` buttons, `Up`/`Down`, `Enter`/`Shift+Enter` and
+      `Cmd+G`/`Cmd+Shift+G` move between matches; the counter updates.
+- [ ] `Aa` toggles case sensitivity; it starts insensitive by default.
+      `Screen`/`History` limits the search to the live screen or includes
+      all retained scrollback.
+- [ ] `Escape` or the `×` button closes the bar and clears the highlight;
+      typing does not reach the shell while the bar is open.
 - [ ] Search works across a soft-wrapped line and with CJK/emoji.
-- [ ] `[search] case = "sensitive"` makes `Foo` differ from `foo`;
-      `"insensitive"` matches either; the default `"smart"` ignores case until
-      the query has an uppercase letter.
+- [ ] `[search] case = "sensitive"` starts the bar with case matching on;
+      `"insensitive"` (default) matches either. The legacy `"smart"` starts
+      insensitive.
 - [ ] `[keybindings]` can rebind search, for example
       `search = "ctrl+shift+k"`; the old key stops working and the new one
-      opens the prompt.
+      opens the find bar.
 - [ ] `copy = "none"` unbinds the action without failing startup; an unknown
       key or action fails startup with a clear message.
 - [ ] With two or more live sessions that include a free one, running `term`

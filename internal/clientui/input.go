@@ -817,7 +817,7 @@ func (st *clientState) runAction(gtx layout.Context, action keybind.Action) {
 	case keybind.ActionPaste:
 		gtx.Execute(clipboard.ReadCmd{Tag: st.tag})
 	case keybind.ActionSearch:
-		st.requestSearchPrompt()
+		st.toggleSearch()
 	case keybind.ActionSearchNext:
 		st.searchNext(1)
 	case keybind.ActionSearchPrev:

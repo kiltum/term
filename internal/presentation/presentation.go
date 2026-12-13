@@ -91,7 +91,8 @@ type Options struct {
 	SessionLabel string
 	// Keybindings are the effective window-local shortcuts. Nil uses defaults.
 	Keybindings []keybind.Binding
-	// SearchCase is "smart" (default), "sensitive" or "insensitive".
+	// SearchCase is the find bar's initial case mode: "sensitive" starts with
+	// case matching on; "insensitive" and the legacy "smart" start case off.
 	SearchCase string
 	// NewWindow opens another terminal window in this process. The client
 	// fills it in; Nil makes the action a no-op.

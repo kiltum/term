@@ -197,9 +197,10 @@
 # word-chars = ""
 
 [search]
-# Case matching: "smart" (ignore case unless the query has an
-# uppercase letter), "sensitive" or "insensitive".
-# case = "smart"
+# Initial case mode for the find bar: "insensitive" (default) or
+# "sensitive". The legacy "smart" value is accepted and starts
+# insensitive; the find bar toggles case at runtime.
+# case = "insensitive"
 
 [reload]
 # Watch config.toml for changes and apply them automatically. A

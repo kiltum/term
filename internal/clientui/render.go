@@ -257,6 +257,7 @@ func (st *clientState) draw(gtx layout.Context) {
 	st.paintTabBar(gtx)
 	st.paintBellFlash(gtx)
 	st.drawThemeMenu(gtx)
+	st.drawSearchOverlay(gtx)
 }
 
 // Visual bell timing. The flash is a short, translucent full-window overlay

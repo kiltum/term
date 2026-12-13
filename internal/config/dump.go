@@ -323,8 +323,9 @@ func dumpFor(c Config, path string, explicit bool) string {
 	b.WriteString("\n")
 
 	b.WriteString("[search]\n")
-	b.WriteString("# Case matching: \"smart\" (ignore case unless the query has an\n")
-	b.WriteString("# uppercase letter), \"sensitive\" or \"insensitive\".\n")
+	b.WriteString("# Initial case mode for the find bar: \"insensitive\" (default) or\n")
+	b.WriteString("# \"sensitive\". The legacy \"smart\" value is accepted and starts\n")
+	b.WriteString("# insensitive; the find bar toggles case at runtime.\n")
 	value(&b, c.Search.Case != defaults.Search.Case, "case = %s", quote(c.Search.Case))
 	b.WriteString("\n")
 

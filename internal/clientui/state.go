@@ -77,15 +77,17 @@ type paneState struct {
 	historyRequested int
 
 	// Search state. Matches are absolute document ranges.
-	searchQuery     string
-	searchMatches   []selection.Range
-	searchIndex     int
-	searchLoading   bool
-	searchFrom      int
-	searchTo        int
-	searchNext      int
-	searchLoaded    int
-	searchRequested int
+	searchQuery      string
+	searchMatches    []selection.Range
+	searchIndex      int
+	searchLoading    bool
+	searchFrom       int
+	searchTo         int
+	searchNext       int
+	searchLoaded     int
+	searchRequested  int
+	searchCase       search.CaseMode
+	searchScreenOnly bool
 
 	// Inline images: decoded placements, animation tables and kitty U=1
 	// virtual sources. All are bounded by the same budgets as the old UI.
@@ -284,11 +286,6 @@ type fontResult struct {
 	data   []byte
 	index  int
 	err    error
-}
-
-type searchPromptResult struct {
-	query string
-	ok    bool
 }
 
 type pasteDecision struct {
@@ -520,21 +517,19 @@ type clientState struct {
 	// not run a window manager.
 	quitAll func()
 
-	opts             presentation.Options
-	colors           client.Colors
-	selectionColor   color.NRGBA
-	bindings         []keybind.Binding
-	colorGlyph       colorGlyphFunc
-	bellLimiter      *policy.RateLimiter
-	notifLimiter     *policy.RateLimiter
-	clipAsk          chan clipboardDecision
-	clipAskBusy      bool
-	clipboardWrite   string
-	searchPromptCh   chan searchPromptResult
-	searchPromptBusy bool
-	pasteCh          chan pasteDecision
-	pasteBusy        bool
-	pasteAsk         *pasteAsk
+	opts           presentation.Options
+	colors         client.Colors
+	selectionColor color.NRGBA
+	bindings       []keybind.Binding
+	colorGlyph     colorGlyphFunc
+	bellLimiter    *policy.RateLimiter
+	notifLimiter   *policy.RateLimiter
+	clipAsk        chan clipboardDecision
+	clipAskBusy    bool
+	clipboardWrite string
+	pasteCh        chan pasteDecision
+	pasteBusy      bool
+	pasteAsk       *pasteAsk
 
 	// OSC 50 family resolution runs off the frame thread. fontReqCh carries
 	// the latest request, fontResCh its result; fontGen rejects stale answers.
@@ -614,6 +609,7 @@ type clientState struct {
 	// themeName is the theme confirmed from the Cmd+I overlay; reloads keep it.
 	themeName string
 	themeMenu *themeMenuState
+	search    *searchOverlay
 
 	// sharedSession is set when the core negotiated shared-session: several
 	// input-capable clients may attach, and this client keeps its own active
@@ -682,7 +678,6 @@ func newClientState(conn coreConn, opts presentation.Options) *clientState {
 		bellLimiter:    policy.NewBellLimiter(nil),
 		notifLimiter:   policy.NewNotificationLimiter(nil),
 		clipAsk:        make(chan clipboardDecision, 1),
-		searchPromptCh: make(chan searchPromptResult, 1),
 		pasteCh:        make(chan pasteDecision, 1),
 		fontReqCh:      make(chan fontRequest, 1),
 		fontResCh:      make(chan fontResult, 1),
@@ -765,6 +760,7 @@ func (st *clientState) applyPresentation(opts presentation.Options) {
 	// A reload rebuilds client settings; an open preview closes. A confirmed
 	// theme from the overlay survives the reload.
 	st.themeMenu = nil
+	st.closeSearchOverlay()
 	if st.themeName != "" {
 		if t, err := themes.LoadBuiltin(st.themeName); err == nil {
 			opts = themeOptions(opts, t)
@@ -1646,57 +1642,36 @@ func (st *clientState) pollClipboardAsk() {
 	}
 }
 
-const (
-	searchRowWindow = 20_000
-	searchPageRows  = 512
-)
+const searchPageRows = 512
 
-func (st *clientState) pollSearchPrompt() {
-	select {
-	case r := <-st.searchPromptCh:
-		st.searchPromptBusy = false
-		if r.ok && r.query != "" {
-			st.beginSearch(r.query)
-		}
-	default:
-	}
-}
-
-func (st *clientState) requestSearchPrompt() {
-	if st.searchPromptBusy || st.conn == nil {
-		return
-	}
-	st.searchPromptBusy = true
-	label := st.opts.SessionLabel
-	if label == "" {
-		label = "term"
-	}
-	go func() {
-		q, ok, _ := platform.PromptText(label+" — search", "Find:")
-		select {
-		case st.searchPromptCh <- searchPromptResult{query: q, ok: ok}:
-		case <-st.done:
-		}
-		st.frameInvalidate()
-	}()
-}
-
-func (st *clientState) beginSearch(query string) {
+func (st *clientState) beginSearch(query string, caseMode search.CaseMode, screenOnly bool) {
 	p := st.activePane()
 	if p == nil {
 		return
 	}
 	p.searchQuery = query
+	p.searchCase = caseMode
+	p.searchScreenOnly = screenOnly
 	p.searchMatches = nil
 	p.searchIndex = 0
-	p.searchLoading = true
+	p.searchLoading = false
 	p.searchRequested = historyNone
-	p.searchFrom = max(0, p.mirror.ScrollbackLen()-searchRowWindow)
-	p.searchTo = p.mirror.ScrollbackLen()
-	p.searchNext = p.searchFrom
+	p.searchFrom = 0
+	p.searchTo = 0
+	p.searchNext = 0
 	p.searchLoaded = 0
 	p.historyRequested = historyNone
-	if p.searchFrom < p.searchTo {
+	if query == "" {
+		p.viewportDirty = true
+		st.invalidate()
+		return
+	}
+	if !screenOnly {
+		p.searchFrom = 0
+		p.searchTo = p.mirror.ScrollbackLen()
+		p.searchLoading = p.searchFrom < p.searchTo
+	}
+	if p.searchLoading {
 		st.requestSearchPage(p)
 	} else {
 		st.finishSearch(p)
@@ -1724,11 +1699,15 @@ func (st *clientState) historyRows(p *paneState, h protocol.PaneHistory) {
 	if p.searchLoading && p.searchRequested != historyNone && int(h.FirstDocRow) == p.searchRequested {
 		p.mirror.ApplyHistory(h)
 		n := len(h.Rows)
+		if n == 0 {
+			st.finishSearch(p)
+			return
+		}
 		p.searchLoaded += n
 		p.searchNext += n
 		p.searchRequested = historyNone
 		p.viewportDirty = true
-		if p.searchNext < p.searchTo && p.searchLoaded < searchRowWindow {
+		if p.searchNext < p.searchTo {
 			st.requestSearchPage(p)
 			return
 		}
@@ -1744,35 +1723,62 @@ func (st *clientState) finishSearch(p *paneState) {
 	if p.searchQuery == "" {
 		return
 	}
-	base := p.searchFrom
-	src := p.mirror.SearchSource()
-	line := src.Line
-	wrap := src.Wrapped
-	src.Line = func(row int) []vt.Cell { return line(row + base) }
-	src.Wrapped = func(row int) bool { return wrap(row + base) }
-	matches := search.Find(src, p.searchQuery, search.Options{
-		Case:       searchCase(st.opts.SearchCase),
-		MaxRows:    p.searchLoaded,
-		MaxMatches: 10_000,
-	})
-	for i := range matches {
-		matches[i].Anchor.Row += base
-		matches[i].Focus.Row += base
+	opts := search.Options{Case: p.searchCase, MaxMatches: search.DefaultMaxMatches}
+	_, rows := p.mirror.Size()
+	sb := p.mirror.ScrollbackLen()
+	switch {
+	case p.searchScreenOnly:
+		p.searchMatches = findRows(p, sb, rows, opts)
+	case p.searchLoaded == sb:
+		// One contiguous scan keeps a soft wrap across the scrollback/screen
+		// boundary searchable.
+		p.searchMatches = findRows(p, 0, sb+rows, opts)
+	default:
+		// New scrollback rows arrived while pages were loading; search the
+		// cached history and the live screen separately.
+		matches := findRows(p, 0, p.searchLoaded, opts)
+		matches = append(matches, findRows(p, sb, rows, opts)...)
+		p.searchMatches = matches
 	}
-	p.searchMatches = matches
-	p.searchIndex = 0
+	p.searchIndex = searchStartIndex(p)
 	st.focusSearch(p)
 }
 
-func searchCase(name string) search.CaseMode {
-	switch name {
-	case "sensitive":
-		return search.CaseSensitive
-	case "insensitive":
-		return search.CaseInsensitive
-	default:
-		return search.SmartCase
+// searchStartIndex picks the first match at or below the current viewport top,
+// falling back to the newest match. It keeps the view near where the user is
+// instead of jumping to the oldest scrollback match on every keystroke.
+func searchStartIndex(p *paneState) int {
+	if len(p.searchMatches) == 0 {
+		return 0
 	}
+	top := max(0, p.mirror.ScrollbackLen()-p.scrollOffset)
+	for i, m := range p.searchMatches {
+		if m.Anchor.Row >= top {
+			return i
+		}
+	}
+	return len(p.searchMatches) - 1
+}
+
+// findRows searches rows [base, base+count) and shifts matches back to
+// document coordinates.
+func findRows(p *paneState, base, count int, opts search.Options) []selection.Range {
+	if count <= 0 {
+		return nil
+	}
+	src := p.mirror.SearchSource()
+	line, wrap := src.Line, src.Wrapped
+	src.Line = func(row int) []vt.Cell { return line(row + base) }
+	src.Wrapped = func(row int) bool { return wrap(row + base) }
+	opts.MaxRows = count
+	matches := search.Find(src, p.searchQuery, opts)
+	if base != 0 {
+		for i := range matches {
+			matches[i].Anchor.Row += base
+			matches[i].Focus.Row += base
+		}
+	}
+	return matches
 }
 
 func (st *clientState) focusSearch(p *paneState) {
@@ -1801,7 +1807,10 @@ func (st *clientState) searchNext(delta int) {
 }
 
 func (st *clientState) clearSearch() {
-	p := st.activePane()
+	st.clearSearchPane(st.activePane())
+}
+
+func (st *clientState) clearSearchPane(p *paneState) {
 	if p == nil {
 		return
 	}
