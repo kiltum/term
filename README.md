@@ -1,147 +1,234 @@
-# term
+<p align="center">
+  <img src="icon/png/terminal-128.png" width="96" alt="term icon">
+</p>
 
-A GPU-accelerated terminal emulator written in Go, targeting macOS first.
+<h1 align="center">term</h1>
 
-> **Status: v1 release candidate.** The headless protocol core, TOML config and
-> themes, fonts/fallback/color emoji, ligatures, mouse/focus/keyboard protocols,
-> selection/search/reflow, hyperlinks, OSC 22/50, config reload, inline images,
-> sixel and kitty animation/placeholders are implemented. Tabs and splits ship
-> with draggable ratios, directional focus and overflow scrolling. The headless
-> esctest2 baseline is 526 passed, 41 known xterm bugs, 0 failed, and vttest
-> screen features pass. Recorded benchmarks live in `benchmarks/`, and `make
-> package` builds a universal unsigned macOS `.app`. macOS developer polish is
-> implemented: window padding/opacity/background images, per-pane font zoom and
-> per-style font families. **M6 is now the default path**: `term` starts or
-> attaches to a headless per-user core, runs each pane in a worker process and
-> renders through a new Gio client whose window can close without killing the
-> session. The client covers terminal input/render, tabs/splits, resize,
-> scrollback, selection/copy, paste (with unsafe-paste confirmation), mouse
-> reporting, search, links, OSC 22/50, notifications/OSC 52 policy, background
-> images and multiple windows. The headless control plane adds `term ctl` and
-> a stdio MCP server for local agents (`term mcp`), including session creation,
-> input, capture and waits. Client presentation config reloads live (watch,
-> `cmd+alt+r`, SIGHUP). Inline images (iTerm2, kitty, sixel and placeholders)
-> and the multiple-session picker are implemented; image replay after
-> reattaching to a session that already has images is still pending. A local
-> client can attach to a remote core over SSH (`term attach --ssh host`); the
-> remote host only needs the static `term-headless` binary. The v1
-> in-process window has been removed; the core/client path is the only UI. Linux
-> ships static `term-headless` binaries and `.deb`/`.rpm` packages (the Gio UI
-> package is built on a Linux host). Developer ID signing/notarization remains
-> paused. See [docs/ROADMAP.md](docs/ROADMAP.md).
+<p align="center">
+  <strong>A fast, session-first terminal and multiplexer that stays out of your way.</strong><br>
+  GPU-rendered on macOS and Linux · sessions locally and over SSH · one core for the GUI, the TUI and agents
+</p>
 
-## Goals
+<p align="center">
+  <a href="https://github.com/kiltum/term/releases/latest">Download</a>
+  · <a href="docs/USAGE.md">User guide</a>
+  · <a href="docs/COMPARISON.md">Comparison</a>
+  · <a href="CHANGELOG.md">Changelog</a>
+</p>
 
-- Complete modern protocol support: truecolor/256/16 colors, wide chars and
-  emoji, styled underlines, OSC 4/7/8/10/11/12/52/133/1337, synchronized output,
-  mouse reporting, bracketed paste, focus events, scrollback, inline images and
-  allowlisted, underlined, confirmation-gated hyperlinks.
-- A headless, reusable `vt` core that passes `vttest` and `esctest2`.
-- A native-feeling macOS app and a working Linux client.
-- Smooth 120 Hz rendering with damage tracking.
+`term` is a terminal emulator and multiplexer written in Go. A small per-user
+core owns your panes; the native GUI, an ANSI text client and automation tools
+all attach to the same sessions. Close a window and the shell keeps running.
+Attach again locally or over SSH, from a GUI or from a server with no display.
 
-## Requirements
+It is not a wrapper around another terminal. The VT core, renderer, input
+encoder, session core and clients are all part of this repository.
 
-- Go 1.27.3+ (the version declared in `go.mod`)
-- `make`
-- macOS 13+ (Apple silicon or Intel) with the Xcode command-line tools (cgo)
-- Linux with a C toolchain and X11/Wayland/EGL development packages; see
-  [docs/LINUX.md](docs/LINUX.md). The core, workers, control plane, MCP server
-  and Gio client build and run, and `.deb`/`.rpm` packages ship for
-  `term-headless` and the Gio UI.
-- For the full `make` (format, lint, test, build): the pinned golangci-lint,
-  gofumpt, goimports and benchstat, installed once with `make tools`.
+## Why term?
 
-## Build and run
+- **A multiplexer by default.** Not an optional mode: the per-user core owns
+  every pane. Close the window, run `term ls`, attach from the GUI or TUI, or
+  open another window; tabs, splits, scrollback and programs stay. Several
+  clients can share a session with input-only or read-only attachments.
+- **Remote sessions without tmux.** `term attach --ssh host` attaches the local
+  client to that host's core over SSH stdio. `term ls --ssh`, `term tui --ssh`
+  and `term cp --ssh` use the same path. The remote side only needs the static
+  `term-headless` binary.
+- **A client for every situation.** The Gio GUI is the normal client. `term tui`
+  renders the same session in any ANSI terminal; `term-headless tui` is pure Go
+  and needs no GPU, display server or cgo. `term ctl` and `term mcp` let scripts
+  and agents drive it headlessly.
+- **Friendly to LLMs and scripts.** MCP is built in (`term mcp`), not a plugin.
+  Agents can create or join sessions, send keys, wait for text, capture a pane,
+  screenshot it and move files. term also implements the OSC 7501 program-status
+  protocol introduced by Rex, so tools can report working, blocked or done in
+  the tab bar, picker and `term ls`.
+- **Details that make daily use calmer.** A VS Code-style find bar, per-pane
+  font zoom, lossless resize reflow, selection auto-scroll, live config reload,
+  configurable tab widths, background images, transparency and padding.
+- **macOS polish that is hard to find elsewhere.** A cursor color can follow
+  the active keyboard layout, so a glance shows whether you are typing US,
+  Russian or anything else. Applications that set their own cursor color still
+  win.
+- **Careful defaults.** Terminal output is untrusted: clipboard writes ask by
+  default, links are allowlisted and confirmed, image file transfers are
+  refused, paste warns, and every sequence is capped. Local control is a
+  same-user Unix socket, not a network listener; remote access is your own SSH.
+- **Protocol depth.** Truecolor, 256/16 colors, wide chars and grapheme
+  clusters, styled underlines, kitty keyboard, synchronized output, mouse and
+  focus reporting, bracketed paste, hyperlinks, sixel, iTerm2 inline images and
+  the kitty graphics protocol, including animation and Unicode placeholders.
+
+## What's new in 1.1.13
+
+`cmd+f` now opens an in-window find bar instead of a native text prompt:
+
+- text field with a current/total match counter
+- previous/next buttons, plus Up/Down, Enter/Shift+Enter and
+  `cmd+g` / `cmd+shift+g`
+- `Aa` case toggle, insensitive by default
+- `Screen` / `History` scope; History searches all retained scrollback
+- `×`, Esc or a click outside closes the bar and clears the highlight
+
+Search now includes the visible screen when scrollback exists, and starts at
+the match nearest the current viewport instead of jumping to the oldest one.
+
+Recent releases also added broadcast input (`cmd+shift+i`), in-window
+`term attach` with a return stack and `--destroy`, the agent-oriented
+`term mcp help` guide, lossless resize reflow and selection auto-scroll. See
+the [changelog](CHANGELOG.md).
+
+## How it compares
+
+The short version: **term, WezTerm and Rex have built-in remote multiplexing;
+kitty and Ghostty leave persistence to tmux, zellij or an external helper.**
+term is the one here with a built-in text-mode client, and it adds two details
+the others do not document: per-keyboard-layout cursor colors and in-window
+attach with a return stack.
+
+| | term | kitty | Ghostty | WezTerm | Rex |
+|---|---|---|---|---|---|
+| GPU client | Yes | Yes | Yes | Yes | Yes (libghostty) |
+| Tabs and splits | Yes | Yes | Yes | Yes | Yes |
+| Ligatures | Yes | Yes | Yes | Yes | Yes (libghostty) |
+| Inline images | kitty + iTerm2 + sixel | kitty | kitty | kitty + iTerm2 + sixel¹ | kitty (libghostty) |
+| Built-in multiplexer / session core | Yes, local and remote | No built-in server | No built-in server | Mux domains | Server |
+| Remote sessions over SSH | Yes | SSH kittens, no persistent server | SSH setup only | Yes (SSH/TLS domains) | Yes (SSH/Tailscale) |
+| Text/headless client | Yes, `term tui` | No | No | No | No |
+| Agent control | MCP, CLI, waits, screenshot | Remote control CLI | AppleScript (macOS; no capture) | CLI | CLI/API/agent skill |
+| Cursor color by keyboard layout | Yes (macOS) | No public option | No public option | No public option | No public option |
+| In-window attach with return stack | Yes | No | No | No | No |
+| Config | TOML, live reload | `kitty.conf` | Ghostty config | Lua | `init.lua` |
+| Platforms | macOS, Linux | macOS, Linux, BSD | macOS, Linux | macOS, Linux, Windows, BSD | macOS, iOS, Windows alpha; server on macOS/Linux/FreeBSD/Windows |
+
+¹ WezTerm documents sixel as experimental. Rex's docs say it uses libghostty
+but do not list every rendering feature; the libghostty rows reflect the
+Ghostty core it inherits.
+
+Checked against each project's public documentation on 2026-12-13. “No” means
+no documented built-in feature, not that a plugin or external tool cannot add
+it. The detailed matrix and source links are in
+[docs/COMPARISON.md](docs/COMPARISON.md). Corrections with a source are welcome.
+
+## Install
+
+### macOS
+
+Download the latest `term-v*-macos.zip` from
+[Releases](https://github.com/kiltum/term/releases/latest), unzip it and move
+`term.app` to Applications. The build is unsigned: on first launch,
+right-click the app and choose **Open**.
+
+### Linux
+
+Release assets include static `term-headless` `.deb` and `.rpm` packages for
+amd64 and arm64. The Gio UI is built from source on a Linux host; see
+[docs/LINUX.md](docs/LINUX.md). The headless core, workers, control plane, MCP
+server and text client need no X11 or Wayland.
+
+### From source
 
 ```sh
-make tools               # once: pinned golangci-lint, gofumpt, goimports, benchstat
-make build               # needs only Go and the C toolchain
-./bin/term --version
-./bin/term-headless --version   # pure-Go core/worker/proxy companion
-make run                # login shell
-./bin/term -e 'vim'     # arbitrary command
-./bin/term -font-size 16
-./bin/term -theme 'Rose Pine Moon'   # this run only; see -list-themes
-./bin/term -list-fonts -cyrillic     # monospaced fonts with Cyrillic glyphs
-./bin/term -config ./config.example.toml
-./bin/term icat picture.png   # inline image viewer
-./bin/term ls                 # list live sessions with their ids
-./bin/term attach 2           # attach a window to session 2
-./bin/term attach --ssh me@dev 1  # attach to session 1 on me@dev over SSH
-./bin/term attach --destroy 2     # remove session 2 when its window closes
-./bin/term ls --ssh me@dev    # list that remote machine's sessions
-./bin/term help               # commands, flags and examples
-./bin/term ctl ls             # same list, scriptable
-./bin/term ctl new --name build
-./bin/term ctl send 2 1 'make test' --enter
-./bin/term ctl capture 2 1    # print the pane's visible text
-./bin/term mcp                # stdio MCP server for local agents
-./bin/term mcp help           # agent-oriented guide to the MCP tools
-./bin/term tui                # text-mode client in the current terminal
-./bin/term tui 2              # ... attached to session 2
-./bin/term tui --ssh me@dev   # ... to a session on a remote core
-./bin/term cp ./build.log :/tmp/            # upload into a session's cwd
-./bin/term cp --ssh me@dev :logs/app.log .  # download from a remote session
-./bin/term install-cli        # link term and term-headless into PATH
-make linux                     # static Linux term-headless for remote hosts (amd64 + arm64)
-make dist                      # macOS zip + Linux .deb/.rpm packages for testers
-UI=0 make linux-packages       # .deb and .rpm for term-headless (from any machine)
-make linux-packages            # on Linux: .deb/.rpm for term-headless and the UI
-TERM_DEBUG=1 make run        # event-loop debug logging
+git clone https://github.com/kiltum/term.git
+cd term
+make build          # Go 1.27.3+ and a C toolchain for the macOS GUI
+./bin/term
 ```
 
-`make build` and `make run` need only Go and the C toolchain. Plain `make`
-(which runs `fmt-check vet test build linux`), `make lint`, `make fmt` and
-`make fmt-check` also use the pinned developer tools: `make tools` installs
-them into `$(go env GOPATH)/bin`, where the Makefile looks, so no `PATH` change
-is needed (add it only if you want to run them by hand). A missing tool stops
-the target with a `run 'make tools' once` hint instead of a shell error.
+`make build` produces `bin/term`, the OpenGL fallback `bin/term-gl` and the
+pure-Go `bin/term-headless`. `make tools` installs the pinned developer tools
+for linting, formatting and packaging. Full build, package and cross-build
+instructions are in [docs/USAGE.md](docs/USAGE.md).
 
-Closing a window detaches it; the core and its panes keep running. Additional
-windows (`Cmd+N`) are created inside the same UI process, so macOS shows one
-application. Use `term ls` to see which sessions are attached, then
-`term attach <id>` to choose one explicitly. A session is a workspace, not a
-tab: `cmd+t` adds a tab or split (one pane and worker) inside the current
-session, while `cmd+n` creates a separate session/window. Human `term ls`
-lists sessions; use `term ls --json` or `term ctl panes <id>` for the tab and
-pane counts. Without an id, `term` and
-`term attach` join the newest session that has no resize owner, or create a new
-session when every one is already attached. `term attach <id>` can also join a
-session another window or agent drives: input is shared, resize follows the
-smallest interactive client, and `term attach --read-only <id>` stays an
-observer. Running `term attach` (local or `--ssh`) inside a term pane reuses
-the window showing that pane; `cmd+alt+w` returns to the previous session.
-`term attach --destroy <id>` removes the session when that view closes or is
-replaced. Set `[window] attach-in-place = false` to make attach open a new
-window instead. `Cmd+N` is a new terminal: it
-always creates a fresh session rather than reattaching to a detached one.
-When several sessions are available and at least one is free, the launch
-window shows a picker: arrows or `j`/`k` choose, Enter attaches, `r` renames,
-`d` deletes the selected session after a `y`/`N` confirmation (this works even
-for a session another window controls, so a wedged program can be removed
-without entering it), `n` creates a session and `q` quits. When every session
-is already attached, a plain `term` launch creates a new session instead;
-`term attach` with no id still opens the picker, and `term attach <id>` joins
-one explicitly.
+## Quick start
 
-`term ctl` is the headless control CLI (`ls`, `new`, `panes`, `send`, `keys`,
-`capture`, `wait`, `resize`, `close`); a session it creates keeps running after
-the command exits. `term cp` moves one file between this machine and a local or
-remote session's working directory over the same SSH target as attach;
-`term mcp` exposes upload/download as tools. A core update is handed over to
-the new binary without ending sessions: clients reconnect and reattach, and a
-running child keeps its original worker until the pane exits. `term mcp` exposes the same control plane to local agents
-over stdio using the Model Context Protocol. A session created through MCP is
-controlled by that server; on a shared-session core an agent may attach to a
-UI-owned session with input only (no resize), and an older core makes it
-read-only. The
-tools include `term_screenshot`, which renders a pane's visible grid to PNG with
-the headless software renderer, so an agent can look at the screen without a
-display server or macOS screen-recording permission. `term mcp help` prints a
-task-oriented guide written for an LLM/automation agent, including the safety
-rules, recommended workflow and per-tool reference. An
-example MCP client configuration:
+The most useful commands:
+
+| Command | What it does |
+|---|---|
+| `term` | Open the picker, attach to a free session, or create one |
+| `term ls` | List live sessions and whether they are attached |
+| `term attach [id]` | Attach a GUI window to a session |
+| `term tui [id]` | Attach in the current terminal, no GPU needed |
+| `term attach --ssh me@dev [id]` | Attach to a session on another host |
+| `term attach --destroy id` | Remove a session when its view closes |
+| `term cp [--ssh host] SRC :DST` | Copy a file to or from a session's cwd |
+| `term ctl <cmd>` | Script sessions: `ls`, `new`, `send`, `capture`, `wait` |
+| `term mcp` | Start the stdio MCP server for local agents |
+| `term help` | Commands, flags and examples |
+
+Common keys:
+
+| Key | Action |
+|---|---|
+| `cmd+t` | New tab |
+| `cmd+n` | New window and session |
+| `cmd+d` / `cmd+shift+d` | Split right / down |
+| `cmd+[` / `cmd+]` | Previous / next pane |
+| `cmd+1` … `cmd+9` | Select tab |
+| `cmd+f` | Find bar |
+| `cmd+i` | Live theme preview |
+| `cmd+shift+i` | Broadcast input to every pane in the window |
+| `cmd+alt+w` | Close the window (or return to the previous in-window attach) |
+| `cmd+alt+r` | Reload configuration |
+
+`cmd+alt+w` closes the window; `cmd+q` quits the whole application. Closing a
+window detaches from its session, it does not kill it.
+
+## Multiplexing, sessions and remote work
+
+A session is a workspace, not a tab. `cmd+t` adds a tab or split inside the
+current session; `cmd+n` creates a separate session and window. This is the
+same multiplexer locally: `term ls`, `term attach` and `term tui` need no SSH
+and no tmux. The GUI’s own windows are clients of the core, so closing one is a
+detach, not an exit. Every session has an id you can list and attach to:
+
+```sh
+term ls
+term attach 3
+term attach --ssh me@dev 3      # the remote core keeps running
+term tui 3                      # same session, text client
+```
+
+The remote host only needs `term-headless`. `make linux` cross-builds static
+amd64 and arm64 binaries; the release packages install it under
+`/usr/bin/term-headless`. A bare remote name is resolved through the remote
+`PATH` and common install directories; `--remote-term /path` overrides it.
+
+Running `term attach` inside a term pane reuses the window showing that pane,
+keeps the previous session on a stack and returns with `cmd+alt+w`. Pass
+`--destroy` to remove the targeted session when that view closes. Set
+`[window] attach-in-place = false` to open a new window instead.
+
+## Built for agents and LLMs
+
+`term mcp` is a built-in MCP server, not an extension: it ships with the app and
+talks to the local core over the same private socket as the GUI. `term ctl` is
+the scriptable control CLI for everything else. A session created by either
+keeps running after the command exits.
+
+```sh
+term ctl new --name build
+term ctl send 2 1 'make test' --enter
+term ctl wait 2 1 --text 'PASS' --timeout 120s
+term ctl capture 2 1
+```
+
+The MCP tools list and create sessions, send input, capture output, wait for
+text, screenshot a pane, upload and download. On a shared-session core, agents
+can join a human session with input only, without taking over its geometry. A
+pane screenshot is rendered by the software renderer, so it needs no macOS
+screen-recording permission. `term mcp help` prints a task-oriented guide
+written for an LLM.
+
+For the programs themselves, term supports **OSC 7501**, the program-status
+protocol introduced by Rex. A program can report `idle`, `working`, `done`,
+`blocked` or `error`, with progress and a short message; term shows that state
+in the tab bar, picker and `term ls` without turning it into bells or desktop
+notifications. The canonical specification is
+[docs/reference/osc-7501-program-status.md](docs/reference/osc-7501-program-status.md).
+
+A minimal MCP client configuration:
 
 ```json
 {
@@ -151,247 +238,92 @@ example MCP client configuration:
 }
 ```
 
-### Text client and constrained hosts
-
-`term tui` (also `term-headless tui`) renders a session with ANSI escapes in
-the current terminal, using the same core, protocol and input encoding as the
-GUI. It needs no GPU, display or cgo, which makes it the fallback for servers,
-serial and air-gapped hosts, and low-memory machines. With several sessions it
-shows a picker (arrows or `j`/`k`, Enter attaches, `n` creates, `q` quits). A
-session already driven by another client opens read-only. `Ctrl+Q` detaches
-without touching the session. Inline images, mouse selection and scrollback
-browsing are not available.
-
-`term install-cli` symlinks `term` and `term-headless` into `/usr/local/bin`
-when it is writable, otherwise `~/.local/bin`; the app menu has the same action
-under “Install Command Line Tool…”. It is never automatic and refuses to
-replace files it did not create. `term uninstall-cli` removes only those links.
-For `--ssh`, a bare remote `term-headless` is resolved through the remote
-`PATH`, then `~/.local/bin`, `~/bin`, `/usr/local/bin`, `/opt/homebrew/bin`,
-`/usr/bin` and `/bin`; pass `--remote-term /path/to/term-headless` for a custom
-install.
-
-On macOS the main binary checks for a Metal device at startup and, when there
-is none (most GPU-less virtual machines), runs the `term-gl` OpenGL build that
-ships next to it. `-opengl` forces that build; `TERM_GL_ACTIVE=1` is an
-internal loop guard.
-
-`term -version` prints the release tag (or `dev`), source commit, build time and
-toolchain. `make build` stamps these automatically; packaging can override them
-for a reproducible artifact:
-
-```sh
-make build VERSION=v1.0.0 COMMIT=$(git rev-parse --short HEAD) \
-  BUILD_DATE=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-```
-
-## Package (macOS)
-
-```sh
-make package            # clean user build: dist/term.app + dist/term-<version>-macos.zip
-make local              # diagnostic build installed at /Applications/term.app
-make package DIAG=1     # diagnostic bundle (for a tester who must capture a hang)
-make sign CODESIGN_IDENTITY='Developer ID Application: Your Name (TEAMID)'
-make notarize NOTARY_PROFILE=term-notary
-```
-
-`make package` is the artifact for users. `make local` builds the diagnostic
-variant in `dist-local/` (`term -version` ends with `diag`, and SIGUSR1 writes
-goroutine stacks) and installs it, so it never overwrites the clean user
-artifact; override the destination with `INSTALL_DIR=...`. Quit the running app
-first. Neither target requires an Apple Developer key. `make sign` and
-`make notarize` are separate opt-in steps and explain what to set when the
-identity or keychain profile is missing. `CODESIGN_IDENTITY=-` performs an
-ad-hoc signature for local testing.
-
-The bundle includes `Contents/Resources/term-hang-report.sh`: a tester who sees
-a hang runs it from another terminal and sends the one archive it prints. See
-[docs/DEBUGGING.md](docs/DEBUGGING.md).
-
-`make icons` regenerates the app-icon assets from the master artwork and needs
-ImageMagick; see [icon/README.md](icon/README.md).
-
-## Session state
-
-The last working directory is stored as machine-local state, separate from the
-config:
-
-```
-$XDG_STATE_HOME/term/state.json      # when XDG_STATE_HOME is absolute
-~/.local/state/term/state.json       # otherwise
-```
-
-The file is written atomically with private permissions and is safe to delete
-to reset the saved directory. A new tab, split or window starts in the focused
-pane's shell directory; the first window after launch uses the last saved
-directory unless `[shell] working-directory` overrides it. Window placement is
-left to the window manager and the initial size comes from `[window]`, matching
-other terminal emulators; geometry is not persisted across launches.
-
 ## Configuration
 
-On a first launch with no flags, `term` creates
-`$XDG_CONFIG_HOME/term/config.toml` (when that variable is absolute) or
-`~/.config/term/config.toml` with the commented defaults, so there is a
-complete file to edit immediately. If you already have a config and want to
-expand or regenerate it, the dumper is the same content:
+On first launch, `term` writes
+`$XDG_CONFIG_HOME/term/config.toml`, or `~/.config/term/config.toml` when that
+variable is not an absolute path. The file is strict TOML with commented
+defaults. `term -dump-config` prints the effective config; `term -theme` and
+`term -font-size` override values for one run.
 
 ```sh
-# Write to a new file, then replace the config: a redirect onto the file
-# term reads would truncate it before the load.
-./bin/term -dump-config > ~/.config/term/config.toml.new
+term -dump-config > ~/.config/term/config.toml.new
 mv ~/.config/term/config.toml.new ~/.config/term/config.toml
 ```
 
-The output names the config file it was generated from on its first line and
-finishes that advice with the exact write-back command, so copying it is
-enough. It prints every option with a comment. Values still at their default
-are commented out, while the active lines reproduce the current settings, so
-an existing config passed through `-dump-config` expands with the defaults you
-have not changed. Edit only what you need; unknown keys and invalid values
-fail startup with a clear message.
-[config.example.toml](config.example.toml) is a checked-in copy.
-
-A configuration left by an earlier release at
-`~/Library/Application Support/term/config.toml` is still read when the new
-path does not exist, and it suppresses first-run creation; move it to the new
-directory to make it the active file. Relative theme and font paths resolve
-against the config file's directory.
-
-Settings cover:
-
-- **Fonts** — `font-family` (installed family), `font-file`/`font-index` for a
-  `.ttf`/`.otf`/`.ttc`/`.otc`, `font-size`, `line-height`. `term -list-fonts`
-  lists monospaced families; add `-cyrillic`, `-hebrew`, `-greek`, `-arabic`,
-  `-devanagari` or `-thai` (or `-script name`, `-chars "..."`; add `-any` to
-  match any requested script instead of all) to keep only
-  families whose regular face covers the sample completely. For example,
-  `Courier` has no Cyrillic and is omitted, while `Courier New` is listed.
-  `-v` shows styles, path and coverage; `-json` is machine-readable. Monospaced fonts are
-  recommended; empty keeps the embedded Go Mono.
-- **Themes** — `[theme] name` selects an embedded theme from the bundled
-  Ghostty catalogue, for example `"Rose Pine Moon"`, `"Kanagawa Wave"` or
-  `"default"`; `./bin/term -list-themes` prints every name. `file = "..."` loads
-  a kitty `.conf`, Ghostty `.toml`, YAML, iTerm2 `.itermcolors` or Apple
-  Terminal `.terminal` theme instead. Inline color keys override the selected
-  theme; `selection` sets the highlight accent. `term -theme <name-or-file>`
-  uses a theme for that run only, without editing the config. Inside a window,
-  `cmd+i` opens a live theme list: ↑/↓ (or j/k) previews on that window only,
-  Enter keeps it and Esc restores the previous theme.
-- **Window, tabs and shell** — `[window] title/width/height/quit-on-last-close`,
-  `[tabbar] font-family/font-file/font-index/font-size/width/max-width/delimiter-size`,
-  `[tabbar.colors] foreground/background/active-background/accent/delimiter`,
-  `[shell] program/args/working-directory`, `[env]`,
-  `[cursor] style/blink`, `[cursor.layout-colors]` (macOS: cursor color per
-  keyboard layout).
-- **Behavior** — `scrollback`, `scroll-multiplier`, `[selection]
-  copy-on-select/clear-on-copy/word-chars`, `[clipboard] osc52`,
-  `[notifications]`, `[bell] sound/visual`, `[paste] warn/max-bytes` and
-  `[search] case`.
-- **Font fallback** — `font-fallback = true` (default) and
-  `fallback-fonts = ["Family", ...]` cover glyphs the primary font lacks.
-- **Ligatures and OSC 50** — `font-ligatures = true` shapes printable ASCII
-  runs so Fira Code/JetBrains Mono ligatures render. `font-osc50` controls
-  application-driven OSC 50 font changes and defaults to `true`; set it to
-  `false` to disable them.
-- **Live reload** — `[reload] watch = true` (the default) applies a settled
-  `config.toml` change without a keypress; `cmd+alt+r` or `SIGHUP` forces one.
-  The reload reapplies theme, fonts, ligatures, tab-bar settings, keybindings
-  and policy without restarting. An invalid or unreadable file leaves the
-  running settings untouched and is not retried until the file changes again;
-  set `watch = false` to disable automatic reloads.
-- **Keybindings** — `[keybindings]` is written action first, for example
-  `paste = "cmd+v"`, `new-tab = "cmd+t"`, `split-right = "cmd+d"`,
-  `broadcast-input = "cmd+shift+i"` or
-  `font-increase = ["cmd+equal", "cmd+shift+plus"]`; `"none"` unbinds an
-  action. Unknown keys or actions fail startup. The live theme preview is the
-  `theme-menu` action (default `cmd+i`).
-- **Shell note (zsh)** — modified arrows arrive as xterm CSI sequences:
-  `ESC[1;3D` / `ESC[1;3C` for Option+Left/Right and `ESC[1;5D` / `ESC[1;5C`
-  for Ctrl+Left/Right. Bash/readline binds these by default; zsh does not, so
-  zsh needs them in `~/.zshrc` (use `bindkey -M viins` in vi mode):
-
-  ```zsh
-  bindkey '^[[1;3D' backward-word
-  bindkey '^[[1;3C' forward-word
-  bindkey '^[[1;5D' backward-word
-  bindkey '^[[1;5C' forward-word
-  ```
-- **Tabs and splits** — `cmd+t` opens a tab, `cmd+1` … `cmd+9` select a tab
-  (`cmd+0` stays font reset), `cmd+shift+left/right` cycle tabs,
-  `cmd+d` / `cmd+shift+d` split right/down, `cmd+shift+i` toggles broadcast
-  input (typing and paste go to every pane and tab in this window; the title
-  shows `[broadcast]`; mouse, focus reports and other windows are unaffected),
-  `cmd+[` / `cmd+]` cycle panes,
-  `cmd+w` closes the focused pane (and the window when it was the last),
-  `cmd+alt+arrows` moves focus in a direction, `cmd+alt+r` reloads the config
-  and `cmd+alt+w` closes the whole window. A new window, tab or split starts in
-  the focused pane's shell directory (read from the child process, with OSC 7
-  as fallback), not in the home directory. Drag a
-  divider to resize splits; the tab strip scrolls with the wheel when there are
-  more tabs than fit.
-
-`-font-size`, `-theme` and `-config` override file values.
-
-### Per-layout cursor colors (macOS)
-
-`term` can color the cursor by the active keyboard layout, so a glance tells
-you whether you are typing US, Russian–PC or anything else:
+Themes, fonts, padding, opacity, background images, tab-bar style, keybindings
+and policy reload live. `[reload] watch = true` is the default; `cmd+alt+r` and
+SIGHUP force a reload.
 
 ```toml
+[theme]
+name = "Rose Pine Moon"
+
 [cursor.layout-colors]
 "com.apple.keylayout.US"         = "#00ff00"
 "com.apple.keylayout.RussianWin" = "#ff0000"
 ```
 
-Run `term input-source` to see the active id, or `term input-source --watch`
-and switch layouts to collect each id. The color applies live and replaces the
-theme/default cursor color; an application that sets its own cursor color
-(OSC 12) still wins.
+`term input-source --watch` prints the active macOS input-source id as you
+switch layouts. Applications that set a cursor color with OSC 12 still win.
 
-macOS shows its input-source switch bubble when you change layouts. There is
-no official setting to hide it, but this undocumented preference removes it
-for all applications (log out and back in afterwards):
+The full option list, keybinding syntax, font discovery
+(`term -list-fonts -cyrillic`), theme formats and the text client are covered
+in [docs/USAGE.md](docs/USAGE.md). A checked-in example is
+[config.example.toml](config.example.toml).
+
+## Security defaults
+
+Terminal output is untrusted: a downloaded file, an SSH session or a CLI that
+prints escape sequences can all try to change the terminal. The defaults are
+deliberate.
+
+- Local control uses a private Unix socket in a `0700` runtime directory, with
+  `0600` permissions and a same-UID peer check. There is no network listener.
+- Remote attach is plain SSH stdio with your own ssh configuration. term adds
+  no listener and does not weaken `known_hosts`.
+- OSC 52 clipboard writes ask by default; clipboard reads are denied. OSC 8
+  links accept `http`, `https` and `mailto`, are sanitized, and open only after
+  a confirmation showing the full URI.
+- Inline images are budgeted. kitty file, temporary-file and shared-memory
+  transfers are refused; sixel cannot reference files; oversized or malformed
+  images are discarded before decoding. Paste warns on multiline or control
+  text and is truncated only after confirmation.
+- Session deletion, in-window attach and other control commands are client
+  actions over same-user sockets. Terminal output cannot invoke them.
+- Per-pane workers separate crashes and memory; they are not a security
+  sandbox. A compromised worker still runs with your shell permissions.
+
+The full policy, sequence caps and threat model are in
+[docs/SECURITY.md](docs/SECURITY.md).
+
+## Build and package
 
 ```sh
-defaults write kCFPreferencesAnyApplication TSMLanguageIndicatorEnabled -bool false
+make test               # unit and golden tests
+make test-race          # race detector
+make lint fmt-check     # pinned tools; run `make tools` once
+make package            # universal unsigned dist/term.app + zip
+make dist               # macOS zip + Linux .deb/.rpm for this version
+make linux              # static Linux term-headless for remote hosts
 ```
 
-Undo with `defaults delete kCFPreferencesAnyApplication TSMLanguageIndicatorEnabled`.
-The key is not supported by Apple and may change between macOS releases.
+Release stamps come from `git describe --tags`; `term -version` prints the
+version, commit, build time and toolchain. Packaging, signing, notarization and
+Linux dependencies are documented in [docs/RELEASING.md](docs/RELEASING.md)
+and [docs/LINUX.md](docs/LINUX.md).
 
-Run `sh tests/feature-tour.sh` for a guided visual tour of colors, attributes,
-cursor styles, Unicode widths, tabs/splits prompts, images/GIFs, sixel (when
-installed), mouse/focus, OSC 22 and `term icat`; `sh tests/osc22-osc50.sh`
-focuses on pointer shapes and OSC 50 font changes.
+## Documentation
 
-Display images inline with the built-in viewer:
-
-```sh
-term icat picture.png
-term icat --cols 40 --rows 20 photo.jpg
-term icat --unicode-placeholder picture.png
-term icat animated.gif
-```
-
-`-cols`/`-rows` fit the image to the terminal grid; static PNG/JPEG/GIF use
-kitty direct placements, `--unicode-placeholder` uses U+10EEEE cells, and
-animated GIFs use kitty full-frame animation.
-
-## Docs
-
-- [Architecture (M6 target)](docs/ARCHITECTURE.md)
-- [Design index](docs/design/README.md)
-- [Core protocol design](docs/design/CORE-PROTOCOL.md)
-- [Config/state ownership](docs/design/CONFIG.md)
-- [ADR 0015 — headless core and clients](docs/adr/0015-process-architecture.md)
-- [Protocol support](docs/PROTOCOL.md)
-- [Testing](docs/TESTING.md)
-- [Security model](docs/SECURITY.md)
+- [User guide](docs/USAGE.md) — commands, sessions, config, themes, text client
+- [Comparison](docs/COMPARISON.md) — feature matrix and public sources
+- [Architecture](docs/ARCHITECTURE.md) — core, workers and clients
+- [Protocol support](docs/PROTOCOL.md) — supported sequences
+- [Security model](docs/SECURITY.md) — clipboard, hyperlinks, images, paste
+- [Testing](docs/TESTING.md) — golden, fuzz and conformance workflow
 - [Changelog](CHANGELOG.md)
 - [Releasing](docs/RELEASING.md)
 - [Roadmap](docs/ROADMAP.md)
-- [Manual smoke checklist](docs/SMOKE.md)
 - [Debugging a hang](docs/DEBUGGING.md)
 
 ## License

@@ -145,10 +145,10 @@ reference survives reflow and copy.
   over 100 KiB are dropped before decoding (about 75 KiB of decoded data)
   without prompting.
 
-## Core/client IPC (planned M6)
+## Core/client IPC
 
-The target architecture moves sessions into a headless core and UI policy into
-clients. Design: [ARCHITECTURE.md](ARCHITECTURE.md),
+Sessions live in a headless core and UI policy stays in clients. Design:
+[ARCHITECTURE.md](ARCHITECTURE.md),
 [design/CORE-PROTOCOL.md](design/CORE-PROTOCOL.md),
 [adr/0015-process-architecture.md](adr/0015-process-architecture.md).
 
@@ -185,9 +185,13 @@ clients. Design: [ARCHITECTURE.md](ARCHITECTURE.md),
   and fuzzed. One frame may be up to 36 MiB so a 32 MiB inline image fits; every
   other message is chunked. Unknown or oversized frames close the connection
   without reflection.
-- Remote attach is explicitly out of scope until pairing, authentication,
-  encryption and authorization have their own ADR. SSH/Tailscale transport is a
-  design preference, not a substitute for those checks.
+- Remote attach uses the user's own ssh over stdio
+  (`ssh -T host term-headless __remote-proxy`). The proxy only forwards bytes
+  to the remote core socket after the `TERM-REMOTE/1` marker. term adds no
+  network listener and does not weaken `known_hosts`; authentication,
+  encryption and host policy belong to OpenSSH. The local client trusts the
+  remote core for the session it attaches to, so a compromised remote core can
+  control that session's screen and input.
 
 ## Shell integration
 
@@ -218,6 +222,9 @@ parsed bytes.
   window's geometry; read-only observation remains available. Topology and
   resize require the resize capability. On an older core the one-controller
   rule applies and a UI-owned session is read-only.
+- `term_screenshot` renders a pane's visible grid with the software renderer.
+  It reads terminal state over the same local socket and does not require
+  macOS screen-recording permission.
 - The MCP adapter writes only to sessions it controls. Destructive tools
   (`term_close_session`) are named as such and are not retried automatically.
 - MCP write/resize/close calls log the session, pane and byte/key counts to
@@ -241,9 +248,12 @@ parsed bytes.
 ## Remote attach over SSH
 
 `term attach --ssh host` reaches a remote core through the user's OpenSSH
-client. The local side runs `ssh -T`, sets `BatchMode=yes`, and tunnels
-TERM-IPC/1 over the child's stdio to `term-headless __remote-proxy` (the full
-`term` binary also supports the hidden mode).
+client. The local side runs `ssh -T` and tunnels TERM-IPC/1 over the child's
+stdio to `term-headless __remote-proxy` (the full `term` binary also supports
+the hidden mode). If the process has a controlling terminal, ssh may prompt
+there for a password, one-time code or host-key confirmation; without one,
+`term` adds `-o BatchMode=yes` so a missing credential fails instead of
+hanging.
 
 - SSH owns authentication, encryption, agent use and host-key verification.
   term never accepts passwords, never disables known_hosts checks and never
@@ -257,8 +267,9 @@ TERM-IPC/1 over the child's stdio to `term-headless __remote-proxy` (the full
   OSC 8, notifications and paste policy stay local; the remote core never
   receives local presentation config.
 - Closing the SSH tunnel detaches the client; the remote core and its panes
-  keep running. A remote session already controlled by another client reports
-  the controller conflict instead of taking the keyboard.
+  keep running. On a shared-session core a remote client may attach input-only
+  to a session another client controls; an older core reports the controller
+  conflict instead of taking the keyboard.
 - The remote command is built as an argv and shell-quoted only for the remote
   shell; local strings are not passed through `sh -c`.
 - The stdio startup scan is bounded in time and bytes, and a silent ssh is
