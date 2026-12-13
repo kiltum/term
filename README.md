@@ -90,6 +90,7 @@ attach with a return stack.
 |---|---|---|---|---|---|
 | GPU client | Yes | Yes | Yes | Yes | Yes (libghostty) |
 | Tabs and splits | Yes | Yes | Yes | Yes | Yes |
+| Broadcast input | Yes (one window) | Yes (broadcast kitten) | No (open PR) | No (plugins) | No (community module) |
 | Ligatures | Yes | Yes | Yes | Yes | Yes (libghostty) |
 | Inline images | kitty + iTerm2 + sixel | kitty | kitty | kitty + iTerm2 + sixel¹ | kitty (libghostty) |
 | Built-in multiplexer / session core | Yes, local and remote | No built-in server | No built-in server | Mux domains | Server |
@@ -103,7 +104,9 @@ attach with a return stack.
 
 ¹ WezTerm documents sixel as experimental. Rex's docs say it uses libghostty
 but do not list every rendering feature; the libghostty rows reflect the
-Ghostty core it inherits.
+Ghostty core it inherits. Broadcasting is not a term-only feature: kitty ships
+a broadcast kitten. Ghostty has an open PR for it, WezTerm relies on community
+plugins, and Rex on a community module.
 
 Checked against each project's public documentation on 2026-12-13. “No” means
 no documented built-in feature, not that a plugin or external tool cannot add
@@ -325,6 +328,13 @@ and [docs/LINUX.md](docs/LINUX.md).
 - [Releasing](docs/RELEASING.md)
 - [Roadmap](docs/ROADMAP.md)
 - [Debugging a hang](docs/DEBUGGING.md)
+
+## Contributing
+
+Issues and merge requests are welcome, including LLM-assisted work. A human
+must own and understand the change; disclose the tool or model and the tests
+you ran. The same gates apply to everyone. See [CONTRIBUTING.md](CONTRIBUTING.md)
+and the [MR template](.github/pull_request_template.md).
 
 ## License
 

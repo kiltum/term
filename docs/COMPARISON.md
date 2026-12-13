@@ -14,6 +14,7 @@ is welcome.
 |---|---|---|---|---|---|
 | GPU rendering | Gio, Metal + OpenGL fallback | OpenGL | Metal / OpenGL | OpenGL | libghostty |
 | Tabs and splits | Yes | Yes | Yes | Yes | Yes |
+| Broadcast input | Yes, current window | Yes, broadcast kitten | No built-in; open PR | No built-in; plugins | No official; community module |
 | Ligatures and font features | Yes | Yes | Yes | Yes | Via libghostty¹ |
 | Kitty graphics | Yes, incl. animation and placeholders | Yes | Yes | Yes | Via libghostty¹ |
 | iTerm2 inline images | Yes | No | No | Yes | No (libghostty) |
@@ -85,6 +86,18 @@ returns with `cmd+alt+w`. The other projects' public docs describe attaching
 in new windows, tabs or their own client UI, not this replace-and-return
 behavior.
 
+### Broadcasting
+
+Broadcasting is not unique to term; kitty has a built-in broadcast kitten that
+types into all windows or a matched subset. term’s `cmd+shift+i` broadcasts to
+every other pane in every tab of the current window, never across windows or
+clients.
+
+Ghostty has an open PR for broadcast groups but no released built-in action in
+its public docs at this check. WezTerm has no built-in toggle and relies on
+community plugins. Rex’s public docs do not list broadcast input; a community
+module provides it.
+
 ### Rendering and images
 
 All five support GPU rendering, tabs/splits and ligatures. Ghostty does support
@@ -130,17 +143,21 @@ projects' documentation; scripts could emulate it externally.
 - term: [architecture](ARCHITECTURE.md), [protocol support](PROTOCOL.md),
   [user guide](USAGE.md)
 - Rex: [What's Rex](https://www.superlogical.com/rex/docs/what-is-rex),
-  [server remote access](https://www.superlogical.com/rex/docs/linux/remote-access)
+  [server remote access](https://www.superlogical.com/rex/docs/linux/remote-access),
+  [community broadcast module](https://github.com/jellynugget/rex-broadcast)
 - kitty: [overview](https://sw.kovidgoyal.net/kitty/),
   [configuration](https://sw.kovidgoyal.net/kitty/conf/),
   [graphics protocol](https://sw.kovidgoyal.net/kitty/graphics-protocol/),
-  [remote control](https://sw.kovidgoyal.net/kitty/rc_protocol/)
+  [remote control](https://sw.kovidgoyal.net/kitty/rc_protocol/),
+  [broadcast kitten](https://sw.kovidgoyal.net/kitty/kittens/broadcast/)
 - Ghostty: [features](https://ghostty.org/docs/features),
   [config reference](https://ghostty.org/docs/config/reference),
   [SSH](https://ghostty.org/docs/features/ssh),
   [AppleScript](https://ghostty.org/docs/features/applescript),
-  [sixel discussion](https://github.com/ghostty-org/ghostty/discussions/2496)
+  [sixel discussion](https://github.com/ghostty-org/ghostty/discussions/2496),
+  [broadcast PR](https://github.com/ghostty-org/ghostty/pull/13745)
 - WezTerm: [features](https://wezterm.org/features.html),
   [multiplexing](https://wezterm.org/multiplexing.html),
   [SSH domains](https://wezterm.org/config/lua/SshDomain.html),
-  [CLI](https://wezterm.org/cli/cli/index.html)
+  [CLI](https://wezterm.org/cli/cli/index.html),
+  [broadcast issue](https://github.com/wezterm/wezterm/issues/4066)
