@@ -59,6 +59,18 @@ func TestWorkerProcessSnapshotAndShutdown(t *testing.T) {
 		t.Fatalf("state = %+v", full.Snapshot.State)
 	}
 
+	// Keep consuming frames so the worker's output goroutine can never block
+	// on the unbuffered net.Pipe after the snapshot; otherwise a shutdown can
+	// race a pending damage/state write and leave Run stuck.
+	_ = client.SetReadDeadline(time.Time{})
+	go func() {
+		for {
+			if _, err := r.ReadMessage(); err != nil {
+				return
+			}
+		}
+	}()
+
 	if err := w.WriteMessage(&protocol.WorkerShutdown{}); err != nil {
 		t.Fatal(err)
 	}
