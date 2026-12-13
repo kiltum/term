@@ -2,15 +2,9 @@
 
 <!-- What changed and why. Link the issue or ADR if there is one. -->
 
-## LLM assistance
-
-- [ ] No LLM assistance
-- [ ] LLM-assisted (tool/model: )
-- [ ] A human has read, understood and tested every changed line
-
 ## Verification
 
-<!-- Exact commands and results. Add benchmark numbers for hot paths. -->
+<!-- Exact commands, results and manual checks. Add benchmark numbers for hot paths. -->
 
 ```sh
 make fmt-check lint test
@@ -19,11 +13,15 @@ make fmt-check lint test
 ## Checklist
 
 - [ ] One logical change
+- [ ] Tests or manual checks cover the behavior and edge cases
 - [ ] Tested on the affected platform(s)
 - [ ] Protocol/golden/fuzz/ADR/docs updated where the change requires it
 - [ ] No secrets, credentials, private paths or captured user data
 - [ ] Generated or copied code is MIT-compatible and reviewed for provenance
-- [ ] Security-sensitive changes include tests and an explicit human review
+- [ ] Security-sensitive changes include tests and a careful review
 
-Agent-prepared MRs are welcome; the human submitter remains accountable. See
-[CONTRIBUTING.md](../CONTRIBUTING.md).
+## Assistance (optional)
+
+<!-- Tool/model, if you want to share. Not required; we review the change. -->
+
+Agent-prepared MRs are welcome. See [CONTRIBUTING.md](../CONTRIBUTING.md).

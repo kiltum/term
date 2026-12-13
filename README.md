@@ -331,10 +331,11 @@ and [docs/LINUX.md](docs/LINUX.md).
 
 ## Contributing
 
-Issues and merge requests are welcome, including LLM-assisted work. A human
-must own and understand the change; disclose the tool or model and the tests
-you ran. The same gates apply to everyone. See [CONTRIBUTING.md](CONTRIBUTING.md)
-and the [MR template](.github/pull_request_template.md).
+Issues and merge requests are welcome, including LLM-assisted work. We review
+the behavior and tests, not who typed the code. Include the commands you ran and
+any manual checks; a focused MR and a reachable submitter are enough. See
+[CONTRIBUTING.md](CONTRIBUTING.md) and the
+[MR template](.github/pull_request_template.md).
 
 ## License
 

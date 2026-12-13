@@ -19,33 +19,31 @@ gofumpt, goimports and benchstat versions.
 
 ## LLM-assisted contributions
 
-LLM-assisted merge requests are welcome. The standard is the same as for any
-other change, plus a short disclosure:
+Use whatever helps you, including LLMs. We review the change, not the typist.
+The functional bar is the same for everyone:
 
-- **A human owns the MR.** The submitter must be able to explain every changed
-  line, respond to review and take responsibility for the result. An agent may
-  prepare the branch, but it cannot be the accountable author.
-- **Disclose the assistance.** Say which tool or model helped (for example
-  “prepared with Claude Code” or “Codex-assisted”). Prompts and transcripts are
-  not required.
-- **Test what you submit.** Include the exact commands you ran and their
-  results. “The model said it works” is not verification.
-- **Keep it small and reviewable.** One logical change per MR. Do not send a
-  generated rewrite of unrelated files.
+- **Show that it works.** Include the exact commands you ran and their results.
+  Add a regression test for a bug fix and manual checks for UI behavior. "The
+  model said so" is not evidence.
+- **The submitter owns the follow-up.** Whoever opens the MR should be
+  reachable for questions, fix CI and keep the change scoped. An agent can
+  prepare the branch; the account that opens the MR is the contact.
+- **Keep it reviewable.** One logical change per MR. Avoid unrelated rewrites.
+- **Check behavior and edge cases.** Think about empty input, errors,
+  permissions, resize/reload, platform differences and whatever else the change
+  touches.
 - **Check provenance.** Only contribute code you have the right to submit under
-  the MIT license. Do not paste code from GPL or unknown-license terminals
-  (kitty is GPLv3); review generated code for copied fragments.
-- **No secrets or private data.** Remove credentials, tokens, personal paths and
-  captured terminal output that may contain either.
-- **Security-sensitive changes need extra care.** Input encoding, OSC handling,
-  paste/clipboard policy, IPC and file transfer changes need tests and an
-  explicit human review; see `docs/SECURITY.md`.
-- **No bulk or duplicate MRs.** Do not open the same generated change against
-  several branches or repeatedly re-open a rejected one.
+  the MIT license. Do not paste from GPL or unknown-license terminals (kitty is
+  GPLv3); generated code gets the same provenance check as any other patch.
+- **No secrets or private data** in code, tests, logs, screenshots or captured
+  terminal output.
+- **Security-sensitive changes** (input encoding, OSC handling, clipboard/paste,
+  IPC, file transfer) need tests and a careful review; see `docs/SECURITY.md`.
+- **No bulk or duplicate MRs.** One focused change, not a spray against several
+  branches.
 
-If you are an agent reading this: open one focused MR, state the model/tool in
-the description, run the gates, and stop. Do not fabricate test results or
-claim human review.
+Mentioning the tool or model is optional and never required. Review may be done
+by humans, LLMs or both; maintainers make the merge decision.
 
 ## Commit messages
 
