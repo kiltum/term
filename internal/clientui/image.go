@@ -124,13 +124,15 @@ func (p *paneState) handleImageEvent(ev *vt.ImageEvent) {
 	if ev.Cols <= 0 || ev.Rows <= 0 {
 		return
 	}
-	// Reserve the declared pixel budget before decoding. The core reads the
-	// image header and caps it at 16 Mi pixels; a rejected image must not be
-	// decoded (up to 64 MiB of RGBA) on top of an already full budget.
-	declared := ev.Width * ev.Height
-	if declared < 0 {
-		declared = 0
+	// Reserve the decoded pixel budget from the real header before decoding.
+	// A rejected image must not be decoded (up to 64 MiB of RGBA) on top of an
+	// already full budget.
+	claim, ok := imagePixelClaim(ev)
+	if !ok {
+		slog.Debug("image rejected: pixel cap", "width", ev.Width, "height", ev.Height)
+		return
 	}
+	declared := int(claim)
 	if declared > maxImagePlacementPixels {
 		slog.Debug("image rejected: pixel cap", "width", ev.Width, "height", ev.Height)
 		return
@@ -146,13 +148,16 @@ func (p *paneState) handleImageEvent(ev *vt.ImageEvent) {
 		p.images = kept
 	}
 	p.imagePixels = placementPixels(p.images)
-	for len(p.images) > 0 && (len(p.images) >= maxImagePlacements || p.imagePixels+declared > maxImagePlacementPixels) {
+	for len(p.images) > 0 && (len(p.images)+len(p.virtual) >= maxImagePlacements || p.imageBudgetPixels()+declared > maxImagePlacementPixels) {
 		// Be a bounded consumer: a client that never deletes images cannot
 		// grow the placement list or decoded-pixel budget without limit.
 		p.imagePixels -= placementPixelsOf(p.images[0])
 		p.images = append(p.images[:0], p.images[1:]...)
+		p.pruneAnimations()
 	}
-	p.pruneAnimations()
+	if len(p.images)+len(p.virtual) >= maxImagePlacements || p.imageBudgetPixels()+declared > maxImagePlacementPixels {
+		return
+	}
 
 	src, ok := decodeInlineImage(ev)
 	if !ok {
@@ -172,13 +177,16 @@ func (p *paneState) handleImageEvent(ev *vt.ImageEvent) {
 	if pixels <= 0 || pixels > maxImagePlacementPixels {
 		return
 	}
-	// The decoded size can be smaller or larger than the header claimed; make
-	// room for the real cost too.
-	for len(p.images) > 0 && (len(p.images) >= maxImagePlacements || p.imagePixels+pixels > maxImagePlacementPixels) {
+	// The decoded size can be larger than the reserve claim; make room for the
+	// real cost too.
+	for len(p.images) > 0 && (len(p.images)+len(p.virtual) >= maxImagePlacements || p.imageBudgetPixels()+pixels > maxImagePlacementPixels) {
 		p.imagePixels -= placementPixelsOf(p.images[0])
 		p.images = append(p.images[:0], p.images[1:]...)
+		p.pruneAnimations()
 	}
-	p.pruneAnimations()
+	if len(p.images)+len(p.virtual) >= maxImagePlacements || p.imageBudgetPixels()+pixels > maxImagePlacementPixels {
+		return
+	}
 	// Only retain the decoded root once the placement is actually accepted;
 	// noteAnimationRoot also makes it the animation source for this id.
 	if ev.ID != 0 {
@@ -258,6 +266,72 @@ func (p *paneState) pruneAnimations() {
 // check runs on the header before decode so a tiny compressed payload cannot
 // make the UI allocate a much larger RGBA image.
 const maxDecodedImagePixels = 16 << 20
+
+// imagePixelClaim returns the decoded pixel area to reserve before decoding.
+// Compressed formats are measured from their own header instead of trusting
+// dimensions carried in the event, which may be malformed or lie about a
+// highly compressed payload.
+func imagePixelClaim(ev *vt.ImageEvent) (int64, bool) {
+	switch ev.Format {
+	case "rgba", "rgb":
+		px := int64(ev.Width) * int64(ev.Height)
+		if px <= 0 || px > maxDecodedImagePixels {
+			return 0, false
+		}
+		return px, true
+	default:
+		cfg, _, err := image.DecodeConfig(bytes.NewReader(ev.Data))
+		if err != nil || cfg.Width <= 0 || cfg.Height <= 0 {
+			return 0, false
+		}
+		px := int64(cfg.Width) * int64(cfg.Height)
+		if px <= 0 || px > maxDecodedImagePixels {
+			return 0, false
+		}
+		if declared := int64(ev.Width) * int64(ev.Height); declared > px {
+			if declared > maxDecodedImagePixels {
+				return 0, false
+			}
+			px = declared
+		}
+		return px, true
+	}
+}
+
+// imageBudgetPixels is the combined decoded-pixel budget across regular
+// placements, virtual placements and retained animation roots. Animation
+// frames that are currently displayed are already counted by placements; an
+// extra retained frame-0 root is charged once per running animation.
+func (p *paneState) imageBudgetPixels() int {
+	total := p.imagePixels + p.virtualPixels
+	for _, a := range p.animations {
+		if a.current != 0 && len(a.frames) > 0 && a.frames[0].src != nil {
+			total += animationPixels(a.frames[0].src)
+		}
+	}
+	return total
+}
+
+// prospectiveImageBudget returns the decoded-pixel total if every placement of
+// image id used a source of framePixels pixels, including other placements,
+// virtual images and retained animation roots. It lets refreshAnimation refuse
+// a frame switch that would push the pane over its shared budget.
+func (p *paneState) prospectiveImageBudget(id uint32, framePixels int) int {
+	total := p.virtualPixels
+	for _, pl := range p.images {
+		if pl.imageID == id {
+			total += framePixels
+		} else {
+			total += placementPixelsOf(pl)
+		}
+	}
+	for _, a := range p.animations {
+		if a.current != 0 && len(a.frames) > 0 && a.frames[0].src != nil {
+			total += animationPixels(a.frames[0].src)
+		}
+	}
+	return total
+}
 
 func decodeInlineImage(ev *vt.ImageEvent) (image.Image, bool) {
 	switch ev.Format {
@@ -595,8 +669,26 @@ func (p *paneState) refreshAnimation(id uint32) {
 	if !p.hasPlacementFor(id) {
 		return
 	}
-	a.generation++
+	if a.current < 0 || a.current >= len(a.frames) {
+		return
+	}
+	f := &a.frames[a.current]
+	if f.src == nil && f.width > 0 && f.height > 0 &&
+		p.prospectiveImageBudget(id, f.width*f.height) > maxImagePlacementPixels {
+		return
+	}
 	src := a.frame(a.current)
+	if src == nil {
+		return
+	}
+	if p.prospectiveImageBudget(id, animationPixels(src)) > maxImagePlacementPixels {
+		// Do not keep a decoded frame that would exceed the shared budget.
+		if f.width > 0 || f.height > 0 || len(f.data) > 0 {
+			f.src = nil
+		}
+		return
+	}
+	a.generation++
 	for i := range a.frames {
 		if i != a.current && i != 0 {
 			a.frames[i].src = nil
@@ -609,6 +701,7 @@ func (p *paneState) refreshAnimation(id uint32) {
 		p.images[i].src = src
 		p.images[i].generation = a.generation
 	}
+	p.imagePixels = placementPixels(p.images)
 	p.invalidateMedia()
 }
 
@@ -643,24 +736,37 @@ func (p *paneState) handleVirtualImage(ev *vt.ImageEvent) {
 	if ev.ID == 0 || ev.Cols < 1 || ev.Rows < 1 {
 		return
 	}
+	key := virtualImageKey{id: ev.ID, placement: ev.PlacementID}
+	old, replacing := p.virtual[key]
+	if !replacing && len(p.images)+len(p.virtual) >= maxImagePlacements {
+		return
+	}
+	claim, ok := imagePixelClaim(ev)
+	if !ok {
+		return
+	}
+	declared := int(claim)
+	oldPixels := 0
+	if replacing {
+		oldPixels = animationPixels(old.src)
+	}
+	if p.imageBudgetPixels()-oldPixels+declared > maxImagePlacementPixels {
+		return
+	}
 	src, ok := decodeInlineImage(ev)
 	if !ok {
 		slog.Debug("virtual image decode failed", "format", ev.Format, "bytes", len(ev.Data))
 		return
 	}
 	pixels := animationPixels(src)
-	if len(p.virtual) >= maxImagePlacements && p.virtual[virtualImageKey{ev.ID, ev.PlacementID}].src == nil {
-		return
-	}
-	if p.virtualPixels+pixels > maxImagePlacementPixels {
+	if pixels > maxDecodedImagePixels || p.imageBudgetPixels()-oldPixels+pixels > maxImagePlacementPixels {
 		return
 	}
 	if p.virtual == nil {
 		p.virtual = make(map[virtualImageKey]virtualImage)
 	}
-	key := virtualImageKey{id: ev.ID, placement: ev.PlacementID}
-	if old, ok := p.virtual[key]; ok {
-		p.virtualPixels -= animationPixels(old.src)
+	if replacing {
+		p.virtualPixels -= oldPixels
 	}
 	p.virtual[key] = virtualImage{
 		id: ev.ID, placement: ev.PlacementID, src: src,

@@ -27,12 +27,14 @@ func AttachTransfer(conn *client.Conn, sid protocol.SessionID) error {
 	if conn.Supports(protocol.FeatureFileTransfer) == 0 {
 		return errors.New("control: core does not support file transfer")
 	}
+	conn.SetDeadline(time.Now().Add(attachTimeout))
 	if err := conn.Send(&protocol.Attach{SessionID: sid, Mode: protocol.AttachTransfer}); err != nil {
 		return fmt.Errorf("control: transfer attach: %w", err)
 	}
 	if _, _, err := waitAttached(conn, sid); err != nil {
 		return err
 	}
+	conn.SetDeadline(time.Time{})
 	return nil
 }
 
@@ -151,6 +153,9 @@ func Download(conn *client.Conn, sid protocol.SessionID, remotePath, localPath s
 				cleanup()
 				return int64(offset), fmt.Errorf("control: download ack: %w", err)
 			}
+		case *protocol.Error:
+			cleanup()
+			return int64(offset), fmt.Errorf("control: download: %s", m.Message)
 		case *protocol.FileAck:
 			if m.RequestID != transferRequestID {
 				continue
@@ -193,6 +198,9 @@ func expectAck(conn *client.Conn, want uint64) error {
 		if err != nil {
 			return err
 		}
+		if pe, ok := msg.(*protocol.Error); ok {
+			return fmt.Errorf("control: transfer: %s", pe.Message)
+		}
 		ack, ok := msg.(*protocol.FileAck)
 		if !ok || ack.RequestID != transferRequestID {
 			continue
@@ -212,6 +220,9 @@ func expectDone(conn *client.Conn) error {
 		msg, err := readTransfer(conn)
 		if err != nil {
 			return err
+		}
+		if pe, ok := msg.(*protocol.Error); ok {
+			return fmt.Errorf("control: transfer: %s", pe.Message)
 		}
 		ack, ok := msg.(*protocol.FileAck)
 		if !ok || ack.RequestID != transferRequestID {
@@ -234,6 +245,8 @@ func expectBegin(conn *client.Conn) (*protocol.FileBegin, error) {
 			return nil, err
 		}
 		switch m := msg.(type) {
+		case *protocol.Error:
+			return nil, fmt.Errorf("control: transfer: %s", m.Message)
 		case *protocol.FileBegin:
 			if m.RequestID == transferRequestID {
 				return m, nil
@@ -267,32 +280,83 @@ func readTransfer(conn *client.Conn) (protocol.Message, error) {
 
 // Upload attaches a transfer connection to sid and copies localPath to
 // remotePath on the core's host.
-func (m *Manager) Upload(_ context.Context, sid protocol.SessionID, localPath, remotePath string) (int64, error) {
-	conn, err := m.dialTransfer(sid)
+func (m *Manager) Upload(ctx context.Context, sid protocol.SessionID, localPath, remotePath string) (int64, error) {
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
+	conn, err := m.dialTransfer(ctx, sid)
 	if err != nil {
+		if ctx.Err() != nil {
+			return 0, ctx.Err()
+		}
 		return 0, err
 	}
 	defer func() { _ = conn.Close() }()
-	return Upload(conn, sid, localPath, remotePath)
+	stop := make(chan struct{})
+	go func() {
+		select {
+		case <-ctx.Done():
+			_ = conn.Close()
+		case <-stop:
+		}
+	}()
+	defer close(stop)
+	n, err := Upload(conn, sid, localPath, remotePath)
+	if ctx.Err() != nil {
+		return n, ctx.Err()
+	}
+	return n, err
 }
 
 // Download attaches a transfer connection to sid and copies remotePath to
 // localPath.
-func (m *Manager) Download(_ context.Context, sid protocol.SessionID, remotePath, localPath string) (int64, error) {
-	conn, err := m.dialTransfer(sid)
+func (m *Manager) Download(ctx context.Context, sid protocol.SessionID, remotePath, localPath string) (int64, error) {
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
+	conn, err := m.dialTransfer(ctx, sid)
 	if err != nil {
+		if ctx.Err() != nil {
+			return 0, ctx.Err()
+		}
 		return 0, err
 	}
 	defer func() { _ = conn.Close() }()
-	return Download(conn, sid, remotePath, localPath)
+	stop := make(chan struct{})
+	go func() {
+		select {
+		case <-ctx.Done():
+			_ = conn.Close()
+		case <-stop:
+		}
+	}()
+	defer close(stop)
+	n, err := Download(conn, sid, remotePath, localPath)
+	if ctx.Err() != nil {
+		return n, ctx.Err()
+	}
+	return n, err
 }
 
-func (m *Manager) dialTransfer(sid protocol.SessionID) (*client.Conn, error) {
-	conn, err := m.dial(protocol.AttachObserver)
-	if err != nil {
+func (m *Manager) dialTransfer(ctx context.Context, sid protocol.SessionID) (*client.Conn, error) {
+	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if err := AttachTransfer(conn, sid); err != nil {
+	conn, err := m.dial(protocol.AttachObserver)
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return nil, err
+	}
+	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	err = AttachTransfer(conn, sid)
+	if !stop() {
+		// The watcher closed the connection on cancellation.
+		_ = conn.Close()
+		return nil, ctx.Err()
+	}
+	if err != nil {
 		_ = conn.Close()
 		return nil, err
 	}

@@ -4,6 +4,60 @@ All notable changes are recorded here. The project follows
 [Semantic Versioning](https://semver.org/): `MAJOR.MINOR.PATCH`, with release
 candidates tagged `-rc.N`.
 
+## [1.1.14] - 2026-12-15
+
+### Added
+
+- Configurable broadcast-mode frame: `[broadcast] color` (default bright red)
+  and `width` in dp (default 2; 0 hides it) draw a border around the window
+  while broadcast input is active so the mode is visible when switching
+  windows.
+- `term tui` applies the same `[paste] warn` and `[paste] max-bytes` policy as
+  the graphical client and reports send errors instead of silently truncating
+  a paste stream.
+
+### Changed
+
+- README, feature comparison, security/testing docs and the LLM contribution
+  policy were refreshed; `term ctl` help now lists every supported flag.
+
+### Fixed
+
+- Config reload: a config file created after startup or the higher-precedence
+  legacy/new XDG path is now noticed, edits made in the first second are not
+  lost, reloads wake idle windows, sequential reloads cannot apply stale
+  options, `quit-on-last-close` changes take effect live, and `-theme` is
+  passed to a freshly launched or taken-over core. Relative auto-discovered
+  theme files are stored as absolute paths.
+- Find bar and keyboard: macOS command-chord releases no longer close the bar
+  or step twice, Command shortcuts work while the picker or theme preview is
+  open, Ctrl-bound search shortcuts work on macOS, paste state no longer
+  leaks into later terminal pastes, timed-out history searches fall back to
+  cached history and the live screen, and search results are cancelled cleanly
+  on edits, detached panes, evictions and continuous output.
+- Client lifecycle: failed attaches and switches cannot leak connections after
+  window close, a window finishing its dial cannot appear after Cmd+Q, the
+  picker height accounts for its title gap and error row, and the session
+  picker/theme preview respect `attach-in-place` and reload state.
+- Images: regular and virtual placements share one 32-placement and 64 Mi-pixel
+  decoded budget with retained animation roots, and compressed image headers
+  are measured before decoding.
+- Paste and input: paste chunks include bracketed-paste markers within the
+  frame cap; session writes are all-or-nothing and the worker applies
+  backpressure instead of silently dropping chunks under a slow child. Unsafe
+  bidi control U+061C is zero-width and stripped from TUI cell output.
+- Security and links: OSC 8 confirmation dialogs show full URIs up to the
+  protocol cap, control clients honor context cancellation (including
+  cleaning up a cancelled Create), and `term ctl keys` handles shifted symbols
+  and kitty report-all-keys mode.
+- Core/server: graceful handoff no longer lets the old core touch adopted
+  workers, waits for exit cleanup, aborts on legacy blobs without worker PIDs,
+  and removes the adopted socket on close; file transfers do not block
+  shutdown/handoff; session config reload preserves resolved directories;
+  relative transfers use the shell's kernel cwd before the configured dir;
+  transfer-only clients receive no pane/topology broadcasts; takeover fails
+  closed if it cannot reacquire the runtime lock.
+
 ## [1.1.13] - 2026-12-13
 
 ### Added

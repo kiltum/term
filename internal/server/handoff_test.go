@@ -1,6 +1,7 @@
 package server
 
 import (
+	"os"
 	"testing"
 	"time"
 
@@ -100,6 +101,12 @@ func TestGracefulHandoff(t *testing.T) {
 		t.Fatal(err)
 	}
 	readUntil[*protocol.Topology](t, c2)
+
+	// The new core owns the socket path and must remove it on close.
+	_ = next.Close()
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("adopted listener left the socket behind: %v", err)
+	}
 }
 
 func waitFor(t *testing.T, timeout time.Duration, cond func() bool) {

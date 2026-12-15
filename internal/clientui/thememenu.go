@@ -95,20 +95,21 @@ func (st *clientState) previewTheme() {
 	if m == nil || len(m.names) == 0 {
 		return
 	}
-	name := m.names[m.index]
-	t, err := themes.LoadBuiltin(name)
+	t, err := themes.LoadBuiltin(m.names[m.index])
 	if err != nil {
 		return
 	}
-	st.applyThemeState(themeOptions(m.original, t), name)
+	st.applyThemeState(themeOptions(m.original, t))
 }
 
 // confirmThemeMenu keeps the previewed theme and closes the overlay.
 func (st *clientState) confirmThemeMenu() {
-	if st.themeMenu == nil {
+	m := st.themeMenu
+	if m == nil {
 		return
 	}
 	st.previewTheme()
+	st.themeName = m.names[m.index]
 	slog.Debug("clientui: theme menu confirmed", "theme", st.themeName)
 	st.themeMenu = nil
 	st.invalidate()
@@ -122,14 +123,14 @@ func (st *clientState) cancelThemeMenu() {
 	}
 	slog.Debug("clientui: theme menu cancelled", "theme", m.originalName)
 	st.themeMenu = nil
-	st.applyThemeState(m.original, m.originalName)
+	st.themeName = m.originalName
+	st.applyThemeState(m.original)
 }
 
 // applyThemeState installs theme colors without touching fonts, padding or
 // other client settings, and repaints every pane from the new base palette.
-func (st *clientState) applyThemeState(opts presentation.Options, name string) {
+func (st *clientState) applyThemeState(opts presentation.Options) {
 	st.opts = opts
-	st.themeName = name
 	st.colors = baseColors(opts)
 	st.selectionColor = selectionNRGBA(opts.SelectionColor)
 	st.tabBar = tabBarCache{}

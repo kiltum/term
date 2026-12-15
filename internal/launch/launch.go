@@ -24,7 +24,13 @@ import (
 // when no live core is listening. configPath may be empty for the default
 // config.
 func EnsureCore(configPath string) (string, error) {
-	path, _, err := ensureCore(configPath, nil, false)
+	return EnsureCoreWithTheme(configPath, "")
+}
+
+// EnsureCoreWithTheme is EnsureCore with the client's -theme override, so a
+// core does not reject a config whose theme file is replaced by that flag.
+func EnsureCoreWithTheme(configPath, theme string) (string, error) {
+	path, _, err := ensureCore(configPath, theme, nil, false)
 	return path, err
 }
 
@@ -44,21 +50,26 @@ func RunningCore() (string, bool, error) {
 // by the caller: stop terminates it. The caller is expected to use a private
 // runtime directory so it cannot collide with the per-user core.
 func EnsureCoreCommand(configPath, command string, args []string) (string, func(), error) {
+	return EnsureCoreCommandWithTheme(configPath, "", command, args)
+}
+
+// EnsureCoreCommandWithTheme is EnsureCoreCommand with a -theme override.
+func EnsureCoreCommandWithTheme(configPath, theme, command string, args []string) (string, func(), error) {
 	extra := []string{"-exec", command}
 	if len(args) > 0 {
 		extra = append(extra, "--")
 		extra = append(extra, args...)
 	}
-	return ensureCore(configPath, extra, true)
+	return ensureCore(configPath, theme, extra, true)
 }
 
-func ensureCore(configPath string, extraArgs []string, owned bool) (string, func(), error) {
+func ensureCore(configPath, theme string, extraArgs []string, owned bool) (string, func(), error) {
 	path, err := transport.SocketPath()
 	if err != nil {
 		return "", func() {}, err
 	}
 	if !owned && coreAlive(path) {
-		maybeUpgradeCore(path, configPath)
+		maybeUpgradeCore(path, configPath, theme)
 		if coreAlive(path) {
 			return path, func() {}, nil
 		}
@@ -71,6 +82,9 @@ func ensureCore(configPath string, extraArgs []string, owned bool) (string, func
 	args := []string{"__core"}
 	if configPath != "" {
 		args = append(args, "-config", configPath)
+	}
+	if theme != "" {
+		args = append(args, "-theme", theme)
 	}
 	args = append(args, extraArgs...)
 	cmd := exec.Command(exe, args...)
@@ -184,7 +198,7 @@ func openCoreLog() *os.File {
 // maybeUpgradeCore replaces a running older core with this binary through the
 // graceful handoff. It is best-effort: on any failure the running core stays
 // and clients use its older protocol baseline.
-func maybeUpgradeCore(path, configPath string) {
+func maybeUpgradeCore(path, configPath, theme string) {
 	ok, err := coreHello(path)
 	if err != nil {
 		return
@@ -205,6 +219,9 @@ func maybeUpgradeCore(path, configPath string) {
 	args := []string{"__takeover", "--socket", path}
 	if configPath != "" {
 		args = append(args, "-config", configPath)
+	}
+	if theme != "" {
+		args = append(args, "-theme", theme)
 	}
 	cmd := exec.Command(exe, args...)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}

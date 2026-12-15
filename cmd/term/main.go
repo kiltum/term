@@ -443,6 +443,12 @@ func main() {
 			Host: *sshHost, Port: *sshPort, Term: *remoteTerm,
 			Config: *remoteConfig, SSHArgs: sshArgs, Env: sshEnv,
 		}
+		if remoteMode {
+			runOpts.RemoteTarget = clientipc.Target{
+				Remote: true, Host: *sshHost, Port: *sshPort, Term: *remoteTerm,
+				Config: *remoteConfig, SSHArgs: sshArgs, SSHEnv: sshEnv,
+			}
+		}
 		remoteConnect := func(t remote.Target) clientui.ConnectFunc {
 			return func(hello protocol.Hello) (*client.Conn, error) {
 				return remote.Connect(context.Background(), t, hello)
@@ -460,7 +466,7 @@ func main() {
 				}), nil
 			}
 		} else {
-			corePath, stop, err := ensureCoreForLaunch(*configPath, *execCmd, flag.Args(), attachID)
+			corePath, stop, err := ensureCoreForLaunch(*configPath, *theme, *execCmd, flag.Args(), attachID)
 			if err != nil {
 				errCh <- err
 				return
@@ -602,7 +608,10 @@ func buildUIOptions(cfg config.Config, configPath string) (presentation.Options,
 		Width:                unit.Dp(cfg.Window.Width),
 		Height:               unit.Dp(cfg.Window.Height),
 		Padding:              unit.Dp(cfg.Window.Padding),
+		BroadcastBorderColor: mustColor(cfg.Broadcast.Color),
+		BroadcastBorderWidth: unit.Dp(cfg.Broadcast.Width),
 		AttachNewWindow:      !cfg.Window.AttachInPlace,
+		KeepRunning:          !cfg.Window.QuitOnLastClose,
 		Opacity:              float32(cfg.Window.Opacity),
 		Background:           background,
 		ClipboardOSC52:       cfg.Clipboard.OSC52,
@@ -656,10 +665,16 @@ func buildUIOptions(cfg config.Config, configPath string) (presentation.Options,
 // applyCLIFontSize applies -font-size and revalidates the configuration so an
 // out-of-range override fails like the equivalent config value.
 func applyCLIFontSize(cfg *config.Config, size int) error {
-	if size > 0 {
-		cfg.FontSize = size
+	if size == 0 {
+		return cfg.Validate()
 	}
-	return cfg.Validate()
+	before := cfg.FontSize
+	cfg.FontSize = size
+	if err := cfg.Validate(); err != nil {
+		cfg.FontSize = before
+		return err
+	}
+	return nil
 }
 
 // paneIdentity reads the session and pane exported by the core for a shell
@@ -684,7 +699,7 @@ func paneIdentity() (protocol.SessionID, protocol.PaneID, string, bool) {
 // A normal launch uses the per-user core. -e is a run-to-completion command:
 // it gets a private runtime directory and ephemeral core whose session config
 // is that command, so it never mixes with the user's persistent sessions.
-func ensureCoreForLaunch(configPath, execCmd string, execArgs []string, attachID protocol.SessionID) (string, func(), error) {
+func ensureCoreForLaunch(configPath, theme, execCmd string, execArgs []string, attachID protocol.SessionID) (string, func(), error) {
 	if execCmd == "" {
 		if attachID != 0 {
 			// An explicit session is only meaningful against an already
@@ -699,7 +714,7 @@ func ensureCoreForLaunch(configPath, execCmd string, execArgs []string, attachID
 			}
 			return path, func() {}, nil
 		}
-		path, err := launch.EnsureCore(configPath)
+		path, err := launch.EnsureCoreWithTheme(configPath, theme)
 		return path, func() {}, err
 	}
 	// A direct /tmp directory keeps the Unix socket path under the macOS
@@ -715,7 +730,7 @@ func ensureCoreForLaunch(configPath, execCmd string, execArgs []string, attachID
 		_ = os.RemoveAll(dir)
 		return "", func() {}, fmt.Errorf("run command: %w", err)
 	}
-	path, stop, err := launch.EnsureCoreCommand(configPath, execCmd, execArgs)
+	path, stop, err := launch.EnsureCoreCommandWithTheme(configPath, theme, execCmd, execArgs)
 	if err != nil {
 		_ = os.RemoveAll(dir)
 		return "", func() {}, err

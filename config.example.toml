@@ -108,6 +108,14 @@
 # accent = ""
 # delimiter = ""
 
+[broadcast]
+# Frame drawn around the window while broadcast input (cmd+shift+i)
+# is on. Color accepts #RRGGBB or rgb: values.
+# color = "#ff0000"
+# Frame width in dp. 0 hides the frame; the title still shows
+# [broadcast].
+# width = 2
+
 [shell]
 # Shell executable. Empty uses $SHELL (or /bin/sh). The -e flag
 # overrides this section.

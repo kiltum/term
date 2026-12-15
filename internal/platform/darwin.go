@@ -28,8 +28,10 @@ const (
 	effectTimeout = 10 * time.Second
 
 	maxTitleRunes = 256
-	maxBodyRunes  = policy.DefaultMaxRunes
-	defaultTitle  = "term"
+	// Oversized bodies are mostly link confirmations: an OSC 8 URI may be up
+	// to 2048 bytes and must be shown in full so the user sees what opens.
+	maxBodyRunes = 4096
+	defaultTitle = "term"
 )
 
 // The AppleScript sources are constants and contain no untrusted text.

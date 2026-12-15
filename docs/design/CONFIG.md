@@ -45,6 +45,7 @@ application intent** and overrides client defaults when explicitly set.
 | `[window] attach-in-place` | client policy | in-window vs new-window attach; see below |
 | `[background]` | client | image path resolves on the client machine |
 | `[tabbar]`, `[tabbar.colors]` | client | chrome |
+| `[broadcast]` | client | broadcast-mode frame color and width |
 | `[theme] name`, `file` and base colors | client | base palette/defaults |
 | `[theme] selection` | client | selection/search accent |
 | `[theme] palette` | client | base palette; app OSC 4 overrides are state |

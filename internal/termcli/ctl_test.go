@@ -38,3 +38,15 @@ func TestSSHFlagOrderingHint(t *testing.T) {
 		t.Fatalf("List error = %v, want the ordering hint", err)
 	}
 }
+
+func TestCtlNewRejectsBadGrid(t *testing.T) {
+	if err := ctlNew([]string{"-cols", "0"}); err == nil {
+		t.Fatal("cols=0 accepted")
+	}
+	if err := ctlNew([]string{"-rows", "0"}); err == nil {
+		t.Fatal("rows=0 accepted")
+	}
+	if err := ctlNew([]string{"-cols", "100000"}); err == nil {
+		t.Fatal("oversized cols accepted")
+	}
+}

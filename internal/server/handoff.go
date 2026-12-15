@@ -48,6 +48,7 @@ type handoffBlob struct {
 	CoreGeneration   uint64                                  `json:"core_generation"`
 	WorkerGeneration uint64                                  `json:"worker_generation"`
 	WorkerPanes      []uint64                                `json:"worker_panes"`
+	WorkerPIDs       []int                                   `json:"worker_pids,omitempty"`
 	SessionConfigs   map[string]protocol.WorkerSessionConfig `json:"session_configs,omitempty"`
 	ExplicitSessions []uint64                                `json:"explicit_sessions,omitempty"`
 	Baselines        map[string]protocol.QueryBaseline       `json:"baselines,omitempty"`
@@ -84,6 +85,15 @@ func (s *Server) serveHandoff(nc *net.UnixConn, r *protocol.Reader, w *protocol.
 	// against the resumed workers).
 	s.handoffMu.Lock()
 	defer s.handoffMu.Unlock()
+	// Wait for an exit cleanup that started before this handoff and keep new
+	// ones from running until the handoff either succeeds or aborts. Deferred
+	// cleanups are detected through pendingExits, not blocked on this lock.
+	s.exitMu.Lock()
+	defer s.exitMu.Unlock()
+	if s.pendingExits.Load() != 0 {
+		abort("pane exit cleanup in progress")
+		return
+	}
 
 	gen := s.nextGen.Add(1)
 	// ADR 0020 step 3: tell clients to reconnect before the workers stop
@@ -93,6 +103,13 @@ func (s *Server) serveHandoff(nc *net.UnixConn, r *protocol.Reader, w *protocol.
 	if err != nil {
 		s.resumeAfterAbort(paused, attempted, gen)
 		abort(err.Error())
+		return
+	}
+	if s.pendingExits.Load() != 0 {
+		// A worker exited while quiescing. Its cleanup was deferred; abort so
+		// the old core stays and finishes removing the pane cleanly.
+		s.resumeAfterAbort(paused, attempted, gen)
+		abort("pane exited during handoff")
 		return
 	}
 	// From here every worker is parked; an error must resume them all.
@@ -122,6 +139,7 @@ func (s *Server) serveHandoff(nc *net.UnixConn, r *protocol.Reader, w *protocol.
 		}
 		fds = append(fds, fd)
 		blob.WorkerPanes = append(blob.WorkerPanes, uint64(slot.pane))
+		blob.WorkerPIDs = append(blob.WorkerPIDs, int(slot.pid.Load()))
 	}
 
 	s.mu.Lock()
@@ -360,6 +378,7 @@ func (s *Server) broadcastHandoff() {
 // touching the (now adopted) workers, then signals Done so the core process
 // exits.
 func (s *Server) finishHandoff() {
+	s.handedOff.Store(true)
 	s.once.Do(func() {
 		s.mu.Lock()
 		s.closed = true

@@ -459,6 +459,57 @@ func (m *Mirror) SelectionSource(wordChars string) selection.Source {
 	}
 }
 
+// SearchSnapshot returns a self-contained source for searching rows
+// [0, scrollback+rows) on another goroutine. Visible rows and cluster text are
+// copied; cached history rows are immutable after insertion.
+func (m *Mirror) SearchSnapshot() search.Source {
+	total := m.scrollback + m.rows
+	lines := make([][]vt.Cell, total)
+	wraps := make([]bool, total)
+	for doc := 0; doc < total; doc++ {
+		if doc < m.scrollback {
+			lines[doc] = m.history[doc]
+			wraps[doc] = m.historyWrap[doc]
+		} else {
+			y := doc - m.scrollback
+			lines[doc] = append([]vt.Cell(nil), m.visible[y]...)
+			wraps[doc] = m.visibleWrap[y]
+		}
+	}
+	text := make(map[uint32]string, len(m.text))
+	for k, v := range m.text {
+		text[k] = v
+	}
+	return search.Source{
+		Line: func(row int) []vt.Cell {
+			if row < 0 || row >= len(lines) {
+				return nil
+			}
+			return lines[row]
+		},
+		CellText: func(c vt.Cell) string {
+			if c.Width == 0 || c.Image != 0 {
+				return ""
+			}
+			if c.Cluster != 0 {
+				if t := text[c.Cluster]; t != "" {
+					return t
+				}
+			}
+			if c.Rune == 0 {
+				return " "
+			}
+			return string(c.Rune)
+		},
+		Wrapped: func(row int) bool {
+			if row < 0 || row >= len(wraps) {
+				return false
+			}
+			return wraps[row]
+		},
+	}
+}
+
 // SearchSource returns the source scrollback search needs for this pane.
 func (m *Mirror) SearchSource() search.Source {
 	return search.Source{

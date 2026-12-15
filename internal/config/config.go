@@ -114,6 +114,16 @@ type TabBar struct {
 	Colors TabBarColors `toml:"colors"`
 }
 
+// Broadcast controls the frame drawn around a window while broadcast input
+// is active.
+type Broadcast struct {
+	// Color is the frame color (#RRGGBB or rgb:). Empty uses red.
+	Color string `toml:"color"`
+	// Width is the frame width in dp. Zero hides the frame; the window title
+	// still shows [broadcast].
+	Width int `toml:"width"`
+}
+
 // TabBarColors overrides the tab strip's default colors. Empty values follow
 // the terminal theme and selection accent.
 type TabBarColors struct {
@@ -251,6 +261,7 @@ type Config struct {
 	Window     Window            `toml:"window"`
 	Background Background        `toml:"background"`
 	TabBar     TabBar            `toml:"tabbar"`
+	Broadcast  Broadcast         `toml:"broadcast"`
 	Shell      Shell             `toml:"shell"`
 	Env        map[string]string `toml:"env"`
 	// Keybindings is the resolved key-spec -> action table. In TOML the
@@ -309,8 +320,9 @@ func Default() Config {
 			Selection:  "#3b82f6",
 			Palette:    palette,
 		},
-		TabBar: TabBar{Width: "fit", DelimiterSize: 1},
-		Cursor: Cursor{Style: DefaultCursorStyle, Blink: false},
+		TabBar:    TabBar{Width: "fit", DelimiterSize: 1},
+		Broadcast: Broadcast{Color: "#ff0000", Width: 2},
+		Cursor:    Cursor{Style: DefaultCursorStyle, Blink: false},
 		Clipboard: Clipboard{
 			OSC52: policy.PolicyAsk,
 		},
@@ -492,6 +504,11 @@ func parse(data []byte, baseDir, theme string) (Config, error) {
 	if cfg.Background.Image != "" && !filepath.IsAbs(cfg.Background.Image) && baseDir != "" {
 		cfg.Background.Image = filepath.Join(baseDir, cfg.Background.Image)
 	}
+	if cfg.Background.Image != "" {
+		if abs, err := filepath.Abs(cfg.Background.Image); err == nil {
+			cfg.Background.Image = abs
+		}
+	}
 	if err := applyTheme(&cfg, data, baseDir, theme); err != nil {
 		return Config{}, err
 	}
@@ -546,6 +563,9 @@ func resolveThemeOverride(spec, baseDir string) (themes.Theme, string, string, e
 			return themes.Theme{}, "", "", fmt.Errorf("-theme %q: %w", spec, err)
 		}
 		if path, found, err := findThemeFile(clean, baseDir); err == nil && found {
+			if abs, absErr := filepath.Abs(path); absErr == nil {
+				path = abs
+			}
 			t, loadErr := themes.LoadFile(path)
 			if loadErr != nil {
 				return themes.Theme{}, "", "", fmt.Errorf("-theme %q: %w", path, loadErr)
@@ -554,7 +574,11 @@ func resolveThemeOverride(spec, baseDir string) (themes.Theme, string, string, e
 		}
 	}
 	if t, err := themes.LoadFile(spec); err == nil {
-		return t, "", spec, nil
+		path := spec
+		if abs, absErr := filepath.Abs(path); absErr == nil {
+			path = abs
+		}
+		return t, "", path, nil
 	}
 	return themes.Theme{}, "", "", fmt.Errorf(
 		"-theme %q is not a known theme (run `term -list-themes`; names are also searched in theme directories, and the value may be a theme file path)", spec)
@@ -787,6 +811,9 @@ func applyTheme(cfg *Config, data []byte, baseDir, override string) error {
 			if !filepath.IsAbs(path) && baseDir != "" {
 				path = filepath.Join(baseDir, path)
 			}
+			if abs, absErr := filepath.Abs(path); absErr == nil {
+				path = abs
+			}
 			t, err := themes.LoadFile(path)
 			if err != nil {
 				return fmt.Errorf("config: theme.file %q: %w", path, err)
@@ -818,6 +845,9 @@ func applyTheme(cfg *Config, data []byte, baseDir, override string) error {
 				}
 				if !found {
 					return fmt.Errorf("config: unknown theme.name %q (run `term -list-themes` for the embedded catalogue; also searched theme directories)", name)
+				}
+				if abs, absErr := filepath.Abs(path); absErr == nil {
+					path = abs
 				}
 				loaded, err := themes.LoadFile(path)
 				if err != nil {
@@ -894,6 +924,9 @@ func (c Config) Validate() error {
 	}
 	if c.TabBar.DelimiterSize < 0 || c.TabBar.DelimiterSize > 32 {
 		return fmt.Errorf("config: tabbar.delimiter-size must be 0..32 dp, got %d", c.TabBar.DelimiterSize)
+	}
+	if c.Broadcast.Width < 0 || c.Broadcast.Width > 32 {
+		return fmt.Errorf("config: broadcast.width must be 0..32 dp, got %d", c.Broadcast.Width)
 	}
 	if c.TabBar.FontIndex < 0 || c.TabBar.FontIndex > 1000 {
 		return fmt.Errorf("config: tabbar.font-index must be between 0 and 1000, got %d", c.TabBar.FontIndex)
@@ -1043,13 +1076,14 @@ func (c Config) Validate() error {
 		{"theme.background", c.Theme.Background},
 		{"theme.cursor", c.Theme.Cursor},
 		{"theme.selection", c.Theme.Selection},
+		{"broadcast.color", c.Broadcast.Color},
 		{"tabbar.colors.foreground", c.TabBar.Colors.Foreground},
 		{"tabbar.colors.background", c.TabBar.Colors.Background},
 		{"tabbar.colors.active-background", c.TabBar.Colors.ActiveBackground},
 		{"tabbar.colors.accent", c.TabBar.Colors.Accent},
 		{"tabbar.colors.delimiter", c.TabBar.Colors.Delimiter},
 	} {
-		if strings.HasPrefix(spec.name, "tabbar.") && spec.value == "" {
+		if (strings.HasPrefix(spec.name, "tabbar.") || spec.name == "broadcast.color") && spec.value == "" {
 			continue
 		}
 		if _, ok := vt.ParseColor(spec.value); !ok {

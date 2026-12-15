@@ -6,6 +6,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"math"
 	"os"
 	"strconv"
 	"strings"
@@ -89,10 +90,15 @@ func ctlNew(args []string) error {
 	}
 	argv := pos
 	var req control.CreateRequest
+	if *cols < 1 || *cols > protocol.MaxGridCols || *rows < 1 || *rows > protocol.MaxGridRows {
+		return fmt.Errorf("ctl new: cols/rows out of range")
+	}
+	if *scrollback > math.MaxUint32 {
+		return fmt.Errorf("ctl new: scrollback out of range")
+	}
 	req.Name = *name
 	req.Dir = *cwd
 	req.Scrollback = uint32(*scrollback)
-	// Zero means unset; the core defaults and clamps each side.
 	req.Grid = protocol.GridSize{Cols: uint16(*cols), Rows: uint16(*rows)}
 	req.CellPx = protocol.CellSize{W: 8, H: 16}
 	switch {

@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/kiltum/term/internal/client"
+	"github.com/kiltum/term/internal/config"
 	"github.com/kiltum/term/internal/protocol"
 	"github.com/kiltum/term/internal/remote"
 	"github.com/kiltum/term/internal/tui"
@@ -27,9 +28,10 @@ mouse selection and scrollback browsing are not available. Ctrl+Q detaches
 without touching the session.
 
 With several sessions it shows a picker: ↑/↓ (or j/k) move, Enter attaches,
-n creates a new session and q quits. A session already controlled by another
-client (for example a GUI window elsewhere) opens read-only with a banner;
-watching its output works, sending input does not.
+n creates a new session and q quits. On a shared-session core a session
+already controlled by another client (for example a GUI window elsewhere)
+accepts an input-only attachment so typing works without changing geometry;
+an older core falls back to read-only with a banner.
 
   term tui                         picker, a single session, or a new one
   term tui 3                       a specific local session
@@ -81,6 +83,13 @@ func TUI(args []string) error {
 		return errors.New("usage: term tui [--ssh host] [session-id]")
 	}
 	opts := tui.Options{SessionID: sid, ConfigPath: *configPath}
+	// Paste policy is client presentation config; remote runs still use the
+	// local config file when one is available.
+	if cfg, err := config.Load(*configPath); err == nil {
+		warn := cfg.Paste.Warn
+		opts.PasteWarn = &warn
+		opts.PasteMaxBytes = cfg.Paste.MaxBytes
+	}
 	if *sshHost != "" {
 		target := remote.Target{
 			Host: *sshHost, Port: *sshPort, Term: *remoteTerm,

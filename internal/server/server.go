@@ -62,6 +62,7 @@ type Server struct {
 	done          chan struct{}
 	once          sync.Once
 	handoffActive atomic.Bool
+	handedOff     atomic.Bool
 	// handoffMu serializes command handling against the handoff critical
 	// window. Handlers hold it for reading; a takeover holds it for writing
 	// from before quiescing workers until the handoff finishes or aborts.
@@ -69,6 +70,11 @@ type Server struct {
 	// topoMu serializes topology changes that spawn or stop workers, so a
 	// create/split cannot register a worker after a delete snapshotted panes.
 	topoMu sync.Mutex
+	// exitMu and pendingExits serialize worker-exit cleanup with handoff so a
+	// pane cannot disappear from the worker table while its exited state is
+	// still waiting to be removed from the workspace.
+	exitMu       sync.Mutex
+	pendingExits atomic.Int32
 
 	workers       map[core.PaneID]*workerSlot
 	workerWG      sync.WaitGroup
@@ -197,6 +203,13 @@ func (s *Server) Workspace() *core.Workspace { return s.ws }
 
 // Close stops accepting, detaches clients and releases the socket and lock.
 func (s *Server) Close() error {
+	// Serialize teardown with a handoff: after a successful handoff the new
+	// core owns the workers, listener and lock, so Close must not stop them.
+	s.handoffMu.Lock()
+	defer s.handoffMu.Unlock()
+	if s.handedOff.Load() {
+		return nil
+	}
 	var err error
 	s.once.Do(func() {
 		s.mu.Lock()
@@ -327,14 +340,25 @@ func (s *Server) serveConn(nc *net.UnixConn) {
 		}
 		// A mutating command must not interleave with the handoff critical
 		// window. Handlers take the read side; a takeover holds the write side
-		// from before quiescing until it finishes or aborts.
-		s.handoffMu.RLock()
-		if s.isClosed() {
-			s.handoffMu.RUnlock()
-			return
+		// from before quiescing until it finishes or aborts. File transfer
+		// streams for arbitrarily long with per-chunk acks and never touches
+		// workers, so it must not hold the read lock while waiting for I/O:
+		// Close and takeover simply close the connection to interrupt it.
+		_, streaming := msg.(*protocol.FilePut)
+		if !streaming {
+			_, streaming = msg.(*protocol.FileGet)
 		}
-		err = c.handle(msg)
-		s.handoffMu.RUnlock()
+		if streaming {
+			err = c.handle(msg)
+		} else {
+			s.handoffMu.RLock()
+			if s.isClosed() {
+				s.handoffMu.RUnlock()
+				return
+			}
+			err = c.handle(msg)
+			s.handoffMu.RUnlock()
+		}
 		if err != nil {
 			if errors.Is(err, errCloseConn) {
 				return
@@ -370,11 +394,12 @@ func (c *clientConn) handshakeWith(hello *protocol.Hello) error {
 	if err != nil {
 		return err
 	}
-	_ = neg
 	c.hello = *hello
-	c.features = make(map[string]uint16, len(hello.Features))
-	for _, f := range hello.Features {
-		c.features[f.Name] = f.Version
+	c.features = make(map[string]uint16, len(neg.Features))
+	for _, f := range neg.Features {
+		if f.Version > 0 {
+			c.features[f.Name] = f.Version
+		}
 	}
 	c.id = protocol.ClientID(c.s.nextID.Add(1))
 	c.w = protocol.NewWriter(c.nc, hello.Limits)
@@ -503,6 +528,12 @@ func (c *clientConn) setAttachment(sid protocol.SessionID, coreID core.ClientID,
 }
 
 func (s *Server) dropConn(c *clientConn) {
+	if s.handedOff.Load() {
+		// The new core owns the workspace and worker descriptors now. Old
+		// deferred detach side effects must not touch adopted workers.
+		_ = c.nc.Close()
+		return
+	}
 	s.mu.Lock()
 	delete(s.conns, c.id)
 	for id, wait := range s.policyWait {
@@ -800,21 +831,40 @@ func (c *clientConn) getSessionConfig(m *protocol.GetSessionConfig) error {
 // scrollback without restarting their children. Shell, environment and cwd
 // apply to new panes only.
 func (s *Server) UpdateSessionConfig(cfg protocol.WorkerSessionConfig) {
+	// Serialize with handoff so a reload cannot mutate config or write to
+	// workers that are being parked/adopted.
+	s.handoffMu.RLock()
+	defer s.handoffMu.RUnlock()
+	if s.handedOff.Load() || s.isClosed() {
+		return
+	}
 	s.configMu.Lock()
 	old := s.opts.Session
 	s.opts.Session = cfg
 	s.configMu.Unlock()
-	if cfg.Scrollback == old.Scrollback {
-		return
-	}
+	s.topoMu.Lock()
 	infos := s.ws.Sessions()
 	s.mu.Lock()
 	// Non-explicit sessions follow the new default; their cached resolved
-	// config is what new tabs/splits read.
+	// config is what new tabs/splits read. Shell/env/dir changes must apply
+	// even when scrollback is unchanged. Preserve each session's resolved
+	// starting Dir when the new config does not set shell.working-directory.
 	for _, info := range infos {
-		if !s.explicitSessionConfigs[info.ID] {
-			s.sessionConfigs[info.ID] = cfg
+		if s.explicitSessionConfigs[info.ID] {
+			continue
 		}
+		resolved := cfg
+		if resolved.Dir == "" {
+			if prev, ok := s.sessionConfigs[info.ID]; ok {
+				resolved.Dir = prev.Dir
+			}
+		}
+		s.sessionConfigs[info.ID] = resolved
+	}
+	if cfg.Scrollback == old.Scrollback {
+		s.mu.Unlock()
+		s.topoMu.Unlock()
+		return
 	}
 	panes := make([]core.PaneID, 0, len(s.workers))
 	for pane, slot := range s.workers {
@@ -830,6 +880,7 @@ func (s *Server) UpdateSessionConfig(cfg protocol.WorkerSessionConfig) {
 		explicit[sid] = yes
 	}
 	s.mu.Unlock()
+	s.topoMu.Unlock()
 	panes = slices.DeleteFunc(panes, func(pane core.PaneID) bool {
 		info, ok := s.ws.Pane(pane)
 		return !ok || explicit[info.SessionID]
@@ -1075,16 +1126,26 @@ func (c *clientConn) deleteSession(m *protocol.DeleteSession) error {
 	if _, ok := c.s.ws.Session(core.SessionID(sid)); !ok {
 		return core.ErrSessionNotFound
 	}
+	requesterAttached := c.sessionID() == sid
 	cwd := c.s.sessionCWD(core.SessionID(sid))
 	c.s.stopWorkers(panesOfSession(c.s, sid))
 	if err := c.s.ws.CloseSession(core.SessionID(sid)); err != nil {
+		if errors.Is(err, core.ErrSessionNotFound) {
+			if !requesterAttached {
+				return c.send(&protocol.SessionClosed{SessionID: sid, Reason: "session deleted"})
+			}
+			return nil
+		}
 		return err
 	}
 	c.s.forgetSessionConfig(core.SessionID(sid))
 	c.s.reportSessionDir(cwd)
-	// Attached windows close; the requester (usually an unattached picker) gets
-	// the same message as its acknowledgement.
+	// Attached windows close; an unattached requester gets the same message as
+	// its acknowledgement. An attached requester already receives the broadcast.
 	c.sessionClosedReason(sid, "session deleted")
+	if requesterAttached {
+		return nil
+	}
 	return c.send(&protocol.SessionClosed{SessionID: sid, Reason: "session deleted"})
 }
 
@@ -1129,25 +1190,39 @@ func (s *Server) panePID(pane core.PaneID) int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if slot := s.workers[pane]; slot != nil {
-		return slot.pid
+		return int(slot.pid.Load())
 	}
 	return 0
 }
 
-// paneCWD prefers the shell process's actual directory, then the last OSC 7
-// path known to the core. This keeps new tabs/splits working for shells that
-// do not emit OSC 7.
-func (s *Server) paneCWD(pane core.PaneID) string {
+// kernelCWD returns the shell process's directory reported by the OS, or "".
+func (s *Server) kernelCWD(pane core.PaneID) string {
 	if pid := s.panePID(pane); pid > 0 {
 		if dir, err := proccwd.Get(pid); err == nil && filepath.IsAbs(dir) {
 			return dir
 		}
 	}
+	return ""
+}
+
+// paneCWD prefers the shell process's actual directory, then the last
+// sanitized OSC 7 path known to the core, then the configured session
+// directory. New tabs/splits and session-close reporting inherit OSC 7 even
+// when the process-cwd lookup is unavailable. Relative file transfers use
+// transferRoot, which prefers the configured directory and only falls back to
+// an absolute cwd.
+func (s *Server) paneCWD(pane core.PaneID) string {
+	if dir := s.kernelCWD(pane); dir != "" {
+		return dir
+	}
 	info, ok := s.ws.Pane(pane)
 	if !ok {
 		return ""
 	}
-	return info.CWD
+	if info.CWD != "" {
+		return info.CWD
+	}
+	return s.workerConfigFor(info.SessionID).Dir
 }
 
 // reportSessionDir hands a closed session's last directory to the launcher so
@@ -1237,7 +1312,7 @@ func (c *clientConn) broadcastTopology(sid protocol.SessionID) error {
 	}
 	c.s.mu.Unlock()
 	for _, other := range conns {
-		if other.sessionID() != sid {
+		if other.sessionID() != sid || transferOnly(other) {
 			continue
 		}
 		if err := other.send(&msg); err != nil {

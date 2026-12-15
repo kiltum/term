@@ -13,6 +13,7 @@ import (
 	"gioui.org/layout"
 	"gioui.org/op"
 
+	"github.com/kiltum/term/internal/input"
 	"github.com/kiltum/term/internal/platform"
 	"github.com/kiltum/term/internal/policy"
 	"github.com/kiltum/term/internal/selection"
@@ -205,6 +206,18 @@ func (st *clientState) finishSelection(gtx layout.Context) {
 	}
 }
 
+// clearSelectionState drops the active selection when the view switches away
+// from its pane, so copy and drag never target a hidden or retired pane.
+func (st *clientState) clearSelectionState() {
+	if p := st.selPane; p != nil {
+		p.sel.Clear()
+		p.selSelecting = false
+		p.damage.Full = true
+	}
+	st.stopSelectionScroll()
+	st.selPane = nil
+}
+
 // cancelSelection clears the in-progress drag.
 func (st *clientState) cancelSelection() {
 	if p := st.selPane; p != nil {
@@ -240,7 +253,7 @@ func (st *clientState) copySelection(gtx layout.Context) {
 // larger than the size cap, so the user is told before the tail is dropped.
 // pasteMaxWireChunk keeps each PaneInput frame comfortably under the 36 MiB
 // wire frame cap. Chunks are delivered in order, so the PTY sees one stream.
-const pasteMaxWireChunk = 8 << 20
+const pasteMaxWireChunk = input.MaxChunkSize
 
 // truncateUTF8 cuts data to at most limit bytes without splitting a UTF-8
 // rune, so a capped paste cannot glue the bracketed-paste end marker onto a
@@ -298,15 +311,7 @@ func (st *clientState) deliverPaste(p *paneState, data []byte, truncated bool) {
 func (st *clientState) writePaste(p *paneState, data []byte) {
 	for _, target := range st.inputTargets(p) {
 		bracketed := target.mirror.Modes().BracketedPaste
-		for off := 0; off < len(data); off += pasteMaxWireChunk {
-			end := min(off+pasteMaxWireChunk, len(data))
-			chunk := data[off:end]
-			if off == 0 && bracketed {
-				chunk = append([]byte("\x1b[200~"), chunk...)
-			}
-			if end == len(data) && bracketed {
-				chunk = append(chunk, "\x1b[201~"...)
-			}
+		for _, chunk := range input.PasteChunks(data, bracketed, pasteMaxWireChunk) {
 			st.noteUserInput(target)
 			st.sendToPane(target, chunk)
 		}
@@ -370,7 +375,7 @@ func (st *clientState) pollPasteAsk() {
 // pasteNeedsConfirm reports whether a paste must be confirmed. An oversize
 // paste always warns: silently dropping bytes would corrupt the input.
 func (st *clientState) pasteNeedsConfirm(data []byte, truncated bool) bool {
-	return st.opts.PasteWarn && (truncated || policy.PasteNeedsWarningBytes(data))
+	return truncated || (st.opts.PasteWarn && policy.PasteNeedsWarningBytes(data))
 }
 
 func abs(v int) int {

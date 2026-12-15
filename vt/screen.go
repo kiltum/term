@@ -108,6 +108,9 @@ type Screen struct {
 	primary  grid
 	alt      grid
 	usingAlt bool
+	// rectScratch is reused by DECCRA so repeated block copies do not churn
+	// large per-sequence allocations.
+	rectScratch []Cell
 
 	scrollback scrollback
 

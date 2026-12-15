@@ -3,6 +3,7 @@ package clientui
 import (
 	"image"
 	"io"
+	"runtime"
 	"strings"
 	"time"
 	"unicode"
@@ -343,6 +344,14 @@ func (st *clientState) processEvents(gtx layout.Context, filters []event.Filter)
 			st.flushHeld(&held)
 			st.handlePointer(gtx, ev)
 		case transfer.DataEvent:
+			if st.searchPastePending {
+				valid := gtx.Now.Before(st.searchPasteDeadline)
+				st.searchPastePending = false
+				st.searchPasteDeadline = time.Time{}
+				if valid {
+					continue
+				}
+			}
 			if ev.Type != "application/text" {
 				continue
 			}
@@ -517,7 +526,8 @@ func (st *clientState) handlePointer(gtx layout.Context, ev pointer.Event) {
 	}
 
 	if ev.Kind == pointer.Press && ev.Buttons.Contain(pointer.ButtonPrimary) &&
-		ev.Modifiers.Contain(key.ModCommand) {
+		ev.Modifiers.Contain(key.ModCommand) &&
+		(modes.MouseMode == vt.MouseOff || runtime.GOOS == "darwin") {
 		if target := tab.paneAt(pt); target != nil {
 			if link, ok := target.linkAt(pt); ok {
 				st.confirmOpen(link)
@@ -815,6 +825,8 @@ func (st *clientState) runAction(gtx layout.Context, action keybind.Action) {
 	case keybind.ActionCopy:
 		st.copySelection(gtx)
 	case keybind.ActionPaste:
+		st.searchPastePending = false
+		st.searchPasteDeadline = time.Time{}
 		gtx.Execute(clipboard.ReadCmd{Tag: st.tag})
 	case keybind.ActionSearch:
 		st.toggleSearch()
@@ -890,8 +902,14 @@ func (st *clientState) activateTab(idx int) {
 		return
 	}
 	if !st.sharedSession {
+		if idx != st.activeTab {
+			st.clearSelectionState()
+		}
 		st.send(&protocol.SetActiveTab{TabID: st.tabs[idx].id})
 		return
+	}
+	if idx != st.activeTab {
+		st.clearSelectionState()
 	}
 	st.activeTab = idx
 	st.updateIdentity()
@@ -907,6 +925,9 @@ func (st *clientState) activateTab(idx int) {
 func (st *clientState) activatePane(p *paneState) {
 	if p == nil {
 		return
+	}
+	if tab := st.activeTabState(); tab != nil && tab.active != p {
+		st.clearSelectionState()
 	}
 	if !st.sharedSession {
 		st.send(&protocol.SetActivePane{PaneID: p.id})

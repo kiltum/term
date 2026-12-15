@@ -57,6 +57,11 @@ type Response struct {
 }
 
 // Server accepts requests for one GUI process.
+// ipcTimeout bounds one attach request end to end, including a remote ssh
+// login that may wait up to five minutes for a password or OTP prompt.
+const ipcTimeout = 7 * time.Minute
+
+// Server is the per-process in-window attach endpoint.
 type Server struct {
 	ln net.Listener
 
@@ -120,7 +125,7 @@ func handle(conn net.Conn, handler func(Request) Response) {
 			return
 		}
 	}
-	_ = conn.SetDeadline(time.Now().Add(120 * time.Second))
+	_ = conn.SetDeadline(time.Now().Add(ipcTimeout))
 	dec := json.NewDecoder(io.LimitReader(conn, 64<<10))
 	var req Request
 	if err := dec.Decode(&req); err != nil {
@@ -176,7 +181,7 @@ func Try(req Request) (Response, bool) {
 		if err != nil {
 			continue
 		}
-		_ = conn.SetDeadline(time.Now().Add(120 * time.Second))
+		_ = conn.SetDeadline(time.Now().Add(ipcTimeout))
 		err = json.NewEncoder(conn).Encode(req)
 		var resp Response
 		if err == nil {

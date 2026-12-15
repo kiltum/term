@@ -15,7 +15,7 @@ is welcome.
 | GPU rendering | Gio, Metal + OpenGL fallback | OpenGL | Metal / OpenGL | OpenGL | libghostty |
 | Tabs and splits | Yes | Yes | Yes | Yes | Yes |
 | Broadcast input | Yes, current window | Yes, broadcast kitten | No built-in; open PR | No built-in; plugins | No official; community module |
-| Ligatures and font features | Yes | Yes | Yes | Yes | Via libghostty¹ |
+| Ligatures | Yes | Yes | Yes | Yes | Via libghostty¹ |
 | Kitty graphics | Yes, incl. animation and placeholders | Yes | Yes | Yes | Via libghostty¹ |
 | iTerm2 inline images | Yes | No | No | Yes | No (libghostty) |
 | Sixel | Yes | No | No | Experimental | No (libghostty) |

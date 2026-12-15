@@ -116,7 +116,10 @@ func renderRow(b *bytes.Buffer, m *client.Mirror, cells []vt.Cell, cols int, col
 			b.WriteString(pen)
 			*lastSGR = pen
 		}
-		text := m.CellText(c)
+		// Cell text is untrusted terminal output and goes straight to the
+		// outer terminal: strip bidi controls and C0/C1 so it cannot reorder
+		// or inject escape sequences there.
+		text := policy.SanitizeText(m.CellText(c), 1024)
 		if text == "" {
 			text = " "
 		}

@@ -164,3 +164,17 @@ func TestStartupWorkingDirInheritance(t *testing.T) {
 		}
 	}
 }
+
+func TestCoreOptionsHonorsThemeOverride(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.toml")
+	if err := os.WriteFile(path, []byte("[theme]\nfile = \"/missing/theme.toml\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := coreOptions(path, "", "", nil); err == nil {
+		t.Fatal("missing theme file was accepted without -theme")
+	}
+	if _, _, err := coreOptions(path, "default", "", nil); err != nil {
+		t.Fatalf("coreOptions with -theme override: %v", err)
+	}
+}

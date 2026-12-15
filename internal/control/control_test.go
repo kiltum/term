@@ -307,3 +307,14 @@ func TestScreenshot(t *testing.T) {
 		t.Fatalf("unknown pane = %v, want ErrNoPane", err)
 	}
 }
+
+func TestSendKeysPlus(t *testing.T) {
+	for _, spec := range []string{"+", "ctrl++", "plus", "minus", "equal"} {
+		if _, err := encodeKeySpec(spec, vt.Modes{}); err != nil {
+			t.Errorf("encodeKeySpec(%q): %v", spec, err)
+		}
+	}
+	if b, err := encodeKeySpec("+", vt.Modes{}); err != nil || string(b) != "+" {
+		t.Fatalf("plus key = %q, %v", b, err)
+	}
+}

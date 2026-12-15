@@ -13,7 +13,8 @@ import (
 func TestDumpRoundTripDefault(t *testing.T) {
 	dump := Dump(Default())
 	if !strings.Contains(dump, "font-family") || !strings.Contains(dump, "[selection]") ||
-		!strings.Contains(dump, "[tabbar]") || !strings.Contains(dump, "[tabbar.colors]") {
+		!strings.Contains(dump, "[tabbar]") || !strings.Contains(dump, "[tabbar.colors]") ||
+		!strings.Contains(dump, "[broadcast]") {
 		t.Fatalf("dump is missing sections:\n%s", dump)
 	}
 	cfg, err := Parse([]byte(dump))
@@ -76,6 +77,7 @@ func TestDumpRoundTripCustom(t *testing.T) {
 	cfg.Paste.Warn = false
 	cfg.Paste.MaxBytes = 8 << 20
 	cfg.Selection = Selection{CopyOnSelect: true, ClearOnCopy: true}
+	cfg.Broadcast = Broadcast{Color: "#00ff00", Width: 4}
 	cfg.Search = Search{Case: "sensitive"}
 
 	dump := Dump(cfg)
@@ -412,6 +414,8 @@ func TestDumpCommentsUnchangedDefaults(t *testing.T) {
 		"# style = \"block\"",
 		"# osc52 = \"ask\"",
 		"# case = \"insensitive\"",
+		"# color = \"#ff0000\"",
+		"# width = 2",
 		"# copy = \"cmd+c\"",
 		"# font-increase = [\"cmd+equal\", \"cmd+plus\", \"cmd+shift+equal\", \"cmd+shift+plus\"]",
 	} {

@@ -63,6 +63,9 @@ type Options struct {
 	// MaxRows bounds how many physical document rows are scanned, starting at
 	// row 0. Zero or negative scans the whole document.
 	MaxRows int
+	// Cancel, when set, is polled while scanning. Returning true stops the
+	// search early and returns whatever matches were found so far.
+	Cancel func() bool
 }
 
 // Source supplies the document rows to search.
@@ -127,11 +130,14 @@ func Find(src Source, query string, opts Options) []selection.Range {
 		if opts.MaxRows > 0 && row >= opts.MaxRows {
 			break
 		}
-		runes, refs, next, ok := buildLine(src, row, opts.MaxRows)
+		if opts.Cancel != nil && opts.Cancel() {
+			break
+		}
+		runes, refs, next, ok := buildLine(src, row, opts.MaxRows, opts.Cancel)
 		if !ok {
 			break
 		}
-		matches = matchLine(matches, runes, refs, q, sensitive, maxMatches)
+		matches = matchLine(matches, runes, refs, q, sensitive, maxMatches, opts.Cancel)
 		if len(matches) >= maxMatches {
 			break
 		}
@@ -177,10 +183,13 @@ type runeRef struct {
 // returns the concatenated runes, a cell reference per rune, and the first row
 // after the logical line. maxRows, when positive, bounds the physical rows
 // scanned even inside a wrapped line. ok is false when start is out of range.
-func buildLine(src Source, start, maxRows int) (runes []rune, refs []runeRef, next int, ok bool) {
+func buildLine(src Source, start, maxRows int, cancel func() bool) (runes []rune, refs []runeRef, next int, ok bool) {
 	row := start
 	for span := 0; span < maxLogicalRows; span++ {
 		if maxRows > 0 && row >= maxRows {
+			break
+		}
+		if cancel != nil && cancel() {
 			break
 		}
 		cells := src.line(row)
@@ -190,27 +199,36 @@ func buildLine(src Source, start, maxRows int) (runes []rune, refs []runeRef, ne
 			}
 			break
 		}
-		for col := 0; col < len(cells); col++ {
-			c := cells[col]
-			// Continuation cells repeat the lead glyph; skip them so a wide
-			// glyph maps to one column and is never duplicated.
-			if c.Width == 0 {
-				continue
-			}
-			text := src.cellText(c)
-			for _, r := range text {
+		if len(runes) < maxLineRunes {
+			for col := 0; col < len(cells); col++ {
+				c := cells[col]
+				// Continuation cells repeat the lead glyph; skip them so a wide
+				// glyph maps to one column and is never duplicated.
+				if c.Width == 0 {
+					continue
+				}
+				if c.Image != 0 {
+					// Keep text on either side of an image placeholder from
+					// joining into a false match.
+					runes = append(runes, 0)
+					refs = append(refs, runeRef{row: -1, col: -1})
+					continue
+				}
+				text := src.cellText(c)
+				for _, r := range text {
+					if len(runes) >= maxLineRunes {
+						break
+					}
+					runes = append(runes, r)
+					refs = append(refs, runeRef{row: row, col: col})
+				}
 				if len(runes) >= maxLineRunes {
 					break
 				}
-				runes = append(runes, r)
-				refs = append(refs, runeRef{row: row, col: col})
-			}
-			if len(runes) >= maxLineRunes {
-				break
 			}
 		}
 		next = row + 1
-		if len(runes) >= maxLineRunes || !src.wrapped(row) {
+		if !src.wrapped(row) {
 			break
 		}
 		row++
@@ -219,7 +237,7 @@ func buildLine(src Source, start, maxRows int) (runes []rune, refs []runeRef, ne
 }
 
 // matchLine appends the matches in one logical line. Matches do not overlap.
-func matchLine(out []selection.Range, text []rune, refs []runeRef, query []rune, sensitive bool, limit int) []selection.Range {
+func matchLine(out []selection.Range, text []rune, refs []runeRef, query []rune, sensitive bool, limit int, cancel func() bool) []selection.Range {
 	if len(query) == 0 || len(query) > len(text) {
 		return out
 	}
@@ -227,7 +245,10 @@ func matchLine(out []selection.Range, text []rune, refs []runeRef, query []rune,
 		if len(out) >= limit {
 			return out
 		}
-		if !equalAt(text[i:i+len(query)], query, sensitive) {
+		if cancel != nil && cancel() {
+			return out
+		}
+		if !equalAt(text[i:i+len(query)], query, sensitive) || matchHitsPlaceholder(refs[i:i+len(query)]) {
 			i++
 			continue
 		}
@@ -258,4 +279,13 @@ func equalAt(text, query []rune, sensitive bool) bool {
 		}
 	}
 	return true
+}
+
+func matchHitsPlaceholder(refs []runeRef) bool {
+	for _, ref := range refs {
+		if ref.row < 0 || ref.col < 0 {
+			return true
+		}
+	}
+	return false
 }

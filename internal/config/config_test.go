@@ -36,6 +36,9 @@ func TestDefault(t *testing.T) {
 	if cfg.Window.Padding != 0 || cfg.Window.Opacity != 1 {
 		t.Fatalf("window padding/opacity defaults = %d/%g", cfg.Window.Padding, cfg.Window.Opacity)
 	}
+	if cfg.Broadcast.Color != "#ff0000" || cfg.Broadcast.Width != 2 {
+		t.Fatalf("broadcast defaults = %+v", cfg.Broadcast)
+	}
 	if cfg.Background.Fit != "cover" || cfg.Background.Opacity != 1 {
 		t.Fatalf("background defaults = %+v", cfg.Background)
 	}
@@ -337,7 +340,11 @@ func TestLoadWithThemeFile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.Theme.File != spec || cfg.Theme.Name != "" {
+	wantPath, err := filepath.Abs(spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Theme.File != wantPath || cfg.Theme.Name != "" {
 		t.Fatalf("theme file = %q name = %q", cfg.Theme.File, cfg.Theme.Name)
 	}
 	if cfg.Theme.Background != want.Background || cfg.Theme.Foreground != want.Foreground {
@@ -539,6 +546,38 @@ accent = "#ff8800"
 		cfg.TabBar.Colors.ActiveBackground != "#303030" ||
 		cfg.TabBar.Colors.Accent != "#ff8800" {
 		t.Fatalf("tabbar colors = %+v", cfg.TabBar.Colors)
+	}
+}
+
+func TestParseBroadcast(t *testing.T) {
+	cfg, err := Parse([]byte("[broadcast]\ncolor = \"#00ff00\"\nwidth = 4\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Broadcast.Color != "#00ff00" || cfg.Broadcast.Width != 4 {
+		t.Fatalf("broadcast = %+v", cfg.Broadcast)
+	}
+}
+
+func TestBroadcastValidation(t *testing.T) {
+	cfg := Default()
+	cfg.Broadcast.Width = 0
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("zero broadcast width: %v", err)
+	}
+	cfg = Default()
+	cfg.Broadcast.Color = ""
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("empty broadcast color should use the red fallback: %v", err)
+	}
+	for _, bad := range []string{
+		"[broadcast]\ncolor = \"not-a-color\"\n",
+		"[broadcast]\nwidth = -1\n",
+		"[broadcast]\nwidth = 33\n",
+	} {
+		if _, err := Parse([]byte(bad)); err == nil {
+			t.Errorf("accepted invalid broadcast config %q", bad)
+		}
 	}
 }
 

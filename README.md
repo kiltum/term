@@ -46,6 +46,7 @@ encoder, session core and clients are all part of this repository.
 - **Details that make daily use calmer.** A VS Code-style find bar, per-pane
   font zoom, lossless resize reflow, selection auto-scroll, live config reload,
   configurable tab widths, background images, transparency and padding.
+  Broadcast input is hard to miss: the window gets a red frame while it is on.
 - **macOS polish that is hard to find elsewhere.** A cursor color can follow
   the active keyboard layout, so a glance shows whether you are typing US,
   Russian or anything else. Applications that set their own cursor color still
@@ -171,7 +172,7 @@ Common keys:
 | `cmd+1` … `cmd+9` | Select tab |
 | `cmd+f` | Find bar |
 | `cmd+i` | Live theme preview |
-| `cmd+shift+i` | Broadcast input to every pane in the window |
+| `cmd+shift+i` | Broadcast input to every pane in the window (framed while on) |
 | `cmd+alt+w` | Close the window (or return to the previous in-window attach) |
 | `cmd+alt+r` | Reload configuration |
 
@@ -213,7 +214,7 @@ keeps running after the command exits.
 ```sh
 term ctl new --name build
 term ctl send 2 1 'make test' --enter
-term ctl wait 2 1 --text 'PASS' --timeout 120s
+term ctl wait 2 1 --match 'PASS' --timeout 120s
 term ctl capture 2 1
 ```
 
@@ -265,6 +266,10 @@ name = "Rose Pine Moon"
 [cursor.layout-colors]
 "com.apple.keylayout.US"         = "#00ff00"
 "com.apple.keylayout.RussianWin" = "#ff0000"
+
+[broadcast]
+color = "#ff0000"   # frame while broadcast input is on
+width = 2           # dp; 0 hides the frame
 ```
 
 `term input-source --watch` prints the active macOS input-source id as you

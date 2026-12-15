@@ -11,6 +11,7 @@ import (
 
 	"github.com/kiltum/term/internal/core"
 	"github.com/kiltum/term/internal/protocol"
+	"github.com/kiltum/term/internal/pty"
 )
 
 // Worker is one pane worker connection. The production implementation spawns a
@@ -28,7 +29,7 @@ type workerSlot struct {
 	stop   chan struct{}
 	once   sync.Once
 	// pid is the pane's shell child, used for OS-level cwd inheritance.
-	pid int
+	pid atomic.Int64
 
 	// Handoff state. quiesceAck/adoptAck are buffered one-shot signals from
 	// the reader; paused stops the reader before another core adopts the
@@ -211,7 +212,7 @@ func (s *Server) readWorker(slot *workerSlot) {
 		case *protocol.WorkerReady:
 			slot.setFeatures(m.Features)
 			s.mu.Lock()
-			slot.pid = int(m.PID)
+			slot.pid.Store(int64(m.PID))
 			s.mu.Unlock()
 			if slot.supports(protocol.FeatureCoreHandoff) {
 				s.startHeartbeat(slot)
@@ -228,7 +229,11 @@ func (s *Server) readWorker(slot *workerSlot) {
 				s.requestSnapshot(pane)
 			}
 		case *protocol.WorkerExit:
-			s.paneExited(core.PaneID(m.PaneID), int(m.Status))
+			status := int(m.Status)
+			if m.Signal != 0 {
+				status = 128 + int(m.Signal)
+			}
+			s.paneExited(core.PaneID(m.PaneID), status)
 			return
 		case *protocol.WorkerFatal:
 			slog.Warn("worker fatal", "pane", slot.pane, "message", m.Message)
@@ -308,13 +313,24 @@ func (s *Server) stopWorkers(panes []core.PaneID) {
 		_ = slot.worker.Send(&protocol.WorkerShutdown{})
 	}
 	for _, slot := range slots {
+		exited := false
 		if d := time.Until(deadline); d > 0 {
 			timer := time.NewTimer(d)
 			select {
 			case <-slot.worker.Done():
+				exited = true
 				timer.Stop()
 			case <-timer.C:
 			}
+		} else {
+			select {
+			case <-slot.worker.Done():
+				exited = true
+			default:
+			}
+		}
+		if !exited {
+			_ = pty.KillGroupPID(int(slot.pid.Load()))
 		}
 		_ = slot.worker.Close()
 	}
@@ -412,13 +428,24 @@ func (s *Server) stopAllWorkers() {
 		_ = slot.worker.Send(&protocol.WorkerShutdown{})
 	}
 	for _, slot := range slots {
+		exited := false
 		if d := time.Until(deadline); d > 0 {
 			timer := time.NewTimer(d)
 			select {
 			case <-slot.worker.Done():
+				exited = true
 				timer.Stop()
 			case <-timer.C:
 			}
+		} else {
+			select {
+			case <-slot.worker.Done():
+				exited = true
+			default:
+			}
+		}
+		if !exited {
+			_ = pty.KillGroupPID(int(slot.pid.Load()))
 		}
 		_ = slot.worker.Close()
 	}
@@ -449,6 +476,55 @@ func (s *Server) paneCrashed(pane core.PaneID, reason string) {
 }
 
 func (s *Server) closePaneAfterExit(pane core.PaneID) {
+	s.pendingExits.Add(1)
+	if s.handoffActive.Load() || !s.exitMu.TryLock() {
+		s.retryClosePaneAfterExit(pane)
+		return
+	}
+	if s.handoffActive.Load() || s.handedOff.Load() {
+		s.exitMu.Unlock()
+		if !s.handedOff.Load() {
+			s.retryClosePaneAfterExit(pane)
+			return
+		}
+		s.pendingExits.Add(-1)
+		return
+	}
+	s.closePaneAfterExitLocked(pane)
+	s.pendingExits.Add(-1)
+	s.exitMu.Unlock()
+}
+
+// retryClosePaneAfterExit waits out a handoff or another exit cleanup without
+// blocking the worker reader (which the handoff needs to observe quiesce).
+func (s *Server) retryClosePaneAfterExit(pane core.PaneID) {
+	go func() {
+		for {
+			for s.handoffActive.Load() {
+				time.Sleep(20 * time.Millisecond)
+			}
+			if s.handedOff.Load() {
+				s.pendingExits.Add(-1)
+				return
+			}
+			if s.exitMu.TryLock() {
+				if s.handoffActive.Load() || s.handedOff.Load() {
+					s.exitMu.Unlock()
+					continue
+				}
+				s.closePaneAfterExitLocked(pane)
+				s.pendingExits.Add(-1)
+				s.exitMu.Unlock()
+				return
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+	}()
+}
+
+func (s *Server) closePaneAfterExitLocked(pane core.PaneID) {
+	s.topoMu.Lock()
+	defer s.topoMu.Unlock()
 	info, ok := s.ws.Pane(pane)
 	if !ok {
 		return
@@ -513,7 +589,7 @@ func (s *Server) broadcastToSession(sid protocol.SessionID, msg protocol.Message
 	}
 	s.mu.Unlock()
 	for _, c := range conns {
-		if c.sessionID() == sid {
+		if c.sessionID() == sid && !transferOnly(c) {
 			_ = c.send(msg)
 		}
 	}
@@ -563,7 +639,18 @@ func (s *Server) broadcastToPane(pane core.PaneID, msg protocol.Message) {
 	if !ok {
 		return
 	}
-	s.broadcastToSession(protocol.SessionID(info.SessionID), msg)
+	sid := protocol.SessionID(info.SessionID)
+	s.mu.Lock()
+	conns := make([]*clientConn, 0, len(s.conns))
+	for _, c := range s.conns {
+		if c.sessionID() == sid && !transferOnly(c) {
+			conns = append(conns, c)
+		}
+	}
+	s.mu.Unlock()
+	for _, c := range conns {
+		_ = c.send(msg)
+	}
 }
 
 type policyWait struct {

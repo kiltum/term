@@ -161,7 +161,7 @@ func RestoreHandoff(state HandoffState) (*Workspace, error) {
 			}
 			seenTabs[ht.ID] = true
 			t := &tab{id: ht.ID, session: s}
-			root, err := w.restoreNode(ht.Root, t, panes, seenNodes, usedPanes)
+			root, err := w.restoreNode(ht.Root, t, panes, seenNodes, usedPanes, NodeID(state.NextNode))
 			if err != nil {
 				return nil, fmt.Errorf("core: session %d tab %d: %w", hs.ID, ht.ID, err)
 			}
@@ -191,7 +191,7 @@ func RestoreHandoff(state HandoffState) (*Workspace, error) {
 	return w, nil
 }
 
-func (w *Workspace) restoreNode(n *HandoffNode, t *tab, panes map[PaneID]HandoffPane, nodes map[NodeID]bool, used map[PaneID]bool) (*node, error) {
+func (w *Workspace) restoreNode(n *HandoffNode, t *tab, panes map[PaneID]HandoffPane, nodes map[NodeID]bool, used map[PaneID]bool, maxNode NodeID) (*node, error) {
 	if n == nil {
 		return nil, fmt.Errorf("empty split node")
 	}
@@ -213,8 +213,8 @@ func (w *Workspace) restoreNode(n *HandoffNode, t *tab, panes map[PaneID]Handoff
 		w.panes[p.id] = p
 		return leaf, nil
 	}
-	if n.NodeID == 0 || n.First == nil || n.Second == nil {
-		return nil, fmt.Errorf("split node is missing an id or child")
+	if n.NodeID == 0 || n.NodeID > maxNode || n.First == nil || n.Second == nil {
+		return nil, fmt.Errorf("split node is missing an id, out of range, or missing a child")
 	}
 	if nodes[n.NodeID] {
 		return nil, fmt.Errorf("split node %d appears twice", n.NodeID)
@@ -233,11 +233,11 @@ func (w *Workspace) restoreNode(n *HandoffNode, t *tab, panes map[PaneID]Handoff
 	if ratio > MaxRatio {
 		ratio = MaxRatio
 	}
-	first, err := w.restoreNode(n.First, t, panes, nodes, used)
+	first, err := w.restoreNode(n.First, t, panes, nodes, used, maxNode)
 	if err != nil {
 		return nil, err
 	}
-	second, err := w.restoreNode(n.Second, t, panes, nodes, used)
+	second, err := w.restoreNode(n.Second, t, panes, nodes, used, maxNode)
 	if err != nil {
 		return nil, err
 	}

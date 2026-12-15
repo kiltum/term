@@ -12,13 +12,13 @@ untrusted input.
 | OSC 52 clipboard write | Exfiltration, clipboard poisoning | Ask, with payload size cap; configurable `ask`/`allow`/`deny` |
 | OSC 52 clipboard read (`?`) | Silent exfiltration | **Deny**, not configurable in v1 |
 | OSC 8 hyperlinks | Phishing via misleading display text | `http`/`https`/`mailto` only; sanitized, underlined, and opened only after a confirmation that shows the full URI |
-| OSC 9 / 777 notifications | Spam, spoofed system notices | Rate-limited, sanitized, labeled with the session name |
+| OSC 9 / 777 notifications | Spam, spoofed system notices | Rate-limited, sanitized, title prefixed with the client session label (`term`) and the sanitized application title |
 | OSC 1337 / kitty / sixel graphics | Memory exhaustion, decompression bombs, local file reads | Dimension and byte caps; inline transfers only; file/shared-memory transfers refused; rejected images discarded; decode budget checked before decoding; sixel cannot reference files |
 | OSC 50 font change | UI spoofing / font bugs | On by default; `font-osc50 = false` disables it. Accepts installed family names only and is rate-limited |
-| OSC 7 cwd | Misleading shell integration | Display/fallback only; sanitized and capped. New panes and relative transfers prefer the shell process's kernel-reported cwd or the configured session dir, never raw OSC 7 |
+| OSC 7 cwd | Misleading shell integration | Display/fallback only; sanitized and capped. New panes inherit the kernel-reported cwd, then the sanitized OSC 7 path, then the configured session dir. Relative transfers use the kernel cwd, then the configured session dir, then a sanitized absolute OSC 7 path; local `file://localhost/...` URIs are normalized to paths, while other URIs and relative values are rejected as paths |
 | DCS DECUDK | Keystroke injection | **Disabled** |
 | PM (`ESC ^`) | Smuggling | Consumed and discarded |
-| Paste | Accidental command execution | Bracketed paste; multiline/control-char paste warns; an oversized paste is truncated only after an explicit confirmation |
+| Paste | Accidental command execution | Bracketed paste; multiline/control-char paste warns; an oversized paste is truncated only after an explicit confirmation. The same `[paste]` policy applies to the GUI and TUI clients |
 | URL opening | Command execution via unusual schemes | Scheme allowlist, sanitized URI, Command/Ctrl-click confirmation, backend re-check |
 | Config | Code execution | TOML data only; no scripting in v1 |
 
@@ -87,8 +87,10 @@ reference survives reflow and copy.
 - Caps: 32 MiB per image, 64 MiB of stored kitty images, 16 Mi pixels and 16384
   pixels per side. Because sixel emits RGBA at four bytes per pixel, the 32 MiB
   per-image cap bounds it to 8 Mi pixels. The core rejects impossible
-  dimensions before allocating; the UI keeps at most 32 decoded placements and
-  a 64 Mi-pixel decoded budget. Kitty store accounting charges each stored
+  dimensions before allocating; the UI shares one 32-placement and 64 Mi-pixel
+  decoded budget across regular placements, virtual placements and retained
+  animation roots, measuring compressed images from their own headers before
+  decoding. Kitty store accounting charges each stored
   image and animation frame its payload bytes plus fixed per-image and
   per-frame metadata overhead against the 64 MiB budget, and caps the store at
   64 images and 1024 frames per image, so many tiny frames cannot bypass the
@@ -112,19 +114,22 @@ reference survives reflow and copy.
 
 - Pasted text is wrapped in bracketed-paste markers when the application
   enables mode 2004.
-- If the clipboard text contains newlines or C0 controls and the application is
-  at a shell prompt, the UI warns before sending; the check is configurable but
-  on by default.
-- The exact rule is implemented once in
-  `internal/policy.PasteNeedsWarning`: warn when the text contains LF, CR or any
-  other C0 control other than horizontal tab, plus DEL. Tabs and printable
-  UTF-8 do not warn. Bracketed paste does not suppress the warning, because the
-  unsafe bytes are still delivered to the application in one chunk.
+- If the clipboard text contains newlines or C0 controls, the UI warns before
+  sending; the check is configurable (`[paste] warn`) and on by default.
+- The exact rule is implemented in `internal/policy.PasteNeedsWarning` and
+  `PasteNeedsWarningBytes`: warn when the text contains LF, CR or any other C0
+  control other than horizontal tab, plus DEL. Tabs and printable UTF-8 do not
+  warn. Bracketed paste does not suppress the warning, because the unsafe
+  bytes are still delivered to the application in one chunk.
 - A clipboard larger than `[paste] max-bytes` (default 1 MiB, capped at
   256 MiB) is truncated only after a confirmation that says so; it is never
-  silently shortened into a well-formed but corrupted paste. An accepted large
-  paste is streamed to the PTY in bounded chunks with backpressure so the
-  session writer's queue cannot silently drop part of it.
+  silently shortened into a well-formed but corrupted paste. The TUI applies
+  the same limit (and warns on the same control characters).
+- An accepted large paste is split into PaneInput frames no larger than
+  `input.MaxChunkSize`, including bracketed-paste markers. Each frame is
+  enqueued all-or-nothing; when the worker's bounded PTY queue is full the
+  worker waits for space instead of dropping a middle chunk, so the PTY sees
+  one complete stream. A frame larger than the 4 MiB queue is rejected whole.
 - Paste is never converted into key presses (no synthetic Enter).
 
 ## Notifications and title changes
@@ -137,9 +142,11 @@ reference survives reflow and copy.
   cannot starve the other. A visual bell is a local window flash; it carries
   no terminal data and follows the same rate limit as the audible bell.
 - The macOS backend (`internal/platform`) shows notifications through
-  `osascript`; the session label is the notification title so a spoofed
+  `osascript`; the title is the client session label (`term`) plus the
+  sanitized application title (for example `term — bash`), so a spoofed
   notification is identifiable. Text is passed as a separate argv value, never
-  interpolated into the AppleScript source.
+  interpolated into the AppleScript source. Confirmation dialogs allow 4096
+  runes so an OSC 8 URI (up to 2048 bytes) is shown in full.
 - OSC 52 confirmation prompts use the same argv passthrough: the untrusted
   clipboard excerpt is never part of the script source. Encoded OSC 52 payloads
   over 100 KiB are dropped before decoding (about 75 KiB of decoded data)
@@ -295,10 +302,11 @@ the old core.
 
 - Transfers run on their own core connection, attached with a transfer-only or
   input-capable mode; a read-only observer cannot transfer.
-- Relative paths resolve against the session's last reported working
-  directory and cannot escape it. Absolute paths require the user to type them
-  explicitly. Same-UID trust applies: this is not a sandbox against the user's
-  own files.
+- Relative paths resolve inside the session root and cannot escape it: the
+  active pane's kernel-reported working directory when available, then the
+  configured/resolved session directory, then a sanitized absolute OSC 7 path.
+  Absolute paths require the user to type them explicitly. Same-UID trust
+  applies: this is not a sandbox against the user's own files.
 - Terminal output can never start a transfer; only an explicit `term cp`, MCP
   call or UI action can.
 - One regular file per transfer, bounded size; chunks are acknowledged, the
@@ -318,8 +326,8 @@ is used for privileged actions.
 
 ## Debug logging
 
-- Escape-sequence logging is opt-in, truncates payloads, and must never record
-  clipboard contents or OSC 52 payloads.
+- Debug logging (`TERM_DEBUG`) must never record clipboard contents or OSC 52
+  payloads.
 - Crash reports must not embed screen contents by default.
 
 ## Reporting

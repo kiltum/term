@@ -88,6 +88,11 @@ type paneState struct {
 	searchRequested  int
 	searchCase       search.CaseMode
 	searchScreenOnly bool
+	searchDeadline   time.Time
+	searchGen        uint64
+	searchComputing  bool
+	searchCancel     *atomic.Bool
+	onReset          func()
 
 	// Inline images: decoded placements, animation tables and kitty U=1
 	// virtual sources. All are bounded by the same budgets as the old UI.
@@ -263,6 +268,22 @@ func programGlyph(state vt.ProgramState) string {
 	}
 }
 
+type searchResult struct {
+	pane    *paneState
+	gen     uint64
+	query   string
+	matches []selection.Range
+}
+
+type searchRequest struct {
+	pane   *paneState
+	gen    uint64
+	query  string
+	opts   search.Options
+	src    search.Source
+	cancel *atomic.Bool
+}
+
 type clipboardDecision struct {
 	request protocol.RequestID
 	text    string
@@ -431,6 +452,16 @@ func (p *paneState) resetHighlights() {
 	p.searchIndex = 0
 	p.searchLoading = false
 	p.searchRequested = historyNone
+	p.searchDeadline = time.Time{}
+	p.searchGen++
+	if p.searchCancel != nil {
+		p.searchCancel.Store(true)
+		p.searchCancel = nil
+	}
+	p.searchComputing = false
+	if p.onReset != nil {
+		p.onReset()
+	}
 }
 
 // applyHistory installs a scrollback page and repaints the viewport, which may
@@ -517,19 +548,21 @@ type clientState struct {
 	// not run a window manager.
 	quitAll func()
 
-	opts           presentation.Options
-	colors         client.Colors
-	selectionColor color.NRGBA
-	bindings       []keybind.Binding
-	colorGlyph     colorGlyphFunc
-	bellLimiter    *policy.RateLimiter
-	notifLimiter   *policy.RateLimiter
-	clipAsk        chan clipboardDecision
-	clipAskBusy    bool
-	clipboardWrite string
-	pasteCh        chan pasteDecision
-	pasteBusy      bool
-	pasteAsk       *pasteAsk
+	opts                  presentation.Options
+	colors                client.Colors
+	selectionColor        color.NRGBA
+	bindings              []keybind.Binding
+	colorGlyph            colorGlyphFunc
+	bellLimiter           *policy.RateLimiter
+	notifLimiter          *policy.RateLimiter
+	fontLimiter           *policy.RateLimiter
+	clipAsk               chan clipboardDecision
+	clipAskBusy           bool
+	clipboardWrite        string
+	clipboardWritePending bool
+	pasteCh               chan pasteDecision
+	pasteBusy             bool
+	pasteAsk              *pasteAsk
 
 	// OSC 50 family resolution runs off the frame thread. fontReqCh carries
 	// the latest request, fontResCh its result; fontGen rejects stale answers.
@@ -610,6 +643,15 @@ type clientState struct {
 	themeName string
 	themeMenu *themeMenuState
 	search    *searchOverlay
+	// searchPastePending is set while a clipboard read requested from the
+	// find bar is outstanding. If the bar closes first, the result is dropped
+	// instead of being pasted into the shell. A read that never produces a
+	// DataEvent (no clipboard on Wayland) expires after searchPasteTimeout.
+	searchPastePending  bool
+	searchPasteDeadline time.Time
+	searchResultCh      chan searchResult
+	searchReqCh         chan searchRequest
+	searchOnce          sync.Once
 
 	// sharedSession is set when the core negotiated shared-session: several
 	// input-capable clients may attach, and this client keeps its own active
@@ -629,6 +671,7 @@ type clientState struct {
 	reconnectCh       chan attachResult
 	readOnlyAttach    bool
 	remoteCore        bool
+	remoteTarget      clientipc.Target
 	sessionMetadata   bool
 	newWindowPending  bool
 	newWindowFallback string
@@ -639,6 +682,8 @@ type clientState struct {
 	// In-window attach (ADR 0023). identity mirrors the session and panes
 	// this window displays for the control endpoint. switchCh carries a
 	// request to the event loop; switchRes carries the background dial back.
+	// attachNewWindow mirrors opts.AttachNewWindow for the IPC goroutine.
+	attachNewWindow atomic.Bool
 	identityMu      sync.Mutex
 	identityCore    string
 	identitySession protocol.SessionID
@@ -669,21 +714,25 @@ func newClientState(conn coreConn, opts presentation.Options) *clientState {
 		focused:        true,
 		keyChords:      make(chan platform.KeyChord, 16),
 		reloadCh:       make(chan presentation.Options, 1),
-		attachCh:       make(chan attachResult, 1),
-		reconnectCh:    make(chan attachResult, 1),
+		attachCh:       make(chan attachResult),
+		reconnectCh:    make(chan attachResult),
 		switchCh:       make(chan switchRequest, 1),
-		switchRes:      make(chan switchResult, 1),
+		switchRes:      make(chan switchResult),
 		bindings:       bindings,
 		colorGlyph:     makeColorGlyph(opts),
 		bellLimiter:    policy.NewBellLimiter(nil),
 		notifLimiter:   policy.NewNotificationLimiter(nil),
+		fontLimiter:    policy.NewRateLimiter(4, 5*time.Second, nil),
 		clipAsk:        make(chan clipboardDecision, 1),
+		searchResultCh: make(chan searchResult, 4),
+		searchReqCh:    make(chan searchRequest, 1),
 		pasteCh:        make(chan pasteDecision, 1),
 		fontReqCh:      make(chan fontRequest, 1),
 		fontResCh:      make(chan fontResult, 1),
 		colors:         baseColors(opts),
 		selectionColor: selectionNRGBA(opts.SelectionColor),
 	}
+	st.attachNewWindow.Store(opts.AttachNewWindow)
 	st.publishChordBindings()
 	// The first frame picks up the active keyboard layout.
 	st.layoutDirty.Store(true)
@@ -705,6 +754,9 @@ func (st *clientState) queueReload(opts presentation.Options) {
 		default:
 		}
 	}
+	// Wake an idle window so the reload is applied on its next frame instead
+	// of waiting for terminal output or input.
+	st.invalidate()
 }
 
 // drainReload applies the newest queued presentation options on the event loop.
@@ -767,6 +819,7 @@ func (st *clientState) applyPresentation(opts presentation.Options) {
 		}
 	}
 	st.opts = opts
+	st.attachNewWindow.Store(opts.AttachNewWindow)
 	st.bindings = opts.Keybindings
 	if len(st.bindings) == 0 {
 		if parsed, err := keybind.ParseTable(keybind.Defaults()); err == nil {
@@ -789,6 +842,7 @@ func (st *clientState) applyPresentation(opts presentation.Options) {
 	st.fontGen++
 	for _, p := range st.allPanes() {
 		p.mirror.SetBaseColors(st.colors)
+		p.mirror.SetCursorDefaults(client.CursorDefaults{Style: st.opts.CursorStyle, Blink: st.opts.CursorBlink})
 		p.renderPx = 0
 		p.fontSet = false
 		p.fontData = nil
@@ -868,6 +922,27 @@ func (st *clientState) close() {
 		if st.conn != nil {
 			_ = st.conn.Close()
 		}
+		// A dial that finished while the window was closing may have left a
+		// connection waiting in one of the result channels.
+		for {
+			select {
+			case res := <-st.attachCh:
+				if res.conn != nil {
+					_ = res.conn.Close()
+				}
+			case res := <-st.reconnectCh:
+				if res.conn != nil {
+					_ = res.conn.Close()
+				}
+			case res := <-st.switchRes:
+				if res.conn != nil {
+					_ = res.conn.Close()
+				}
+			default:
+				goto drained
+			}
+		}
+	drained:
 		for _, p := range st.panes {
 			p.closeRenderer()
 		}
@@ -960,6 +1035,12 @@ func (st *clientState) beginReconnect() {
 			if err == nil {
 				res := attachResult{conn: conn, attached: attached, pending: pending}
 				select {
+				case <-st.done:
+					_ = conn.Close()
+					return
+				default:
+				}
+				select {
 				case st.reconnectCh <- res:
 				case <-st.done:
 					_ = conn.Close()
@@ -1001,6 +1082,7 @@ func (st *clientState) pollReconnect() {
 		st.failed = false
 		st.reconnectGaveUp = false
 		st.deleteSupported = res.conn.Supports(protocol.FeatureSessionDelete) > 0
+		st.sessionMetadata = res.conn.Supports(protocol.FeatureSessionMetadata) > 0
 		st.applyTopology(res.attached.Tabs, res.attached.ActiveTab)
 		for _, msg := range res.pending {
 			st.handleMessage(msg)
@@ -1106,6 +1188,12 @@ func (st *clientState) applyTopology(tabs []protocol.TabTopology, activeTab prot
 		}
 	}
 	st.viewInit = true
+	if st.selPane != nil {
+		active := firstPaneOfActive(out, st.activeTab)
+		if active != st.selPane {
+			st.clearSelectionState()
+		}
+	}
 	if st.focusNotified != nil && fresh[st.focusNotified.id] != st.focusNotified {
 		st.focusNotified = nil
 	}
@@ -1160,6 +1248,7 @@ func (st *clientState) paneFor(id protocol.PaneID, fresh map[protocol.PaneID]*pa
 	}
 	p := newPaneState(id, st.colors)
 	p.invalidate = st.invalidate
+	p.onReset = func() { st.reconcileSearchOverlay(p) }
 	p.mirror.SetCursorDefaults(client.CursorDefaults{Style: st.opts.CursorStyle, Blink: st.opts.CursorBlink})
 	fresh[id] = p
 	return p
@@ -1601,6 +1690,7 @@ func (st *clientState) handlePolicyRequest(m *protocol.PolicyRequest) {
 	switch policy.Decide(st.opts.ClipboardOSC52, len(text)) {
 	case policy.ActionAllow:
 		st.clipboardWrite = text
+		st.clipboardWritePending = true
 		st.send(&protocol.PolicyReply{RequestID: m.RequestID, Allowed: true})
 	case policy.ActionAsk:
 		if st.clipAskBusy {
@@ -1636,6 +1726,7 @@ func (st *clientState) pollClipboardAsk() {
 		st.clipAskBusy = false
 		if d.allowed {
 			st.clipboardWrite = d.text
+			st.clipboardWritePending = true
 		}
 		st.send(&protocol.PolicyReply{RequestID: d.request, Allowed: d.allowed})
 	default:
@@ -1660,6 +1751,13 @@ func (st *clientState) beginSearch(query string, caseMode search.CaseMode, scree
 	p.searchTo = 0
 	p.searchNext = 0
 	p.searchLoaded = 0
+	p.searchDeadline = time.Time{}
+	p.searchGen++
+	if p.searchCancel != nil {
+		p.searchCancel.Store(true)
+		p.searchCancel = nil
+	}
+	p.searchComputing = false
 	p.historyRequested = historyNone
 	if query == "" {
 		p.viewportDirty = true
@@ -1670,6 +1768,11 @@ func (st *clientState) beginSearch(query string, caseMode search.CaseMode, scree
 		p.searchFrom = 0
 		p.searchTo = p.mirror.ScrollbackLen()
 		p.searchLoading = p.searchFrom < p.searchTo
+		if p.searchLoading {
+			// One absolute deadline covers every page; constant output must not
+			// extend the pagination forever.
+			p.searchDeadline = time.Now().Add(searchTimeout)
+		}
 	}
 	if p.searchLoading {
 		st.requestSearchPage(p)
@@ -1686,6 +1789,8 @@ func (st *clientState) requestSearchPage(p *paneState) {
 	}
 	count := min(searchPageRows, p.searchTo-p.searchNext)
 	p.searchRequested = p.searchNext
+	// The deadline is set once by beginSearch so fast output cannot extend it
+	// by producing an endless stream of pages.
 	st.send(&protocol.PaneScrollRequest{
 		PaneID:      p.id,
 		FirstDocRow: uint64(p.searchNext),
@@ -1696,10 +1801,23 @@ func (st *clientState) requestSearchPage(p *paneState) {
 // historyRows routes a scrollback page either to the active search loader or
 // to the viewport history cache.
 func (st *clientState) historyRows(p *paneState, h protocol.PaneHistory) {
-	if p.searchLoading && p.searchRequested != historyNone && int(h.FirstDocRow) == p.searchRequested {
+	if p.searchLoading {
+		// While a search is paging, only the page it asked for may touch the
+		// mirror. Other replies are stale (for example from before a full
+		// snapshot or eviction) and would install old rows at new coordinates.
+		if p.searchRequested == historyNone || int(h.FirstDocRow) != p.searchRequested {
+			return
+		}
 		p.mirror.ApplyHistory(h)
 		n := len(h.Rows)
 		if n == 0 {
+			if sb := p.mirror.ScrollbackLen(); sb > p.searchTo {
+				p.searchTo = sb
+				if p.searchNext < p.searchTo {
+					st.requestSearchPage(p)
+					return
+				}
+			}
 			st.finishSearch(p)
 			return
 		}
@@ -1711,6 +1829,13 @@ func (st *clientState) historyRows(p *paneState, h protocol.PaneHistory) {
 			st.requestSearchPage(p)
 			return
 		}
+		if sb := p.mirror.ScrollbackLen(); sb > p.searchTo {
+			p.searchTo = sb
+			if p.searchNext < p.searchTo {
+				st.requestSearchPage(p)
+				return
+			}
+		}
 		st.finishSearch(p)
 		return
 	}
@@ -1720,12 +1845,53 @@ func (st *clientState) historyRows(p *paneState, h protocol.PaneHistory) {
 func (st *clientState) finishSearch(p *paneState) {
 	p.searchLoading = false
 	p.searchRequested = historyNone
+	p.searchDeadline = time.Time{}
 	if p.searchQuery == "" {
 		return
 	}
 	opts := search.Options{Case: p.searchCase, MaxMatches: search.DefaultMaxMatches}
 	_, rows := p.mirror.Size()
 	sb := p.mirror.ScrollbackLen()
+	if !p.searchScreenOnly && p.searchLoaded == sb && sb+rows > 2048 {
+		// Large scrollback: search an immutable snapshot off the event loop so
+		// a fresh query cannot freeze the window. One worker keeps only one
+		// scan alive; a newer request cancels the previous one cooperatively.
+		if p.searchCancel != nil {
+			p.searchCancel.Store(true)
+		}
+		src := p.mirror.SearchSnapshot()
+		gen, query := p.searchGen, p.searchQuery
+		cancel := &atomic.Bool{}
+		p.searchCancel = cancel
+		opts.Cancel = cancel.Load
+		p.searchMatches = nil
+		p.searchComputing = true
+		p.searchDeadline = time.Now().Add(searchTimeout)
+		p.viewportDirty = true
+		st.searchOnce.Do(func() { go st.searchWorker() })
+		req := searchRequest{pane: p, gen: gen, query: query, opts: opts, src: src, cancel: cancel}
+		select {
+		case st.searchReqCh <- req:
+		default:
+			select {
+			case old := <-st.searchReqCh:
+				if old.cancel != nil {
+					old.cancel.Store(true)
+				}
+			default:
+			}
+			select {
+			case st.searchReqCh <- req:
+			default:
+			}
+		}
+		st.invalidate()
+		return
+	}
+	if p.searchCancel != nil {
+		p.searchCancel.Store(true)
+		p.searchCancel = nil
+	}
 	switch {
 	case p.searchScreenOnly:
 		p.searchMatches = findRows(p, sb, rows, opts)
@@ -1737,11 +1903,61 @@ func (st *clientState) finishSearch(p *paneState) {
 		// New scrollback rows arrived while pages were loading; search the
 		// cached history and the live screen separately.
 		matches := findRows(p, 0, p.searchLoaded, opts)
-		matches = append(matches, findRows(p, sb, rows, opts)...)
+		if remaining := opts.MaxMatches - len(matches); remaining > 0 {
+			opts.MaxMatches = remaining
+			matches = append(matches, findRows(p, sb, rows, opts)...)
+		}
 		p.searchMatches = matches
 	}
 	p.searchIndex = searchStartIndex(p)
 	st.focusSearch(p)
+}
+
+const searchTimeout = 5 * time.Second
+
+// searchWorker runs one large-scrollback scan at a time. Newer requests cancel
+// the running scan through search.Options.Cancel and replace any queued one.
+func (st *clientState) searchWorker() {
+	for {
+		select {
+		case <-st.done:
+			return
+		case req := <-st.searchReqCh:
+			matches := search.Find(req.src, req.query, req.opts)
+			if req.cancel != nil && req.cancel.Load() {
+				continue
+			}
+			res := searchResult{pane: req.pane, gen: req.gen, query: req.query, matches: matches}
+			select {
+			case st.searchResultCh <- res:
+				st.frameInvalidate()
+			case <-st.done:
+				return
+			}
+		}
+	}
+}
+
+// pollSearchResults installs completed off-loop search results after their
+// generation and query still match.
+func (st *clientState) pollSearchResults() {
+	for {
+		select {
+		case res := <-st.searchResultCh:
+			p := res.pane
+			if p == nil || st.panes[p.id] != p || p.searchGen != res.gen || p.searchQuery != res.query || !p.searchComputing {
+				continue
+			}
+			p.searchComputing = false
+			p.searchCancel = nil
+			p.searchDeadline = time.Time{}
+			p.searchMatches = res.matches
+			p.searchIndex = searchStartIndex(p)
+			st.focusSearch(p)
+		default:
+			return
+		}
+	}
 }
 
 // searchStartIndex picks the first match at or below the current viewport top,
@@ -1798,6 +2014,10 @@ func (st *clientState) focusSearch(p *paneState) {
 }
 
 func (st *clientState) searchNext(delta int) {
+	if st.search != nil && st.search.pending {
+		st.search.pending = false
+		st.runOverlaySearch()
+	}
 	p := st.activePane()
 	if p == nil || len(p.searchMatches) == 0 {
 		return
@@ -1819,6 +2039,13 @@ func (st *clientState) clearSearchPane(p *paneState) {
 	p.searchIndex = 0
 	p.searchLoading = false
 	p.searchRequested = historyNone
+	p.searchDeadline = time.Time{}
+	p.searchGen++
+	if p.searchCancel != nil {
+		p.searchCancel.Store(true)
+		p.searchCancel = nil
+	}
+	p.searchComputing = false
 	p.viewportDirty = true
 	st.invalidate()
 }
@@ -1832,11 +2059,10 @@ func (st *clientState) applyOSCFont(p *paneState, family string) {
 	if p == nil || !st.opts.AllowOSCFont || st.opts.ResolveFont == nil {
 		return
 	}
-	// A newer request invalidates any lookup still in flight, including a
-	// reset that clears the family.
-	st.fontGen++
 	family = strings.TrimSpace(family)
 	if family == "" {
+		// A reset invalidates any lookup still in flight.
+		st.fontGen++
 		p.fontSet = false
 		p.fontData = nil
 		p.fontIndex = 0
@@ -1845,6 +2071,11 @@ func (st *clientState) applyOSCFont(p *paneState, family string) {
 		st.invalidate()
 		return
 	}
+	if !st.fontLimiter.Allow() {
+		return
+	}
+	// A newer accepted request invalidates any lookup still in flight.
+	st.fontGen++
 	st.fontOnce.Do(func() { go st.fontWorker() })
 	req := fontRequest{pane: p, family: family, gen: st.fontGen, resolve: st.opts.ResolveFont}
 	select {
@@ -1903,4 +2134,11 @@ func (st *clientState) pollFont() {
 			return
 		}
 	}
+}
+
+func firstPaneOfActive(tabs []*tabState, active int) *paneState {
+	if active < 0 || active >= len(tabs) {
+		return nil
+	}
+	return tabs[active].active
 }

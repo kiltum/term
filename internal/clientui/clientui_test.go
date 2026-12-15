@@ -987,7 +987,7 @@ func TestDocPointAndSelectionText(t *testing.T) {
 
 func TestPasteTextBracketsAndCaps(t *testing.T) {
 	fake := &fakeConn{}
-	st := newClientState(fake, presentation.Options{PasteMaxBytes: 8})
+	st := newClientState(fake, presentation.Options{PasteMaxBytes: 32})
 	st.applyTopology(sampleTabs()[:1], 10)
 	p := st.activePane()
 	p.mirror.SetModes(vt.Modes{BracketedPaste: true})
@@ -999,9 +999,17 @@ func TestPasteTextBracketsAndCaps(t *testing.T) {
 	if !ok {
 		t.Fatalf("paste sent %#v", fake.sent[0])
 	}
-	want := "\x1b[200~hello wo\x1b[201~"
+	want := "\x1b[200~hello world\x1b[201~"
 	if string(in.Data) != want {
 		t.Fatalf("paste data = %q, want %q", in.Data, want)
+	}
+
+	// A paste over the cap asks first and sends only the truncated prefix.
+	st.pasteBusy = true
+	st.opts.PasteMaxBytes = 8
+	st.pasteText(layout.Context{}, "hello world", false)
+	if st.pasteAsk == nil || !st.pasteAsk.truncated || string(st.pasteAsk.data) != "hello wo" {
+		t.Fatalf("cap ask = %+v", st.pasteAsk)
 	}
 }
 
@@ -1216,8 +1224,11 @@ func TestPasteConfirmRules(t *testing.T) {
 		t.Fatal("multiline paste did not ask for confirmation")
 	}
 	st.opts.PasteWarn = false
-	if st.pasteNeedsConfirm([]byte("a\nb"), true) {
-		t.Fatal("paste asked despite PasteWarn=false")
+	if !st.pasteNeedsConfirm([]byte("a\nb"), true) {
+		t.Fatal("truncated paste did not ask despite PasteWarn=false")
+	}
+	if st.pasteNeedsConfirm([]byte("a\nb"), false) {
+		t.Fatal("multiline paste asked despite PasteWarn=false")
 	}
 }
 
@@ -1232,7 +1243,13 @@ func TestPasteChunkedAndRuneSafe(t *testing.T) {
 	p.mirror.SetModes(vt.Modes{BracketedPaste: true})
 
 	// Truncation must land on a rune boundary: three-byte CJK runes, limit 16.
+	// Hold the confirmation queue so the test never opens a platform dialog.
+	st.pasteBusy = true
 	st.pasteText(layout.Context{}, "世世世世世世世世", false)
+	if st.pasteAsk == nil || !st.pasteAsk.truncated {
+		t.Fatal("truncated paste was not queued for confirmation")
+	}
+	st.writePaste(p, st.pasteAsk.data)
 	if len(fake.sent) == 0 {
 		t.Fatal("paste was dropped")
 	}
@@ -1242,6 +1259,9 @@ func TestPasteChunkedAndRuneSafe(t *testing.T) {
 		t.Fatalf("paste markers wrong: %q", data)
 	}
 	body := strings.TrimSuffix(strings.TrimPrefix(data, "\x1b[200~"), "\x1b[201~")
+	if body != "世世世世世" {
+		t.Fatalf("truncated body = %q, want five complete runes", body)
+	}
 	if n := utf8.RuneCountInString(body); n*3 != len(body) {
 		t.Fatalf("truncated paste split a rune: %q", body)
 	}
@@ -1272,6 +1292,9 @@ func TestPasteLargerThanFrameIsChunked(t *testing.T) {
 	}
 	for i, m := range fake.sent {
 		data := string(m.(*protocol.PaneInput).Data)
+		if len(data) > pasteMaxWireChunk {
+			t.Fatalf("chunk %d is %d bytes, over the %d byte frame bound", i, len(data), pasteMaxWireChunk)
+		}
 		if i > 0 && strings.Contains(data, "\x1b[200~") {
 			t.Fatalf("chunk %d reopens the paste stream", i)
 		}
@@ -2063,6 +2086,53 @@ func TestBroadcastInputTogglesAndTitles(t *testing.T) {
 	}
 }
 
+func TestBroadcastBorderRects(t *testing.T) {
+	got := broadcastBorderRects(image.Pt(100, 50), 4)
+	want := [4]image.Rectangle{
+		image.Rect(0, 0, 100, 4),
+		image.Rect(0, 46, 100, 50),
+		image.Rect(0, 0, 4, 50),
+		image.Rect(96, 0, 100, 50),
+	}
+	if got != want {
+		t.Fatalf("border rects = %v, want %v", got, want)
+	}
+	if got := broadcastBorderRects(image.Pt(100, 50), 0); got != ([4]image.Rectangle{}) {
+		t.Fatalf("zero width border = %v", got)
+	}
+	clamped := broadcastBorderRects(image.Pt(10, 10), 100)
+	if clamped[0].Dy() != 5 || clamped[1].Min.Y != 5 {
+		t.Fatalf("clamped border = %v", clamped)
+	}
+}
+
+func TestBroadcastBorderDraw(t *testing.T) {
+	if got := broadcastBorderColor(vt.Color{}); got != (color.NRGBA{R: 0xff, G: 0x00, B: 0x00, A: 0xff}) {
+		t.Fatalf("empty border color = %v, want red", got)
+	}
+	if got := broadcastBorderColor(vt.RGBColor(0x10, 0x20, 0x30)); got != (color.NRGBA{R: 0x10, G: 0x20, B: 0x30, A: 0xff}) {
+		t.Fatalf("configured border color = %v", got)
+	}
+	st := newClientState(&fakeConn{}, presentation.Options{
+		BroadcastBorderWidth: 2,
+		BroadcastBorderColor: vt.RGBColor(0x10, 0x20, 0x30),
+	})
+	st.applyTopology(sampleTabs()[:1], 10)
+	// Disabled and zero-width modes must not touch the op list at all.
+	for _, setup := range []func(){
+		func() { st.broadcastInput = false },
+		func() { st.broadcastInput = true; st.opts.BroadcastBorderWidth = 0 },
+	} {
+		setup()
+		var ops op.Ops
+		st.paintBroadcastBorder(layout.Context{Ops: &ops, Constraints: layout.Constraints{Max: image.Pt(900, 700)}})
+	}
+	st.broadcastInput = true
+	st.opts.BroadcastBorderWidth = 2
+	var ops op.Ops
+	st.paintBroadcastBorder(layout.Context{Ops: &ops, Constraints: layout.Constraints{Max: image.Pt(900, 700)}})
+}
+
 func TestRemoteNewWindowOpensImmediately(t *testing.T) {
 	fake := &fakeConn{}
 	opened := make(chan string, 1)
@@ -2104,5 +2174,60 @@ func TestNewWindowMetadataTimeoutFallsBack(t *testing.T) {
 	}
 	if st.newWindowPending {
 		t.Fatal("new window still pending after the timeout")
+	}
+}
+
+func TestSameCoreTargetDistinguishesRemoteAndLocal(t *testing.T) {
+	remoteA := clientipc.Target{Remote: true, Host: "dev", Port: 22, Term: "term-headless"}
+	remoteB := remoteA
+	if !sameCoreTarget(remoteA, true, remoteA) || sameCoreTarget(remoteA, false, clientipc.Target{}) ||
+		sameCoreTarget(remoteB, true, clientipc.Target{Remote: true, Host: "other", Port: 22}) {
+		t.Fatal("sameCoreTarget identity check is wrong")
+	}
+	if sameCoreTarget(clientipc.Target{Session: 1}, false, clientipc.Target{}) != true {
+		t.Fatal("local targets should match")
+	}
+}
+
+func TestAttachInPlaceFalseRejectsWindowClaim(t *testing.T) {
+	st := newClientState(&fakeConn{}, presentation.Options{AttachNewWindow: true})
+	st.identityCore = "/tmp/core.sock"
+	st.session = 5
+	st.applyTopology(sampleTabs(), 10)
+	m := &windowManager{windows: map[*clientState]*app.Window{st: nil}}
+	req := clientipc.Request{
+		SourceSession: 5, SourcePane: 101, SourceCore: "/tmp/core.sock",
+		Target: clientipc.Target{Session: 5},
+	}
+	if resp := m.handleAttachRequest(req); resp.Status != clientipc.StatusNotMine {
+		t.Fatalf("attach-in-place=false response = %+v, want not-mine", resp)
+	}
+}
+
+func TestThemePreviewReloadDoesNotConfirmPreview(t *testing.T) {
+	st := newClientState(&fakeConn{}, presentationOptions())
+	st.toggleThemeMenu()
+	if st.themeMenu == nil {
+		t.Fatal("theme menu did not open")
+	}
+	preview := st.themeMenu.names[(st.themeMenu.index+1)%len(st.themeMenu.names)]
+	st.moveThemeMenu(1)
+	st.applyPresentation(presentationOptions())
+	if st.themeName == preview && preview != "" {
+		t.Fatalf("config reload confirmed unconfirmed preview %q", preview)
+	}
+}
+
+func TestSelectionClearedWhenActiveTabChanges(t *testing.T) {
+	st := newClientState(&fakeConn{}, presentation.Options{})
+	st.sharedSession = true
+	st.applyTopology(sampleTabs(), 10)
+	p := st.activePane()
+	p.sel.Start(st.selectionSource(p), selection.Char, selection.Point{Row: 0, Col: 0})
+	p.sel.Extend(st.selectionSource(p), selection.Point{Row: 0, Col: 1})
+	st.selPane = p
+	st.activateTab(1)
+	if st.selPane != nil || !p.sel.Empty() {
+		t.Fatal("selection survived switching tabs")
 	}
 }

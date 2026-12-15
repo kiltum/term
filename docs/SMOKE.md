@@ -9,7 +9,6 @@ in `vt`, `internal/*` and esctest2; this file is the interactive layer.
 > the children keep running. `Cmd+Q` closes every window in the process.
 > Client presentation config reloads live; core-side session/worker settings
 > (scrollback, shell/env for new panes) are not pushed yet.
-> `[window] quit-on-last-close` is not wired into the client.
 
 ## Full feature tour
 
@@ -42,7 +41,9 @@ in `vt`, `internal/*` and esctest2; this file is the interactive layer.
       again.
 - [ ] With `[window] quit-on-last-close = false`, run `term ls` and open a
       second window with `Cmd+N`: both windows belong to one UI process (one
-      Dock/Cmd-Tab entry), not one application per window.
+      Dock/Cmd-Tab entry), not one application per window. Closing the last
+      window leaves the process alive, and clicking its Dock icon reopens one.
+      `Cmd+Q` still exits.
 - [ ] In a term pane, `term attach <id>` switches that window to the session
       instead of opening a second taskbar entry; `cmd+alt+w` returns to the
       previous session, whose shell is still running.
@@ -323,9 +324,12 @@ in `vt`, `internal/*` and esctest2; this file is the interactive layer.
       and the cursor appears only in the focused pane. Clicking a pane focuses
       it (and reports focus events when the child enabled DECSET 1004).
 - [ ] Open two tabs or panes, press `cmd+shift+i`, and type in the focused pane:
-      the same input appears in every pane of that window and the title shows
-      `[broadcast]`. `cmd+shift+i` again stops duplication; another window is
-      unaffected.
+      the same input appears in every pane of that window, the title shows
+      `[broadcast]` and a red frame appears around the window. `cmd+shift+i`
+      again stops duplication and removes the frame. Another window is
+      unaffected; switching windows makes the framed one obvious.
+- [ ] `[broadcast]` `color` changes the frame color and `width` its thickness
+      in dp; `width = 0` hides the frame but keeps the `[broadcast]` title.
 - [ ] `cmd+[` / `cmd+]` cycle panes; `cmd+alt+left/right/up/down` moves focus
       to the pane in that direction; `cmd+w` closes the focused pane and
       promotes its sibling; closing the last pane closes the tab.

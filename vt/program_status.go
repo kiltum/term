@@ -115,7 +115,7 @@ type programRecord struct {
 // programStatus handles the body of OSC 7501: the feature-detection query or
 // one report.
 func (s *Screen) programStatus(body []byte) {
-	if len(body)+8 > programMaxReport {
+	if len(body)+9 > programMaxReport {
 		return
 	}
 	if strings.TrimSpace(string(body)) == "?" {
@@ -156,12 +156,15 @@ func parseProgramReport(body string) (ProgramStatus, bool) {
 		key = strings.TrimSpace(key)
 		value = strings.TrimSpace(value)
 		if key == "" || len(key) > programMaxKey {
-			continue
+			return ProgramStatus{}, false
 		}
 		if !programKey(key) {
 			continue
 		}
 		if !programValue(value) {
+			if key == "id" {
+				return ProgramStatus{}, false
+			}
 			continue
 		}
 		switch key {
@@ -328,7 +331,7 @@ func programText(value string, maxEncoded, maxRunes int) (string, bool) {
 	if !utf8.Valid(raw) {
 		return "", false
 	}
-	if utf8.RuneCount(raw) > maxRunes {
+	if len(raw) > maxRunes || utf8.RuneCount(raw) > maxRunes {
 		return "", false
 	}
 	for _, r := range string(raw) {

@@ -125,3 +125,21 @@ func TestPickerWindowsLongList(t *testing.T) {
 		t.Fatalf("rendered %d rows, want at most 9", n)
 	}
 }
+
+func TestPickerSanitizesMetadata(t *testing.T) {
+	evil := testSessions()[:1]
+	evil[0].Name = "evil\x1b[31m\u202e"
+	meta := map[protocol.SessionID]protocol.SessionMeta{
+		1: {Summary: evil[0], Title: "title\x1b]0;x\x07\u200f", CWD: "/tmp/\x1b[2J"},
+	}
+	p := newPicker(evil, meta, 80, 24)
+	out := string(p.render())
+	if strings.ContainsRune(out, '\x1b') && strings.Contains(out, "\x1b[31m") {
+		t.Fatalf("escape leaked from name: %q", out)
+	}
+	for _, bad := range []string{"\x1b[31m", "\x1b]0;x", "\x07", "\u202e", "\u200f", "\x1b[2J"} {
+		if strings.Contains(out, bad) {
+			t.Fatalf("unsafe %q leaked into picker output: %q", bad, out)
+		}
+	}
+}

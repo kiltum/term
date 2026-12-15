@@ -2,10 +2,13 @@ package workerproc
 
 import (
 	"net"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/kiltum/term/internal/protocol"
+	"github.com/kiltum/term/internal/worker"
+	"github.com/kiltum/term/vt"
 )
 
 func TestWorkerProcessSnapshotAndShutdown(t *testing.T) {
@@ -155,5 +158,33 @@ func TestWorkerProcessExitsWithChild(t *testing.T) {
 		}
 	case <-time.After(6 * time.Second):
 		t.Fatal("Run did not return after child exit")
+	}
+}
+
+func TestSendSnapshotIncludesProgramStatus(t *testing.T) {
+	f := &worker.Frame{
+		PaneID:         9,
+		Cols:           10,
+		Rows:           3,
+		ProgramChanged: true,
+		Programs:       []vt.ProgramStatus{{State: vt.ProgramBlocked}},
+	}
+	var msgs []protocol.Message
+	err := sendSnapshot(func(m protocol.Message) error {
+		msgs = append(msgs, m)
+		return nil
+	}, f, 5, new(atomic.Uint64))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(msgs) != 2 {
+		t.Fatalf("snapshot messages = %d, want full and program: %#v", len(msgs), msgs)
+	}
+	if _, ok := msgs[0].(*protocol.WorkerFull); !ok {
+		t.Fatalf("first snapshot message = %T, want WorkerFull", msgs[0])
+	}
+	prog, ok := msgs[1].(*protocol.WorkerProgram)
+	if !ok || len(prog.Records) != 1 || prog.Records[0].State != vt.ProgramBlocked {
+		t.Fatalf("second snapshot message = %#v", msgs[1])
 	}
 }

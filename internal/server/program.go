@@ -51,6 +51,7 @@ func (s *Server) broadcastProgramState(pane core.PaneID, seq uint64, records []p
 }
 
 // broadcastToSessionFeature sends to session clients that advertised feature.
+// Transfer-only clients receive no pane data stream.
 func (s *Server) broadcastToSessionFeature(sid protocol.SessionID, feature string, msg protocol.Message) {
 	s.mu.Lock()
 	conns := make([]*clientConn, 0, len(s.conns))
@@ -61,10 +62,15 @@ func (s *Server) broadcastToSessionFeature(sid protocol.SessionID, feature strin
 	}
 	s.mu.Unlock()
 	for _, c := range conns {
-		if c.allows(feature) {
+		if c.allows(feature) && !transferOnly(c) {
 			_ = c.send(msg)
 		}
 	}
+}
+
+func transferOnly(c *clientConn) bool {
+	_, _, mode := c.attachment()
+	return mode == protocol.AttachTransfer
 }
 
 // listSessionProgram answers LIST_SESSION_PROGRAM with one aggregate per
@@ -189,8 +195,9 @@ func (c *clientConn) sendProgramSnapshot(sid protocol.SessionID) {
 				records = append(records, rec)
 			}
 			c.s.mu.Unlock()
-			if len(records) == 0 {
-				// A new connection starts with an empty program map.
+			if len(records) == 0 && seq == 0 {
+				// A new connection starts with an empty program map, but a
+				// reconnecting client may still hold records that were cleared.
 				continue
 			}
 			sort.Slice(records, func(i, j int) bool { return records[i].ID < records[j].ID })

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/kiltum/term/internal/client"
+	"github.com/kiltum/term/internal/input"
 	"github.com/kiltum/term/internal/protocol"
 	"github.com/kiltum/term/internal/transport"
 	"github.com/kiltum/term/vt"
@@ -124,6 +125,9 @@ func (m *Manager) ListMeta(ctx context.Context) ([]protocol.SessionSummary, []pr
 	}
 	conn, err := m.dial(protocol.AttachObserver)
 	if err != nil {
+		if ctx.Err() != nil {
+			return nil, nil, ctx.Err()
+		}
 		var op *net.OpError
 		if errors.As(err, &op) {
 			// No live core means no sessions, matching the launcher's view.
@@ -132,6 +136,8 @@ func (m *Manager) ListMeta(ctx context.Context) ([]protocol.SessionSummary, []pr
 		return nil, nil, err
 	}
 	defer func() { _ = conn.Close() }()
+	cancelWatch := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	defer cancelWatch()
 	// A wedged core must not hang the caller; every read loop below is
 	// bounded by this deadline.
 	defer conn.SetDeadline(time.Time{})
@@ -142,6 +148,9 @@ func (m *Manager) ListMeta(ctx context.Context) ([]protocol.SessionSummary, []pr
 	}
 	var gen uint64
 	metas, err := controlListMeta(conn, &gen)
+	if ctx.Err() != nil {
+		return nil, nil, ctx.Err()
+	}
 	if err != nil {
 		// Metadata is an enhancement; a listing still works without it.
 		metas = nil
@@ -187,6 +196,9 @@ func (m *Manager) ListProgram(ctx context.Context) ([]protocol.SessionProgram, e
 	}
 	conn, err := m.dial(protocol.AttachObserver)
 	if err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		var op *net.OpError
 		if errors.As(err, &op) {
 			return nil, nil
@@ -194,6 +206,8 @@ func (m *Manager) ListProgram(ctx context.Context) ([]protocol.SessionProgram, e
 		return nil, err
 	}
 	defer func() { _ = conn.Close() }()
+	cancelWatch := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	defer cancelWatch()
 	defer conn.SetDeadline(time.Time{})
 	conn.SetDeadline(time.Now().Add(30 * time.Second))
 	if conn.Supports(protocol.FeatureProgramStatus) == 0 {
@@ -205,14 +219,23 @@ func (m *Manager) ListProgram(ctx context.Context) ([]protocol.SessionProgram, e
 	for i := 0; i < 8; i++ {
 		msg, err := conn.Read()
 		if err != nil {
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
 			return nil, err
 		}
 		switch got := msg.(type) {
 		case *protocol.SessionProgramList:
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
 			return got.Sessions, nil
 		case *protocol.Error:
 			return nil, got
 		}
+	}
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
 	}
 	return nil, errors.New("control: core did not answer program status")
 }
@@ -302,17 +325,37 @@ type CreateRequest struct {
 
 // Create starts a session and returns a controller connection to it.
 func (m *Manager) Create(ctx context.Context, req CreateRequest) (*Session, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	// CREATE_SESSION attaches the caller with the HELLO attach mode, so a
 	// creating client must introduce itself as the controller even though
 	// read-only attach uses observer mode.
 	conn, err := m.dial(protocol.AttachController)
 	if err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		return nil, err
 	}
 	if conn.Supports(protocol.FeatureSessionConfig) == 0 {
 		_ = conn.Close()
 		return nil, errors.New("control: core does not support per-session config")
 	}
+	cancelWatch := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	stopWatch := func() {
+		if cancelWatch != nil {
+			cancelWatch()
+			cancelWatch = nil
+		}
+	}
+	defer stopWatch()
+	if err := ctx.Err(); err != nil {
+		_ = conn.Close()
+		return nil, err
+	}
+	// A wedged core must not hang create/wait commands forever.
+	conn.SetDeadline(time.Now().Add(attachTimeout))
 	// The session is born in this conn's core epoch; record it before the
 	// create so a later attach (after a restart reused the id) is refused.
 	// Fetching before the create keeps the reply stream undisturbed.
@@ -344,10 +387,24 @@ func (m *Manager) Create(ctx context.Context, req CreateRequest) (*Session, erro
 	}
 	if err := conn.Send(&protocol.CreateSessionEx{Name: name, Grid: grid, CellPx: cell, Config: cfg}); err != nil {
 		_ = conn.Close()
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		return nil, fmt.Errorf("control: create session: %w", err)
 	}
 	attached, pending, err := waitAttached(conn, 0)
 	if err != nil {
+		_ = conn.Close()
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return nil, err
+	}
+	stopWatch()
+	if err := ctx.Err(); err != nil {
+		// The session exists on the core; close it as a whole so a canceled
+		// Create does not leave a shell running.
+		m.closeCreated(conn, attached)
 		_ = conn.Close()
 		return nil, err
 	}
@@ -357,10 +414,29 @@ func (m *Manager) Create(ctx context.Context, req CreateRequest) (*Session, erro
 	m.add(s)
 	m.noteEpoch(s.id, gen)
 	if err := s.waitReady(ctx, 5*time.Second); err != nil {
+		if ctx.Err() != nil {
+			_ = s.CloseSession()
+			_ = s.Close()
+			return nil, ctx.Err()
+		}
 		_ = s.Close()
 		return nil, err
 	}
+	conn.SetDeadline(time.Time{})
 	return s, nil
+}
+
+// closeCreated best-effort ends a session whose Create was canceled after the
+// core had already created it. Closing every tab ends the session and its
+// children.
+func (m *Manager) closeCreated(conn *client.Conn, attached *protocol.Attached) {
+	if conn.Supports(protocol.FeatureSessionDelete) > 0 {
+		_ = conn.Send(&protocol.DeleteSession{SessionID: attached.SessionID})
+		return
+	}
+	for _, tab := range attached.Tabs {
+		_ = conn.Send(&protocol.CloseTab{TabID: tab.TabID})
+	}
 }
 
 // Attach joins an existing session. An observer connection can capture panes
@@ -389,8 +465,26 @@ func (m *Manager) AttachMode(ctx context.Context, sid protocol.SessionID, mode p
 // plain non-observer attach to the input-only shared-session mode when the core
 // supports it, which is the historical Attach behavior.
 func (m *Manager) attach(ctx context.Context, sid protocol.SessionID, mode protocol.AttachMode, autoInput bool) (*Session, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	conn, err := m.dial(protocol.AttachObserver)
 	if err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return nil, err
+	}
+	cancelWatch := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	stopWatch := func() {
+		if cancelWatch != nil {
+			cancelWatch()
+			cancelWatch = nil
+		}
+	}
+	defer stopWatch()
+	if err := ctx.Err(); err != nil {
+		_ = conn.Close()
 		return nil, err
 	}
 	// A wedged core must not hang the caller: generation fetch, ATTACH and the
@@ -418,10 +512,21 @@ func (m *Manager) attach(ctx context.Context, sid protocol.SessionID, mode proto
 		CellPx:    defaultCell,
 	}); err != nil {
 		_ = conn.Close()
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		return nil, fmt.Errorf("control: attach: %w", err)
 	}
 	attached, pending, err := waitAttached(conn, sid)
 	if err != nil {
+		_ = conn.Close()
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return nil, err
+	}
+	stopWatch()
+	if err := ctx.Err(); err != nil {
 		_ = conn.Close()
 		return nil, err
 	}
@@ -429,6 +534,9 @@ func (m *Manager) attach(ctx context.Context, sid protocol.SessionID, mode proto
 	m.add(s)
 	if err := s.waitReady(ctx, 5*time.Second); err != nil {
 		_ = s.Close()
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		return nil, err
 	}
 	conn.SetDeadline(time.Time{})
@@ -886,7 +994,14 @@ func (s *Session) Send(id protocol.PaneID, data []byte) error {
 	if len(data) == 0 {
 		return nil
 	}
-	return s.conn.Send(&protocol.PaneInput{PaneID: id, Data: append([]byte(nil), data...)})
+	for off := 0; off < len(data); off += input.MaxChunkSize {
+		end := min(off+input.MaxChunkSize, len(data))
+		chunk := append([]byte(nil), data[off:end]...)
+		if err := s.conn.Send(&protocol.PaneInput{PaneID: id, Data: chunk}); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // SendText types text, optionally pressing Return afterwards.

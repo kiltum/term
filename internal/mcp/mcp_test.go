@@ -113,3 +113,22 @@ func TestSendValidation(t *testing.T) {
 		t.Fatalf("keys rejected: %v", err)
 	}
 }
+
+func TestCreateValidation(t *testing.T) {
+	if _, err := buildCreateRequest(createArgs{Argv: []string{"  "}}); err == nil {
+		t.Fatal("blank argv[0] accepted")
+	}
+	if _, err := buildCreateRequest(createArgs{Cols: -1}); err == nil {
+		t.Fatal("negative cols accepted")
+	}
+	if _, err := buildCreateRequest(createArgs{Rows: 1 << 20}); err == nil {
+		t.Fatal("oversized rows accepted")
+	}
+	req, err := buildCreateRequest(createArgs{Argv: []string{"sh", "-c", "true"}, Cols: 80, Rows: 24})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if req.Command != "sh" || len(req.Args) != 2 || req.Grid.Cols != 80 || req.Grid.Rows != 24 {
+		t.Fatalf("request = %+v", req)
+	}
+}

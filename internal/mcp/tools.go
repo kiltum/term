@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
@@ -245,10 +246,7 @@ func (s *Server) renameSession(ctx context.Context, _ *sdk.CallToolRequest, args
 	return textResult("renamed")
 }
 
-func (s *Server) createSession(ctx context.Context, _ *sdk.CallToolRequest, args createArgs) (*sdk.CallToolResult, any, error) {
-	if err := s.readyCore(); err != nil {
-		return nil, nil, fmt.Errorf("start core: %w", err)
-	}
+func buildCreateRequest(args createArgs) (control.CreateRequest, error) {
 	req := control.CreateRequest{
 		Name:       args.Name,
 		Command:    args.Command,
@@ -256,8 +254,8 @@ func (s *Server) createSession(ctx context.Context, _ *sdk.CallToolRequest, args
 		Scrollback: args.Scrollback,
 	}
 	if args.Argv != nil {
-		if len(args.Argv) == 0 {
-			return nil, nil, fmt.Errorf("argv must name a program")
+		if len(args.Argv) == 0 || strings.TrimSpace(args.Argv[0]) == "" {
+			return req, fmt.Errorf("argv must name a program")
 		}
 		req.Command = args.Argv[0]
 		req.Args = args.Argv[1:]
@@ -269,9 +267,23 @@ func (s *Server) createSession(ctx context.Context, _ *sdk.CallToolRequest, args
 		}
 		req.Env = env
 	}
+	if args.Cols < 0 || args.Cols > protocol.MaxGridCols || args.Rows < 0 || args.Rows > protocol.MaxGridRows {
+		return req, fmt.Errorf("cols/rows out of range")
+	}
 	if args.Cols > 0 || args.Rows > 0 {
 		// Zero means unset; the core defaults and clamps each side.
 		req.Grid = protocol.GridSize{Cols: uint16(args.Cols), Rows: uint16(args.Rows)}
+	}
+	return req, nil
+}
+
+func (s *Server) createSession(ctx context.Context, _ *sdk.CallToolRequest, args createArgs) (*sdk.CallToolResult, any, error) {
+	req, err := buildCreateRequest(args)
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := s.readyCore(); err != nil {
+		return nil, nil, fmt.Errorf("start core: %w", err)
 	}
 	slog.Info("mcp: create session", "name_len", len(req.Name), "command", req.Command != "", "argv", req.Args != nil)
 	sess, err := s.manager().Create(ctx, req)

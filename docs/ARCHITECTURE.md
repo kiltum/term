@@ -95,8 +95,8 @@ verification. There is no listener, no port forwarding and no protocol change;
 the core still accepts only same-UID local clients. See
 [adr/0017-remote-attach-over-ssh.md](adr/0017-remote-attach-over-ssh.md).
 
-The TUI fallback (`term attach --tui` rendering a session to any SSH terminal)
-is planned but not implemented.
+The TUI fallback (`term tui`) renders a session with ANSI escapes in the
+current terminal, including over SSH, without a GPU or cgo.
 
 ### Launcher
 
@@ -279,9 +279,9 @@ The TOML schema stays shared and strict. The split is by consumer, not syntax:
 
 - **Session/worker config:** `[shell]`, `[env]`, `scrollback`, cwd/state rules.
 - **Client config:** fonts and styles, `[theme]` base, `[cursor]` defaults,
-  `[window]`, `[background]`, `[tabbar]`, `[keybindings]`, `[clipboard]`,
-  `[notifications]`, `[bell]`, `[paste]`, `[selection]`, `[search]`,
-  `[reload] watch` for presentation settings.
+  `[window]`, `[background]`, `[tabbar]`, `[broadcast]`, `[keybindings]`,
+  `[clipboard]`, `[notifications]`, `[bell]`, `[paste]`, `[selection]`,
+  `[search]`, `[reload] watch` for presentation settings.
 
 Locally both processes may load the same file and consume their sections. A
 remote core uses its own file; each client uses its local file. No client

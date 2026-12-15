@@ -618,6 +618,64 @@ func EncodePaste(text string, bracketed bool) []byte {
 	return EncodePasteBytes([]byte(text), bracketed)
 }
 
+// MaxChunkSize bounds one PaneInput chunk so it fits the worker PTY write
+// queue and wire frame limits. Larger pastes are split at this boundary.
+const MaxChunkSize = 1 << 20
+
+// PasteChunks splits a paste into PaneInput-sized frames no larger than limit,
+// including any bracketed-paste markers. Each chunk is a fresh copy so callers
+// may hand it to an asynchronous encoder. limit values below the marker size
+// are raised to fit one byte of payload with both markers.
+func PasteChunks(data []byte, bracketed bool, limit int) [][]byte {
+	if len(data) == 0 {
+		return nil
+	}
+	if limit <= 0 {
+		limit = MaxChunkSize
+	}
+	startMark, endMark := 0, 0
+	if bracketed {
+		startMark, endMark = 6, 6
+	}
+	if limit <= startMark+endMark {
+		limit = startMark + endMark + 1
+	}
+	var out [][]byte
+	for off := 0; off < len(data); {
+		rem := len(data) - off
+		start := 0
+		if off == 0 {
+			start = startMark
+		}
+		capLast := limit - start - endMark
+		take := rem
+		last := true
+		switch {
+		case rem <= capLast:
+			// Entire remainder fits as the final frame.
+		case rem <= limit-start:
+			// It would fit without the end marker; split off a small prefix so
+			// the last frame keeps room for the marker.
+			take = rem - capLast
+			last = false
+		default:
+			take = limit - start
+			last = false
+		}
+		chunk := make([]byte, 0, take+start+endMark)
+		if bracketed && off == 0 {
+			chunk = append(chunk, "\x1b[200~"...)
+		}
+		chunk = append(chunk, data[off:off+take]...)
+		if bracketed && last {
+			chunk = append(chunk, "\x1b[201~"...)
+		}
+		out = append(out, chunk)
+		off += take
+	}
+	return out
+}
+
 // EncodePasteBytes is EncodePaste without the string conversion. An unbracketed
 // paste returns data itself; the caller must not reuse it. A bracketed paste
 // allocates one payload-sized buffer.

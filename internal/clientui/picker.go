@@ -34,6 +34,7 @@ type pickerState struct {
 	// feature; nil when the core does not support it.
 	programs map[protocol.SessionID]protocol.SessionProgram
 	index    int
+	rowStart int
 
 	loading bool
 	err     string
@@ -71,7 +72,7 @@ type attachResult struct {
 // openPicker opens a window with no session and the session list.
 func (m *windowManager) openPicker(sessions []protocol.SessionSummary, meta map[protocol.SessionID]protocol.SessionMeta, programs map[protocol.SessionID]protocol.SessionProgram) {
 	m.mu.Lock()
-	ui := m.ui
+	ui, currentVersion := m.ui, m.uiVersion
 	m.mu.Unlock()
 	st := newClientState(nil, ui)
 	st.connect = m.connect
@@ -79,6 +80,7 @@ func (m *windowManager) openPicker(sessions []protocol.SessionSummary, meta map[
 	st.connectTarget = m.connectTarget
 	st.localCorePath = m.corePath
 	st.remoteCore = m.remote
+	st.remoteTarget = m.remoteTarget
 	if !m.remote {
 		st.setIdentityCore(m.corePath)
 	}
@@ -93,7 +95,7 @@ func (m *windowManager) openPicker(sessions []protocol.SessionSummary, meta map[
 	st.quitAll = m.closeAll
 	st.reloadConfig = m.requestReload
 	registerChordClient(st)
-	m.startWindow(st, ui)
+	m.startWindow(st, ui, currentVersion)
 }
 
 func firstPickIndex(sessions []protocol.SessionSummary) int {
@@ -136,6 +138,14 @@ func (st *clientState) beginAttach(sid protocol.SessionID, create bool) {
 		conn, attached, pending, err := dialAttach(st.connect, opts, sid, create, false, "")
 		result := attachResult{conn: conn, attached: attached, pending: pending, err: err}
 		select {
+		case <-st.done:
+			if conn != nil {
+				_ = conn.Close()
+			}
+			return
+		default:
+		}
+		select {
 		case st.attachCh <- result:
 		case <-st.done:
 			if conn != nil {
@@ -166,6 +176,8 @@ func (st *clientState) pollAttach() {
 		if st.sharedSession {
 			st.attachMode = protocol.AttachInteractive
 		}
+		st.sessionMetadata = res.conn.Supports(protocol.FeatureSessionMetadata) > 0
+		st.deleteSupported = res.conn.Supports(protocol.FeatureSessionDelete) > 0
 		st.session = res.attached.SessionID
 		st.applyTopology(res.attached.Tabs, res.attached.ActiveTab)
 		for _, msg := range res.pending {
@@ -511,7 +523,7 @@ func (st *clientState) handlePickerPointer(ev pointer.Event) {
 	pt := image.Pt(int(ev.Position.X), int(ev.Position.Y))
 	for i, r := range st.picker.rows {
 		if pt.In(r) {
-			st.picker.index = i
+			st.picker.index = st.picker.rowStart + i
 			st.activatePickerRow()
 			return
 		}
@@ -555,6 +567,7 @@ func (st *clientState) drawPicker(gtx layout.Context) {
 		textH = m.Ascent.Ceil() + m.Descent.Ceil()
 	}
 	st.picker.rows = pickerRows(size, st.picker, textH)
+	st.picker.rowStart, _ = pickerWindow(size, st.picker, textH)
 	paint.NewImageOp(img).Add(gtx.Ops)
 	paint.PaintOp{}.Add(gtx.Ops)
 }
@@ -591,7 +604,7 @@ func pickerLayout(size image.Point, picker *pickerState, fontPx int) (image.Rect
 	width := min(max(360, int(float64(size.X)*widthFactor)), maxWidth)
 	width = min(width, size.X-2*pickerPadding)
 	rows := len(picker.sessions) + 1
-	height := pickerPadding*2 + rowH // title
+	height := pickerPadding*2 + rowH + pickerTitleGap // title and gap
 	height += rows * rowH
 	height += rowH // footer
 	if picker.err != "" {
@@ -639,13 +652,41 @@ func pickerColumns(panel image.Rectangle, showPreview bool) (list, preview image
 func pickerRows(size image.Point, picker *pickerState, fontPx int) []image.Rectangle {
 	panel, rowH := pickerLayout(size, picker, fontPx)
 	list, _ := pickerColumns(panel, pickerShowsPreview(picker, size))
-	rows := make([]image.Rectangle, 0, len(picker.sessions)+1)
-	y := panel.Min.Y + pickerPadding + rowH + pickerTitleGap
-	for i := 0; i <= len(picker.sessions); i++ {
+	start, end := pickerWindow(size, picker, fontPx)
+	rows := make([]image.Rectangle, 0, end-start)
+	y := panel.Min.Y + pickerPadding + rowH + pickerTitleGap + start*rowH
+	for i := start; i < end; i++ {
 		rows = append(rows, image.Rect(list.Min.X+pickerPadding/2, y, list.Max.X-pickerPadding/2, y+rowH))
 		y += rowH
 	}
 	return rows
+}
+
+// pickerWindow returns the visible item range, keeping the selected row in
+// view when the panel cannot show every session.
+func pickerWindow(size image.Point, picker *pickerState, fontPx int) (start, end int) {
+	total := len(picker.sessions) + 1
+	panel, rowH := pickerLayout(size, picker, fontPx)
+	avail := panel.Dy() - 2*pickerPadding - 2*rowH - pickerTitleGap
+	if picker.err != "" {
+		avail -= rowH
+	}
+	maxRows := max(1, avail/rowH)
+	if maxRows > total {
+		maxRows = total
+	}
+	start = clampInt(picker.index-maxRows+1, 0, max(0, total-maxRows))
+	return start, start + maxRows
+}
+
+func clampInt(v, lo, hi int) int {
+	if v < lo {
+		return lo
+	}
+	if v > hi {
+		return hi
+	}
+	return v
 }
 
 func renderPicker(width, height int, picker *pickerState, style tabStyle, face, previewFace font.Face, pal vt.Palette) *image.RGBA {
@@ -673,11 +714,13 @@ func renderPicker(width, height int, picker *pickerState, style tabStyle, face, 
 	title := "Select a session"
 	drawText(title, panel.Min.X+pickerPadding, panel.Min.Y+pickerPadding+ascent, style.fg)
 	rows := pickerRows(image.Pt(width, height), picker, textH)
+	rowStart, _ := pickerWindow(image.Pt(width, height), picker, textH)
 	if !preview.Empty() && len(rows) > 0 {
 		// Keep the preview inside the row block so the footer stays clear.
 		preview.Max.Y = rows[len(rows)-1].Max.Y
 	}
-	for i, r := range rows {
+	for rowIdx, r := range rows {
+		i := rowStart + rowIdx
 		selected := i == picker.index
 		if selected {
 			draw.Draw(img, r, image.NewUniform(style.activeBG), image.Point{}, draw.Src)

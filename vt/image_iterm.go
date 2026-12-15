@@ -30,12 +30,15 @@ func (s *Screen) oscITerm(parts []string) {
 		return
 	}
 
+	if !strings.HasPrefix(body, "File=") && !strings.HasPrefix(body, "MultipartFile=") {
+		return
+	}
 	paramsText, dataText := body, ""
 	if i := strings.IndexByte(body, ':'); i >= 0 {
 		paramsText, dataText = body[:i], body[i+1:]
 	}
-	tokens := strings.Split(paramsText, ";")
-	if len(tokens) == 0 {
+	tokens := strings.SplitN(paramsText, ";", 65)
+	if len(tokens) == 0 || len(tokens) > 64 {
 		return
 	}
 	switch {

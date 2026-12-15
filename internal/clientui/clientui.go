@@ -71,6 +71,10 @@ type Options struct {
 	// Remote marks a client attached to a core on another machine. OSC 7
 	// paths are then interpreted by that core, so any reported host is usable.
 	Remote bool
+	// RemoteTarget identifies the ssh target when Remote is set, so in-window
+	// attach can distinguish this core from another host with a matching
+	// session id.
+	RemoteTarget clientipc.Target
 
 	// ConnectTarget builds the connection factory for an in-window attach
 	// request (ADR 0023). Nil disables the client control endpoint.
@@ -106,12 +110,17 @@ func Run(opts Options) error {
 	}
 	m := &windowManager{
 		connect: connect, ui: uio, readOnly: opts.ReadOnly, pickerOnLaunch: opts.Picker,
-		remote: opts.Remote, connectTarget: opts.ConnectTarget, corePath: opts.CorePath,
+		remote: opts.Remote, remoteTarget: opts.RemoteTarget,
+		connectTarget: opts.ConnectTarget, corePath: opts.CorePath,
 		done: make(chan struct{}), reloadConfig: opts.ReloadConfig,
+		keepRunning: uio.KeepRunning,
 	}
 	m.destroyPending.Store(opts.Destroy)
 	if !opts.Remote {
 		m.localConnect = connect
+	}
+	if m.keepRunning {
+		platform.SetReopenHandler(m.reopenWindow)
 	}
 	if opts.ConnectTarget != nil {
 		ipc, err := clientipc.Listen(m.handleAttachRequest)
@@ -188,9 +197,13 @@ func Run(opts Options) error {
 type windowManager struct {
 	connect        connectFunc
 	ui             presentation.Options
+	uiVersion      uint64
 	readOnly       bool
 	pickerOnLaunch bool
 	remote         bool
+	remoteTarget   clientipc.Target
+	keepRunning    bool
+	quitRequested  bool
 	// localConnect dials this machine's core; nil for a remote-only window.
 	localConnect connectFunc
 	// connectTarget builds connectors for in-window attach targets.
@@ -214,6 +227,7 @@ type windowManager struct {
 	doneOnce sync.Once
 
 	reloadConfig func() (presentation.Options, error)
+	reloadSeq    atomic.Uint64
 
 	// destroyPending applies --destroy to the first session attached by this
 	// process, not to windows created later with Cmd+N.
@@ -226,13 +240,13 @@ type windowManager struct {
 // otherwise an explicit or free session is attached.
 func (m *windowManager) open(sessionID protocol.SessionID, create bool, dir string) error {
 	m.mu.Lock()
-	ui := m.ui
+	ui, version := m.ui, m.uiVersion
 	m.mu.Unlock()
 	conn, attached, pending, err := dialAttach(m.connect, ui, sessionID, create, m.readOnly, dir)
 	if err != nil {
 		return err
 	}
-	m.startAttached(conn, ui, attached, pending)
+	m.startAttached(conn, ui, version, attached, pending)
 	return nil
 }
 
@@ -242,7 +256,7 @@ func (m *windowManager) open(sessionID protocol.SessionID, create bool, dir stri
 // of sitting alive with no window.
 func (m *windowManager) openInitial() error {
 	m.mu.Lock()
-	ui := m.ui
+	ui, version := m.ui, m.uiVersion
 	m.mu.Unlock()
 	hello := clientHello(ui)
 	conn, err := m.connect(hello)
@@ -262,7 +276,7 @@ func (m *windowManager) openInitial() error {
 		_ = conn.Close()
 		return err
 	}
-	m.startAttached(conn, ui, attached, pending)
+	m.startAttached(conn, ui, version, attached, pending)
 	return nil
 }
 
@@ -286,7 +300,7 @@ func showSessionPicker(sessions []protocol.SessionSummary, force bool) bool {
 
 // startAttached installs the connection as a window. It takes ownership of
 // conn.
-func (m *windowManager) startAttached(conn *client.Conn, ui presentation.Options, attached *protocol.Attached, pending []protocol.Message) {
+func (m *windowManager) startAttached(conn *client.Conn, ui presentation.Options, version uint64, attached *protocol.Attached, pending []protocol.Message) {
 	st := newClientState(conn, ui)
 	st.connect = m.connect
 	st.localConnect = m.localConnect
@@ -308,6 +322,7 @@ func (m *windowManager) startAttached(conn *client.Conn, ui presentation.Options
 	}
 	st.readOnlyAttach = m.readOnly
 	st.remoteCore = m.remote
+	st.remoteTarget = m.remoteTarget
 	st.sessionMetadata = conn.Supports(protocol.FeatureSessionMetadata) > 0
 	st.deleteSupported = conn.Supports(protocol.FeatureSessionDelete) > 0
 	if m.destroyPending.CompareAndSwap(true, false) {
@@ -325,12 +340,25 @@ func (m *windowManager) startAttached(conn *client.Conn, ui presentation.Options
 	}
 
 	st.startReader(st.invalidate)
-	m.startWindow(st, ui)
+	m.startWindow(st, ui, version)
 }
 
 // startWindow creates the Gio window and runs its event loop. The caller has
 // already attached the state (or built a picker with no session).
-func (m *windowManager) startWindow(st *clientState, ui presentation.Options) {
+func (m *windowManager) startWindow(st *clientState, ui presentation.Options, version uint64) {
+	m.mu.Lock()
+	if m.quitRequested {
+		// The process began quitting while this window was still dialing.
+		if m.dialing > 0 {
+			m.dialing--
+		}
+		m.maybeDoneLocked()
+		m.mu.Unlock()
+		st.close()
+		return
+	}
+	m.mu.Unlock()
+
 	w := new(app.Window)
 	st.win = w
 	w.Option(app.Title(ui.Title), app.Size(ui.Width, ui.Height))
@@ -338,6 +366,16 @@ func (m *windowManager) startWindow(st *clientState, ui presentation.Options) {
 	m.mu.Lock()
 	if m.windows == nil {
 		m.windows = make(map[*clientState]*app.Window)
+	}
+	// A quit may have started between the check above and this lock.
+	if m.quitRequested {
+		if m.dialing > 0 {
+			m.dialing--
+		}
+		m.maybeDoneLocked()
+		m.mu.Unlock()
+		st.close()
+		return
 	}
 	m.windows[st] = w
 	m.live++
@@ -348,7 +386,12 @@ func (m *windowManager) startWindow(st *clientState, ui presentation.Options) {
 	first := m.opened == 0
 	m.opened++
 	layoutID := m.layoutID
+	latestUI, latestVersion := m.ui, m.uiVersion
 	m.mu.Unlock()
+	if latestVersion != version {
+		// The config changed while ssh/core dial was in flight.
+		st.queueReload(latestUI)
+	}
 	if layoutID != "" {
 		st.setLayoutID(layoutID)
 	}
@@ -415,9 +458,29 @@ func (m *windowManager) watchClose(st *clientState, drop func(error)) {
 // maybeDoneLocked closes the process done channel once no window is live and no
 // NewWindow dial is still in flight. The caller holds m.mu.
 func (m *windowManager) maybeDoneLocked() {
-	if m.live == 0 && m.dialing == 0 {
+	if m.live == 0 && m.dialing == 0 && (!m.keepRunning || m.quitRequested) {
 		m.doneOnce.Do(func() { close(m.done) })
 	}
+}
+
+// reopenWindow is the macOS Dock/reopen hook when quit-on-last-close is off.
+func (m *windowManager) reopenWindow() {
+	m.mu.Lock()
+	if m.quitRequested || m.live > 0 || m.dialing > 0 {
+		m.mu.Unlock()
+		return
+	}
+	m.dialing++
+	m.mu.Unlock()
+	go func() {
+		if err := m.open(0, true, ""); err != nil {
+			slog.Warn("clientui: reopen window", "err", err)
+			m.mu.Lock()
+			m.dialing--
+			m.maybeDoneLocked()
+			m.mu.Unlock()
+		}
+	}()
 }
 
 // layoutChanged applies a new keyboard layout id to every window.
@@ -440,15 +503,35 @@ func (m *windowManager) layoutChanged(id string) {
 // concurrent reloads (watcher + cmd+alt+r) must not interleave their
 // per-window queues, or a window can end up applying the older options.
 func (m *windowManager) Reload(ui presentation.Options) {
+	m.applyReload(ui, m.reloadSeq.Add(1))
+}
+
+// applyReload applies ui only if seq is still the newest reload. The check and
+// the application share the manager lock so a slower older reload cannot
+// overwrite a newer one.
+func (m *windowManager) applyReload(ui presentation.Options, seq uint64) {
 	ui = normalizeOptions(ui)
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.reloadSeq.Load() != seq {
+		return
+	}
 	// Keep the in-process new-window action, not a stale config copy.
 	ui.NewWindow = m.ui.NewWindow
 	m.ui = ui
+	m.uiVersion++
+	if m.keepRunning != ui.KeepRunning {
+		m.keepRunning = ui.KeepRunning
+		if m.keepRunning {
+			platform.SetReopenHandler(m.reopenWindow)
+		} else {
+			platform.SetReopenHandler(nil)
+		}
+	}
 	for st := range m.windows {
 		st.queueReload(ui)
 	}
+	m.maybeDoneLocked()
 	slog.Info("clientui: presentation reloaded", "windows", len(m.windows))
 }
 
@@ -514,13 +597,14 @@ func (m *windowManager) requestReload() {
 	if m.reloadConfig == nil {
 		return
 	}
+	seq := m.reloadSeq.Add(1)
 	go func() {
 		ui, err := m.reloadConfig()
 		if err != nil {
 			slog.Warn("clientui: reload config", "err", err)
 			return
 		}
-		m.Reload(ui)
+		m.applyReload(ui, seq)
 	}()
 }
 
@@ -529,10 +613,12 @@ func (m *windowManager) requestReload() {
 // is gone.
 func (m *windowManager) closeAll() {
 	m.mu.Lock()
+	m.quitRequested = true
 	states := make([]*clientState, 0, len(m.windows))
 	for st := range m.windows {
 		states = append(states, st)
 	}
+	m.maybeDoneLocked()
 	m.mu.Unlock()
 	for _, st := range states {
 		st.requestClose()
@@ -857,14 +943,16 @@ func (st *clientState) eventLoop(w *app.Window, windowClosed func(error)) {
 			}
 			st.pollClipboardAsk()
 			st.pollSearchOverlay(gtx)
+			st.pollSearchResults()
 			st.pollPasteAsk()
 			st.pollFont()
-			if st.clipboardWrite != "" {
+			if st.clipboardWritePending {
 				gtx.Execute(clipboard.WriteCmd{
 					Type: "application/text",
 					Data: io.NopCloser(strings.NewReader(st.clipboardWrite)),
 				})
 				st.clipboardWrite = ""
+				st.clipboardWritePending = false
 			}
 			switch {
 			case st.picker != nil:

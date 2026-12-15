@@ -12,3 +12,16 @@ func killGroup(p *os.Process) error {
 	}
 	return p.Kill()
 }
+
+// KillGroupPID terminates the process group led by pid. It is used when a
+// wedged worker process must be killed without its PTY child surviving.
+func KillGroupPID(pid int) error {
+	if pid <= 0 {
+		return nil
+	}
+	p, err := os.FindProcess(pid)
+	if err != nil {
+		return err
+	}
+	return killGroup(p)
+}

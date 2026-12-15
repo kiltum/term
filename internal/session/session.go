@@ -24,6 +24,7 @@ import (
 const (
 	writeQueueSize    = 256
 	maxWriteQueueSize = 4 << 20
+	maxWriteChunk     = 1 << 20
 	// exitDrainTimeout bounds how long Done waits for the reader after the
 	// child exits, so a descendant that still holds the PTY slave open cannot
 	// keep the session (and its window) alive.
@@ -43,6 +44,8 @@ var (
 	ErrWriteQueueFull = errors.New("session: write queue full")
 	// ErrClosed is returned for writes after Close.
 	ErrClosed = errors.New("session: closed")
+	// MaxWriteFrameSize is the largest single Write accepted atomically.
+	MaxWriteFrameSize = maxWriteQueueSize
 )
 
 // Config describes a terminal session.
@@ -76,6 +79,8 @@ type Session struct {
 
 	// writeCh is the serialized PTY write queue. writePending bounds its bytes.
 	// Only writeLoop touches the PTY, so input and replies never interleave.
+	// writeMu makes multi-chunk frames atomic against other producers.
+	writeMu      sync.Mutex
 	writeCh      chan []byte
 	writerStop   chan struct{}
 	writerDone   chan struct{}
@@ -152,20 +157,52 @@ func Start(cfg Config) (*Session, error) {
 	return s, nil
 }
 
-// Write enqueues input for the child. It never blocks on the PTY: when the
-// bounded queue is full the input is dropped and ErrWriteQueueFull returned.
+// Write enqueues one frame of input for the child. It never blocks on the
+// PTY: when the bounded queue cannot hold the whole frame, nothing is enqueued
+// and ErrWriteQueueFull is returned. A frame larger than MaxWriteFrameSize is
+// rejected as a whole.
 func (s *Session) Write(p []byte) error {
 	if len(p) == 0 {
 		return nil
 	}
-	buf := append([]byte(nil), p...)
-	return s.enqueue(buf)
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	select {
+	case <-s.writerStop:
+		return ErrClosed
+	default:
+	}
+	if len(p) > maxWriteQueueSize {
+		return ErrWriteQueueFull
+	}
+	chunks := (len(p) + maxWriteChunk - 1) / maxWriteChunk
+	if len(s.writeCh)+chunks > cap(s.writeCh) {
+		return ErrWriteQueueFull
+	}
+	n := int64(len(p))
+	if s.writePending.Add(n) > maxWriteQueueSize {
+		s.writePending.Add(-n)
+		return ErrWriteQueueFull
+	}
+	for len(p) > 0 {
+		take := min(len(p), maxWriteChunk)
+		buf := append([]byte(nil), p[:take]...)
+		// Space was reserved under writeMu and only writeLoop drains it.
+		s.writeCh <- buf
+		p = p[take:]
+	}
+	return nil
 }
 
 // enqueue adds an already-owned byte slice to the writer queue without
 // blocking. Replies from the read loop use it too, which keeps the reader from
 // deadlocking when the child stops consuming input.
 func (s *Session) enqueue(p []byte) error {
+	if len(p) == 0 {
+		return nil
+	}
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
 	select {
 	case <-s.writerStop:
 		return ErrClosed

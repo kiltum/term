@@ -106,10 +106,6 @@
   `cmd/term/usage_test.go`.
 - Config and state: `TestBuildOptionsRejectsBadKeybinding`,
   `TestApplyCLIFontSizeValidates`, `TestLastWorkingDirectory` in `cmd/term`.
-- macOS modified chords: `TestPlatformCtrlChordUsesPhysicalKey` proves Ctrl+D
-  is encoded from the physical base key;
-  `TestPlatformCommandOnlyChordRespectsBindings` covers bound vs.
-  AppKit-owned Command chords.
 - Config example drift: `TestExampleConfigMatchesDefaults` in
   `internal/config/example_test.go`.
 - Session kitty polling: `TestKittyIcatIntegration` in
@@ -396,59 +392,15 @@ manager behavior only show up interactively.
   subset into `vt/testdata` with provenance before claiming conformance.
 - `libvterm` tests target its own C API and are not directly reusable.
 
-## M6 implementation foundations (in tree)
+## Core/client architecture
 
-The design is moving into code. These packages exist now and are covered
-independently; they are not wired into `cmd/term` yet.
-
-- `internal/transport` — private runtime dir, Unix socket, stale cleanup,
-  same-UID peer credentials and the single-core lock.
-- `internal/protocol` — TERM-IPC/1 framing/handshake/feature negotiation,
-  topology and baseline messages; snapshot/worker codecs are a later layer.
-- `internal/core` — pure workspace topology/liveness/attach model.
-- `internal/client` — pane mirror implementing renderer/selection/search
-  sources, snapshot application, plus the core connection handshake.
-- `internal/worker` — headless PTY + vt.Screen pane, full/damage frames,
-  history pages and events, plus worker/core wire conversion.
-- `internal/server` — local core listener, workspace dispatch, worker
-  supervision and process spawn.
-- `internal/workerproc` — hidden worker-process loop and frame/event pump.
-- `internal/clientui` — first Gio client: core attach, topology/layout,
-  snapshots/damage, input, tab strip, scrollback fetching and detach semantics.
-- `cmd/term __core` / `__worker` — hidden local roles used by the new
-  architecture; the default window path is still v1.
-- `vt` now tracks application-set palette/default colors, cursor style and
-  blink separately from client defaults (`TestColorOverrides*`,
-  `TestCursorOverrides`).
-
-## M6 core/client architecture tests (planned)
-
-Before the rewrite cutover, the design in [ARCHITECTURE.md](ARCHITECTURE.md) and
-[design/CORE-PROTOCOL.md](design/CORE-PROTOCOL.md) requires:
-
-- **Core state machine:** create/split/close/exit/crash, detach/attach, stale
-  socket, controller promotion, last-pane and auto-exit rules.
-- **Protocol:** golden frames for full/damage/state/event messages; fuzz
-  truncation, split chunk boundaries, oversized lengths, invalid UTF-8,
-  unknown types and version mismatch; identical decode regardless of frame
-  chunking.
-- **Worker integration:** real PTY, resize/SIGWINCH, huge output, binary
-  garbage, child exit, worker crash, no-client parsing without damage backlog,
-  image/link replay on reattach.
-- **Client mirror:** damaged-row application, cursor/modes, explicit palette
-  and cursor overrides, selection/search over history rows, resize.
-- **Two-client:** controller/observer, different fonts and themes on one
-  session, query baseline, resize authority, promotion policy.
-- **Security:** socket permissions and peer checks, no network listener,
-  policy timeout/deny with no controller, control commands impossible from
-  terminal output.
-- **Performance:** attach latency, input latency, output MB/s, process count,
-  memory per pane, coalescing under a slow client, detach/attach churn.
-- **Parity:** tabs/splits, search, selection/copy, images, sixel, kitty,
-  clipboard/notification/URL policy, shell integration, synchronized output and
-  config reload.
-
-These are gates for M6; they are not part of the current v1 suite yet.
+The M6 core/client path is the default: `cmd/term` starts `clientui` and the
+headless core/worker packages (`internal/transport`, `internal/protocol`,
+`internal/core`, `internal/client`, `internal/worker`, `internal/server`,
+`internal/workerproc`, `internal/clientui`, `internal/tui`, `internal/control`,
+`internal/mcp`) are the shipping architecture. Their tests live beside each
+package; `make test-race` is the regression net, and the core policy rules in
+`docs/SECURITY.md` are exercised by the server and protocol tests.
 
 ## Linux
 
@@ -465,10 +417,16 @@ remaining Linux desktop effects are follow-ups.
   vendored `tests/tuitest` module or `tests/esctest2` submodule.
 - **tidy** — `go mod tidy -diff`, so `go.mod`/`go.sum` drift fails the build.
 - **test** — macOS and Linux both run `go vet ./...`, `go test -race ./...`
-  and `go build ./...`. The Linux job installs the X11/Wayland/EGL development
-  packages first so the Gio client and `cmd/term` build and test there too.
-  A CGO-disabled `go build ./cmd/term-headless` check keeps the server
-  companion free of desktop dependencies.
+  and `go build ./...`. The macOS leg is pinned to `macos-15-intel` because
+  GitHub's `macos-latest` arm64 pool has had long acquisition queues that
+  cancel jobs after 15 minutes without a runner; arm64 macOS release builds
+  stay covered locally by `make package` and the Intel job covers the shared
+  Go/cgo tests. The Linux job installs `fonts-firacode` for the ligature
+  tests; the external kitty integration test runs only when `kitten` is on
+  PATH. The Linux job installs the
+  X11/Wayland/EGL development packages first so the Gio client and `cmd/term`
+  build and test there too. A CGO-disabled `go build ./cmd/term-headless`
+  check keeps the server companion free of desktop dependencies.
 - **conformance** — `make conformance` on every push.
 - **lint** — golangci-lint v2 with the version pinned in the workflow (never
   `@latest`).
@@ -479,4 +437,6 @@ remaining Linux desktop effects are follow-ups.
   `FuzzDecode`, 60 seconds each.
 - **esctest2** and **vtdiff** (weekly and manual) — both sources are
   reproducible: esctest2 through the pinned submodule and tuitest through the
-  vendored module. They are advisory lanes rather than per-PR gates.
+  vendored module. esctest2 is headless and runs on Ubuntu, keeping the long
+  suite off the constrained macOS runner pool. They are advisory lanes rather
+  than per-PR gates.

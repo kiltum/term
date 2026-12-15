@@ -31,11 +31,12 @@ import (
 func Run(args []string) error {
 	fs := flag.NewFlagSet("__core", flag.ContinueOnError)
 	configPath := fs.String("config", "", "config file")
+	theme := fs.String("theme", "", "presentation theme override")
 	execCmd := fs.String("exec", "", "run this command instead of the configured shell")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	opts, perUser, err := coreOptions(*configPath, *execCmd, fs.Args())
+	opts, perUser, err := coreOptions(*configPath, *theme, *execCmd, fs.Args())
 	if err != nil {
 		return err
 	}
@@ -44,7 +45,7 @@ func Run(args []string) error {
 		return err
 	}
 	if perUser {
-		go watchSessionConfig(*configPath, s)
+		go watchSessionConfig(*configPath, *theme, s)
 	}
 	return serve(s, perUser)
 }
@@ -54,6 +55,7 @@ func Run(args []string) error {
 func Takeover(args []string) error {
 	fs := flag.NewFlagSet("__takeover", flag.ContinueOnError)
 	configPath := fs.String("config", "", "config file")
+	theme := fs.String("theme", "", "presentation theme override")
 	execCmd := fs.String("exec", "", "run this command instead of the configured shell")
 	socket := fs.String("socket", "", "core socket to take over")
 	if err := fs.Parse(args); err != nil {
@@ -62,7 +64,7 @@ func Takeover(args []string) error {
 	if *socket == "" {
 		return errors.New("corecmd: takeover needs -socket")
 	}
-	opts, perUser, err := coreOptions(*configPath, *execCmd, fs.Args())
+	opts, perUser, err := coreOptions(*configPath, *theme, *execCmd, fs.Args())
 	if err != nil {
 		return err
 	}
@@ -71,7 +73,7 @@ func Takeover(args []string) error {
 		return err
 	}
 	if perUser {
-		go watchSessionConfig(*configPath, s)
+		go watchSessionConfig(*configPath, *theme, s)
 	}
 	return serve(s, perUser)
 }
@@ -79,8 +81,8 @@ func Takeover(args []string) error {
 // coreOptions resolves the session/worker settings shared by a fresh core and
 // a takeover. The bool reports whether this is the per-user core (which saves
 // the last working directory).
-func coreOptions(configPath, execCmd string, args []string) (server.Options, bool, error) {
-	cfg, err := config.Load(configPath)
+func coreOptions(configPath, theme, execCmd string, args []string) (server.Options, bool, error) {
+	cfg, err := config.LoadWithTheme(configPath, theme)
 	if err != nil {
 		return server.Options{}, false, err
 	}
@@ -114,37 +116,28 @@ func coreOptions(configPath, execCmd string, args []string) (server.Options, boo
 // watchSessionConfig re-reads the config file and applies the session/worker
 // part to the running core. Presentation settings are the client's business;
 // shell, environment and cwd apply to new panes, scrollback to live workers.
-func watchSessionConfig(configPath string, s *server.Server) {
-	path := configPath
-	if path == "" {
-		path = config.DefaultPath()
-	}
-	if path == "" {
+func watchSessionConfig(configPath, theme string, s *server.Server) {
+	if config.ResolvePath(configPath) == "" {
 		return
 	}
-	var lastMod time.Time
-	var lastSize int64
-	first := true
+	watcher := config.NewPathWatcher(configPath)
+	ticker := time.NewTicker(time.Second)
+	defer ticker.Stop()
 	for {
-		time.Sleep(time.Second)
-		info, err := os.Stat(path)
+		select {
+		case <-s.Done():
+			return
+		case <-ticker.C:
+		}
+		changed, err := watcher.Poll()
 		if err != nil {
-			if !os.IsNotExist(err) {
-				slog.Debug("watch session config", "err", err)
-			}
+			slog.Debug("watch session config", "err", err)
 			continue
 		}
-		mod, size := info.ModTime(), info.Size()
-		if first {
-			first = false
-			lastMod, lastSize = mod, size
+		if !changed {
 			continue
 		}
-		if mod.Equal(lastMod) && size == lastSize {
-			continue
-		}
-		lastMod, lastSize = mod, size
-		cfg, err := config.Load(configPath)
+		cfg, err := config.LoadWithTheme(configPath, theme)
 		if err != nil {
 			slog.Warn("reload session config", "err", err)
 			continue

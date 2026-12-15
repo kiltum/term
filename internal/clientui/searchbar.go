@@ -5,11 +5,14 @@ import (
 	"image"
 	"image/color"
 	"image/draw"
+	"io"
 	"time"
 
+	"gioui.org/io/clipboard"
 	"gioui.org/io/event"
 	"gioui.org/io/key"
 	"gioui.org/io/pointer"
+	"gioui.org/io/transfer"
 	"gioui.org/layout"
 	"gioui.org/op"
 	"gioui.org/op/paint"
@@ -19,6 +22,11 @@ import (
 	"github.com/kiltum/term/internal/keybind"
 	"github.com/kiltum/term/internal/search"
 )
+
+// searchPasteTimeout bounds how long a find-bar clipboard read without a
+// DataEvent (no clipboard on Wayland, or a failed read) can swallow the next
+// terminal paste.
+const searchPasteTimeout = 2 * time.Second
 
 // searchOverlay is the in-window find bar. It owns the query text and its
 // editing state; the pane owns the match results and the scroll position.
@@ -42,6 +50,16 @@ type searchOverlay struct {
 	// fieldStart is the first visible rune when a long query is scrolled.
 	fieldStart int
 	facePx     int
+}
+
+func (o *searchOverlay) clearHitRects() {
+	o.panel = image.Rectangle{}
+	o.field = image.Rectangle{}
+	o.prev = image.Rectangle{}
+	o.next = image.Rectangle{}
+	o.caseBox = image.Rectangle{}
+	o.scopeBox = image.Rectangle{}
+	o.closeBox = image.Rectangle{}
 }
 
 func (st *clientState) toggleSearch() {
@@ -93,10 +111,59 @@ func (st *clientState) pollSearchOverlay(gtx layout.Context) {
 		st.closeSearchOverlay()
 		return
 	}
-	if o.pending && !gtx.Now.Before(o.deadline) {
-		o.pending = false
-		st.runOverlaySearch()
+	if o.pending {
+		if !gtx.Now.Before(o.deadline) {
+			o.pending = false
+			st.runOverlaySearch()
+		} else {
+			gtx.Execute(op.InvalidateCmd{At: o.deadline})
+		}
 	}
+	if p := o.pane; p.searchLoading || p.searchComputing {
+		if p.searchDeadline.IsZero() {
+			p.searchDeadline = gtx.Now.Add(searchTimeout)
+		}
+		if !gtx.Now.Before(p.searchDeadline) {
+			wasLoading := p.searchLoading
+			p.searchLoading = false
+			p.searchRequested = historyNone
+			p.searchDeadline = time.Time{}
+			if p.searchComputing {
+				p.searchComputing = false
+				if p.searchCancel != nil {
+					p.searchCancel.Store(true)
+					p.searchCancel = nil
+				}
+			}
+			st.invalidate()
+			if wasLoading && p.searchQuery != "" {
+				// Fall back to already loaded history plus the live screen
+				// instead of leaving the query stuck at 0/0.
+				st.finishSearch(p)
+			}
+		} else {
+			gtx.Execute(op.InvalidateCmd{At: p.searchDeadline})
+		}
+	}
+}
+
+// reconcileSearchOverlay restarts an open find query after a full snapshot or
+// scrollback eviction clears its pane matches.
+func (st *clientState) reconcileSearchOverlay(p *paneState) {
+	o := st.search
+	if o == nil || o.pane != p || p != st.activePane() {
+		return
+	}
+	if len(o.text) == 0 {
+		st.clearSearchPane(p)
+		return
+	}
+	// Evictions can happen on every output frame while a search is open.
+	// Debounce the restart so a stream at scrollback capacity does not reset
+	// the search before its pages load; once output settles it starts again.
+	o.pending = true
+	o.deadline = time.Now().Add(120 * time.Millisecond)
+	st.invalidate()
 }
 
 func (st *clientState) runOverlaySearch() {
@@ -115,6 +182,19 @@ func (st *clientState) searchEdited(gtx layout.Context) {
 	o := st.search
 	if o == nil {
 		return
+	}
+	// Invalidate in-flight pages and off-loop scans immediately so an older
+	// result cannot be installed during the debounce window.
+	if p := o.pane; p != nil {
+		p.searchGen++
+		if p.searchCancel != nil {
+			p.searchCancel.Store(true)
+			p.searchCancel = nil
+		}
+		p.searchComputing = false
+		p.searchLoading = false
+		p.searchRequested = historyNone
+		p.searchDeadline = time.Time{}
 	}
 	if len(o.text) == 0 {
 		o.pending = false
@@ -149,39 +229,83 @@ func (st *clientState) processSearchOverlayEvents(gtx layout.Context, filters []
 			if ev.State != key.Press {
 				continue
 			}
-			if ev.Modifiers.Contain(key.ModCommand) {
-				o := st.search
-				if o == nil {
-					return
-				}
-				if action, ok := st.lookupBinding(ev); ok {
-					switch action { //nolint:exhaustive // only search actions stay in the bar
-					case keybind.ActionSearch:
-						st.closeSearchOverlay()
-					case keybind.ActionSearchNext:
-						st.searchNext(1)
-					case keybind.ActionSearchPrev:
-						st.searchNext(-1)
-					default:
-						// Let window shortcuts work while the bar is open.
-						st.closeSearchOverlay()
-						var held *key.EditEvent
-						claim := false
-						st.handleKey(gtx, ev, &held, &claim)
-					}
-					continue
-				}
-				st.closeSearchOverlay()
-				var held *key.EditEvent
-				claim := false
-				st.handleKey(gtx, ev, &held, &claim)
+			st.handleSearchKeyEvent(gtx, ev)
+		case transfer.DataEvent:
+			if !st.searchPastePending || time.Now().After(st.searchPasteDeadline) {
+				st.searchPastePending = false
 				continue
 			}
-			st.handleSearchKey(gtx, ev)
+			if ev.Type != "application/text" {
+				continue
+			}
+			rc := ev.Open()
+			if rc == nil {
+				continue
+			}
+			data, err := io.ReadAll(io.LimitReader(rc, 1<<20))
+			_ = rc.Close()
+			st.searchPastePending = false
+			if err != nil || len(data) == 0 {
+				continue
+			}
+			o := st.search
+			if o == nil {
+				return
+			}
+			insertSearchText(o, []rune(string(data)))
+			st.searchEdited(gtx)
 		case pointer.Event:
 			st.handleSearchPointer(ev)
 		}
 	}
+}
+
+// handleSearchKeyEvent routes a key event while the find bar is open. Search
+// bindings work for any modifier set; unrelated Command shortcuts still reach
+// the window, while Ctrl/Alt chords never fall through to the shell.
+func (st *clientState) handleSearchKeyEvent(gtx layout.Context, ev key.Event) {
+	if ev.State != key.Press {
+		return
+	}
+	if action, ok := st.lookupBinding(ev); ok {
+		switch action { //nolint:exhaustive // only search actions stay in the bar
+		case keybind.ActionSearch:
+			st.closeSearchOverlay()
+			return
+		case keybind.ActionSearchNext:
+			st.searchNext(1)
+			return
+		case keybind.ActionSearchPrev:
+			st.searchNext(-1)
+			return
+		case keybind.ActionPaste:
+			if ev.Modifiers.Contain(key.ModCommand) || ev.Modifiers.Contain(key.ModCtrl) {
+				st.searchPastePending = true
+				st.searchPasteDeadline = time.Now().Add(searchPasteTimeout)
+				gtx.Execute(clipboard.ReadCmd{Tag: st.tag})
+				return
+			}
+		case keybind.ActionCopy:
+			if ev.Modifiers.Contain(key.ModCommand) || ev.Modifiers.Contain(key.ModCtrl) {
+				return
+			}
+		default:
+			if ev.Modifiers.Contain(key.ModCommand) {
+				st.closeSearchOverlay()
+				var held *key.EditEvent
+				claim := false
+				st.handleKey(gtx, ev, &held, &claim)
+				return
+			}
+		}
+	} else if ev.Modifiers.Contain(key.ModCommand) {
+		st.closeSearchOverlay()
+		var held *key.EditEvent
+		claim := false
+		st.handleKey(gtx, ev, &held, &claim)
+		return
+	}
+	st.handleSearchKey(gtx, ev)
 }
 
 func (st *clientState) handleSearchKey(gtx layout.Context, ev key.Event) {
@@ -257,6 +381,9 @@ func (st *clientState) handleSearchPointer(ev pointer.Event) {
 		return
 	}
 	pt := image.Pt(int(ev.Position.X), int(ev.Position.Y))
+	if o.panel.Empty() {
+		return
+	}
 	if !pt.In(o.panel) {
 		st.closeSearchOverlay()
 		return
@@ -311,8 +438,12 @@ func searchCursorAt(face font.Face, o *searchOverlay, x int) int {
 // drawSearchOverlay paints a compact find bar at the top right of the window.
 func (st *clientState) drawSearchOverlay(gtx layout.Context) {
 	o := st.search
+	if o == nil {
+		return
+	}
+	o.clearHitRects()
 	size := gtx.Constraints.Max
-	if o == nil || size.X < 1 || size.Y < 1 {
+	if size.X < 1 || size.Y < 1 {
 		return
 	}
 	style := st.tabStyle()
@@ -378,7 +509,7 @@ func (st *clientState) drawSearchOverlay(gtx layout.Context) {
 	counter := "0/0"
 	if p := o.pane; p != nil {
 		switch {
-		case p.searchLoading:
+		case p.searchLoading || p.searchComputing:
 			counter = "…"
 		case len(p.searchMatches) > 0:
 			counter = fmt.Sprintf("%d/%d", min(p.searchIndex+1, len(p.searchMatches)), len(p.searchMatches))

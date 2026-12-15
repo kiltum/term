@@ -13,6 +13,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"syscall"
+	"time"
 
 	"github.com/kiltum/term/internal/protocol"
 	"github.com/kiltum/term/internal/session"
@@ -22,6 +23,9 @@ import (
 
 // Run serves one worker connection until shutdown or child exit.
 func Run(rw io.ReadWriter) error {
+	if c, ok := rw.(io.Closer); ok {
+		defer func() { _ = c.Close() }()
+	}
 	r := protocol.NewReader(rw, protocol.DefaultLimits())
 	first, err := r.ReadMessage()
 	if err != nil {
@@ -72,17 +76,19 @@ func Run(rw io.ReadWriter) error {
 	}
 
 	var (
-		interest atomic.Bool
-		gen      atomic.Uint64
-		pendGen  atomic.Uint64
-		nextReq  atomic.Uint64
-		stop     = make(chan struct{})
-		snapReq  = make(chan struct{}, 1)
-		inputCh  = make(chan []byte, 64)
-		pauseReq = make(chan uint64, 1)
-		pauseAck = make(chan struct{})
-		resumeCh = make(chan uint64, 1)
-		stopOnce sync.Once
+		interest   atomic.Bool
+		gen        atomic.Uint64
+		pendGen    atomic.Uint64
+		nextReq    atomic.Uint64
+		stop       = make(chan struct{})
+		snapReq    = make(chan struct{}, 1)
+		historyReq = make(chan *protocol.WorkerHistoryRequest, 16)
+		previewReq = make(chan *protocol.WorkerPreviewRequest, 16)
+		inputCh    = make(chan []byte, 64)
+		pauseReq   = make(chan uint64, 1)
+		pauseAck   = make(chan struct{})
+		resumeCh   = make(chan uint64, 1)
+		stopOnce   sync.Once
 	)
 	var parkedGen uint64
 	gen.Store(1)
@@ -104,8 +110,29 @@ func Run(rw io.ReadWriter) error {
 			case <-stop:
 				return
 			case data := <-inputCh:
-				if err := p.Write(data); err != nil {
-					_ = send(&protocol.WorkerError{Code: protocol.CodeInternal, Message: err.Error()})
+				// Backpressure, not loss: a large paste into a child that
+				// reads slowly waits for queue space instead of dropping a
+				// middle chunk. Oversized frames are rejected as a unit.
+				for len(data) > 0 {
+					err := p.Write(data)
+					if err == nil {
+						break
+					}
+					if !errors.Is(err, session.ErrWriteQueueFull) {
+						// Do not write asynchronously after QUIESCED: input
+						// failures are diagnostic, not protocol messages.
+						slog.Debug("worker input", "err", err)
+						break
+					}
+					if len(data) > session.MaxWriteFrameSize {
+						slog.Debug("worker input dropped: frame too large", "bytes", len(data))
+						break
+					}
+					select {
+					case <-stop:
+						return
+					case <-time.After(5 * time.Millisecond):
+					}
 				}
 			}
 		}
@@ -155,19 +182,17 @@ func Run(rw io.ReadWriter) error {
 				default:
 				}
 			case *protocol.WorkerHistoryRequest:
-				h, err := p.TakeHistory(int(m.First), int(m.Count))
-				if err != nil {
-					_ = send(&protocol.WorkerError{Code: protocol.CodeBadRequest, Message: err.Error(), RequestID: m.RequestID})
-					continue
-				}
-				if err := send(h.WorkerRows(uint64(init.PaneID), uint64(m.RequestID))); err != nil {
-					stopWorker()
+				// Captured and sent by the output loop so a history page is
+				// never reordered behind a newer full snapshot or eviction.
+				select {
+				case historyReq <- m:
+				case <-stop:
 					return
 				}
 			case *protocol.WorkerPreviewRequest:
-				pv := p.TakePreview(int(m.Cols), int(m.Rows))
-				if err := send(pv.WorkerPreview(uint64(init.PaneID), uint64(m.RequestID))); err != nil {
-					stopWorker()
+				select {
+				case previewReq <- m:
+				case <-stop:
 					return
 				}
 			case *protocol.WorkerSetInterest:
@@ -268,6 +293,7 @@ func Run(rw io.ReadWriter) error {
 			_ = sendEvents(send, f, &nextReq)
 			status, signal := exitStatus(p.Err())
 			_ = send(&protocol.WorkerExit{PaneID: init.PaneID, Status: status, Signal: signal})
+			stopWorker()
 			return nil
 		case <-snapReq:
 			g := pendingSnapshot()
@@ -276,12 +302,27 @@ func Run(rw io.ReadWriter) error {
 			}
 			gen.Store(g)
 			f := p.TakeFrame(true)
-			if err := send(f.WorkerFull(g)); err != nil {
+			if err := sendSnapshot(send, f, g, &nextReq); err != nil {
+				slog.Debug("worker snapshot", "err", err)
 				stopWorker()
 				return err
 			}
-			if err := sendEvents(send, f, &nextReq); err != nil {
-				slog.Debug("worker snapshot events", "err", err)
+		case m := <-historyReq:
+			h, err := p.TakeHistory(int(m.First), int(m.Count))
+			if err != nil {
+				if err := send(&protocol.WorkerError{Code: protocol.CodeBadRequest, Message: err.Error(), RequestID: m.RequestID}); err != nil {
+					stopWorker()
+					return err
+				}
+				continue
+			}
+			if err := send(h.WorkerRows(uint64(init.PaneID), uint64(m.RequestID))); err != nil {
+				stopWorker()
+				return err
+			}
+		case m := <-previewReq:
+			pv := p.TakePreview(int(m.Cols), int(m.Rows))
+			if err := send(pv.WorkerPreview(uint64(init.PaneID), uint64(m.RequestID))); err != nil {
 				stopWorker()
 				return err
 			}
@@ -340,6 +381,19 @@ func queryBaselineArgs(b protocol.QueryBaseline) (vt.Color, vt.Color, vt.Color, 
 		blink = b.CursorStyle%2 == 1
 	}
 	return fg, bg, cursor, palette, style, blink
+}
+
+// sendSnapshot writes a full frame, any OSC 7501 state consumed by
+// TakeFrame(true), and pending terminal events. Full snapshots do not carry
+// program records, so the separate WORKER_PROGRAM is required.
+func sendSnapshot(send func(protocol.Message) error, f *worker.Frame, generation uint64, nextReq *atomic.Uint64) error {
+	if err := send(f.WorkerFull(generation)); err != nil {
+		return err
+	}
+	if err := sendPrograms(send, f); err != nil {
+		return err
+	}
+	return sendEvents(send, f, nextReq)
 }
 
 // sendPrograms forwards a full record set when the pane's OSC 7501 state

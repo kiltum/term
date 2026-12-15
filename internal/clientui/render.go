@@ -233,10 +233,12 @@ func (st *clientState) draw(gtx layout.Context) {
 	if st.picker != nil {
 		st.drawPicker(gtx)
 		st.paintBellFlash(gtx)
+		st.paintBroadcastBorder(gtx)
 		return
 	}
 	tab := st.activeTabState()
 	if tab == nil {
+		st.paintBroadcastBorder(gtx)
 		return
 	}
 	for _, p := range tab.panes() {
@@ -258,6 +260,7 @@ func (st *clientState) draw(gtx layout.Context) {
 	st.paintBellFlash(gtx)
 	st.drawThemeMenu(gtx)
 	st.drawSearchOverlay(gtx)
+	st.paintBroadcastBorder(gtx)
 }
 
 // Visual bell timing. The flash is a short, translucent full-window overlay
@@ -303,6 +306,50 @@ func (st *clientState) paintBellFlash(gtx layout.Context) {
 	}
 	paint.Fill(gtx.Ops, color.NRGBA{R: 0xff, G: 0xff, B: 0xff, A: alpha})
 	gtx.Execute(op.InvalidateCmd{At: gtx.Now.Add(16 * time.Millisecond)})
+}
+
+// broadcastBorderRects returns the four strips of a width-pixel frame around
+// size. A width at least half the smaller dimension fills the window.
+func broadcastBorderRects(size image.Point, width int) [4]image.Rectangle {
+	if width <= 0 || size.X <= 0 || size.Y <= 0 {
+		return [4]image.Rectangle{}
+	}
+	w := min(width, max(1, min(size.X, size.Y)/2))
+	return [4]image.Rectangle{
+		image.Rect(0, 0, size.X, w),
+		image.Rect(0, size.Y-w, size.X, size.Y),
+		image.Rect(0, 0, w, size.Y),
+		image.Rect(size.X-w, 0, size.X, size.Y),
+	}
+}
+
+// paintBroadcastBorder frames the window while broadcast input is enabled so
+// the mode is visible when switching windows. It is drawn over the window
+// edge and never changes pane geometry.
+func (st *clientState) paintBroadcastBorder(gtx layout.Context) {
+	if !st.broadcastInput || st.opts.BroadcastBorderWidth <= 0 {
+		return
+	}
+	size := gtx.Constraints.Max
+	w := gtx.Dp(st.opts.BroadcastBorderWidth)
+	if w <= 0 || size.X <= 0 || size.Y <= 0 {
+		return
+	}
+	c := broadcastBorderColor(st.opts.BroadcastBorderColor)
+	for _, r := range broadcastBorderRects(size, w) {
+		stack := clip.Rect(r).Push(gtx.Ops)
+		paint.Fill(gtx.Ops, c)
+		stack.Pop()
+	}
+}
+
+// broadcastBorderColor resolves the configured frame color, falling back to
+// opaque red when the spec is empty or unparsable.
+func broadcastBorderColor(spec vt.Color) color.NRGBA {
+	if r, g, b, ok := rgbOf(spec); ok {
+		return color.NRGBA{R: r, G: g, B: b, A: 0xff}
+	}
+	return color.NRGBA{R: 0xff, G: 0x00, B: 0x00, A: 0xff}
 }
 
 // syncFrame decides how one frame interacts with synchronized output. hold

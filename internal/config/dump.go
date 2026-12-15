@@ -210,6 +210,15 @@ func dumpFor(c Config, path string, explicit bool) string {
 		"delimiter = %s", quote(c.TabBar.Colors.Delimiter))
 	b.WriteString("\n")
 
+	b.WriteString("[broadcast]\n")
+	b.WriteString("# Frame drawn around the window while broadcast input (cmd+shift+i)\n")
+	b.WriteString("# is on. Color accepts #RRGGBB or rgb: values.\n")
+	value(&b, c.Broadcast.Color != defaults.Broadcast.Color, "color = %s", quote(c.Broadcast.Color))
+	b.WriteString("# Frame width in dp. 0 hides the frame; the title still shows\n")
+	b.WriteString("# [broadcast].\n")
+	value(&b, c.Broadcast.Width != defaults.Broadcast.Width, "width = %d", c.Broadcast.Width)
+	b.WriteString("\n")
+
 	b.WriteString("[shell]\n")
 	b.WriteString("# Shell executable. Empty uses $SHELL (or /bin/sh). The -e flag\n")
 	b.WriteString("# overrides this section.\n")

@@ -2,7 +2,6 @@ package main
 
 import (
 	"log/slog"
-	"os"
 	"time"
 
 	"github.com/kiltum/term/internal/config"
@@ -26,35 +25,20 @@ func buildPresentation(configPath string, cliFontSize int, theme string) (presen
 // changes. A parse or validation failure leaves the previous settings live and
 // is not retried until the file changes again.
 func watchPresentation(configPath string, cliFontSize int, theme string, out chan presentation.Options) {
-	// ResolvePath watches the legacy Application Support file when it is the
-	// one Load reads, not the not-yet-created XDG default.
-	path := config.ResolvePath(configPath)
-	if path == "" {
+	if config.ResolvePath(configPath) == "" {
 		return
 	}
-	var lastMod time.Time
-	var lastSize int64
-	first := true
+	watcher := config.NewPathWatcher(configPath)
 	for {
 		time.Sleep(time.Second)
-		info, err := os.Stat(path)
+		changed, err := watcher.Poll()
 		if err != nil {
-			// A missing or unreadable file keeps the current settings.
-			if !os.IsNotExist(err) {
-				slog.Debug("watch config", "err", err)
-			}
+			slog.Debug("watch config", "err", err)
 			continue
 		}
-		mod, size := info.ModTime(), info.Size()
-		if first {
-			first = false
-			lastMod, lastSize = mod, size
+		if !changed {
 			continue
 		}
-		if mod.Equal(lastMod) && size == lastSize {
-			continue
-		}
-		lastMod, lastSize = mod, size
 		cfg, err := config.LoadWithTheme(configPath, theme)
 		if err != nil {
 			slog.Warn("reload config", "err", err)

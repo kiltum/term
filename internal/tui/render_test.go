@@ -154,3 +154,20 @@ func TestRenderErasesRowBeforeDrawing(t *testing.T) {
 		t.Fatalf("wide last cell drawn before erase: %q", out)
 	}
 }
+
+func TestRenderStripsBidiControlsFromCells(t *testing.T) {
+	cellsList := []vt.Cell{
+		{Rune: 'a', Width: 1},
+		{Rune: 0x061c, Width: 1}, // Arabic letter mark
+		{Rune: 0x202e, Width: 1}, // right-to-left override
+		{Rune: 'b', Width: 1},
+	}
+	var r renderer
+	out := string(r.frame(mirrorWith(cellsList), "", len(cellsList), 1))
+	if strings.ContainsRune(out, 0x061c) || strings.ContainsRune(out, 0x202e) {
+		t.Fatalf("bidi control leaked to outer terminal: %q", out)
+	}
+	if !strings.Contains(out, "a  b") {
+		t.Fatalf("visible text lost: %q", out)
+	}
+}

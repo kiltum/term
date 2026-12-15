@@ -106,10 +106,19 @@ type Options struct {
 	TabBar TabBarOptions
 	// Padding insets the terminal panes in device-independent points.
 	Padding unit.Dp
+	// BroadcastBorderColor is the frame color while broadcast input is on.
+	// Zero uses red.
+	BroadcastBorderColor vt.Color
+	// BroadcastBorderWidth is the frame width in dp while broadcast input is
+	// on. Zero hides the frame.
+	BroadcastBorderWidth unit.Dp
 	// AttachNewWindow makes `term attach` run inside a pane open a new window
 	// instead of replacing the current one. It is the inverse of the config's
 	// attach-in-place option.
 	AttachNewWindow bool
+	// KeepRunning keeps the app process alive after the last window closes.
+	// It is the inverse of the config's quit-on-last-close option.
+	KeepRunning bool
 	// Opacity sets the macOS window opacity, 0.1 to 1. Zero means opaque.
 	Opacity float32
 	// Background is an optional image painted behind all panes. Nil uses the

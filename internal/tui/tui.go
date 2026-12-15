@@ -8,6 +8,7 @@ import (
 	"sync"
 	"syscall"
 	"time"
+	"unicode/utf8"
 
 	"github.com/kiltum/term/internal/client"
 	"github.com/kiltum/term/internal/input"
@@ -28,11 +29,21 @@ type Options struct {
 	// ConfigPath is the core config file for the local transport; empty uses
 	// the default.
 	ConfigPath string
+	// PasteWarn warns before sending pastes with newlines or control bytes.
+	// Nil keeps the safe default (true).
+	PasteWarn *bool
+	// PasteMaxBytes bounds one paste; zero uses the 1 MiB default.
+	PasteMaxBytes int
 	// In and Out default to stdin and stdout.
 	In, Out *os.File
 }
 
-const flushDelay = 25 * time.Millisecond
+const (
+	flushDelay = 25 * time.Millisecond
+	// maxPasteInput bounds buffered terminal input while an unclosed bracketed
+	// paste is accumulated. It matches the largest configurable paste.
+	maxPasteInput = 256 << 20
+)
 
 // clampGrid keeps a terminal's reported size inside the protocol's grid
 // limits so the attach Hello and resize messages stay valid.
@@ -65,12 +76,6 @@ func Run(opts Options) error {
 	if !isTerminal(in) {
 		return errors.New("tui: stdin is not a terminal")
 	}
-	restoreTerm, err := enterRaw(in)
-	if err != nil {
-		return err
-	}
-	defer restoreTerm()
-
 	cols, rows := clampGrid(termSize(out))
 	connectFn := opts.Connect
 	if connectFn == nil {
@@ -99,6 +104,14 @@ func Run(opts Options) error {
 	if err != nil {
 		return err
 	}
+	// Enter raw mode only after ssh has connected: interactive password,
+	// one-time-code and host-key prompts need the terminal's normal line mode.
+	restoreTerm, err := enterRaw(in)
+	if err != nil {
+		_ = conn.Close()
+		return err
+	}
+	defer restoreTerm()
 	defer func() { _ = conn.Close() }()
 
 	// The UI proper (including the picker) starts here; keep errors above on
@@ -109,6 +122,18 @@ func Run(opts Options) error {
 	defer func() {
 		_, _ = fmt.Fprint(out, "\x1b[0m\x1b[0 q\x1b[?25h\x1b[?2004l\x1b[?1049l\x1b]0;\a")
 	}()
+
+	pasteWarn := true
+	if opts.PasteWarn != nil {
+		pasteWarn = *opts.PasteWarn
+	}
+	pasteMax := opts.PasteMaxBytes
+	if pasteMax <= 0 {
+		pasteMax = 1 << 20
+	}
+	if pasteMax > maxPasteInput {
+		pasteMax = maxPasteInput
+	}
 
 	winch := make(chan os.Signal, 1)
 	signal.Notify(winch, syscall.SIGWINCH)
@@ -280,7 +305,10 @@ loop:
 				}
 				if prompt != "" {
 					if _, ok := promptAnswer(it); ok && len(pendingPaste) > 0 {
-						_ = conn.Send(&protocol.PaneInput{PaneID: pane, Data: input.EncodePasteBytes(pendingPaste, st.modes().BracketedPaste)})
+						if err := st.sendPaste(conn, pane, pendingPaste); err != nil {
+							runErr = err
+							break loop
+						}
 					}
 					pendingPaste = nil
 					prompt = ""
@@ -289,20 +317,39 @@ loop:
 				}
 				switch it.kind {
 				case itemPaste:
-					if policy.PasteNeedsWarningBytes(it.paste) {
-						pendingPaste = append([]byte(nil), it.paste...)
-						prompt = fmt.Sprintf("Paste %d bytes containing newlines or control characters? [y/N]", len(it.paste))
+					data := it.paste
+					truncated := false
+					if len(data) > pasteMax {
+						data = truncateUTF8Bytes(data, pasteMax)
+						truncated = true
+					}
+					if truncated || (pasteWarn && policy.PasteNeedsWarningBytes(data)) {
+						pendingPaste = append([]byte(nil), data...)
+						if truncated {
+							prompt = fmt.Sprintf("Paste %d bytes (truncated from %d)? [y/N]", len(data), len(it.paste))
+						} else {
+							prompt = fmt.Sprintf("Paste %d bytes containing newlines or control characters? [y/N]", len(data))
+						}
 						st.markDirty()
 						continue
 					}
-					_ = conn.Send(&protocol.PaneInput{PaneID: pane, Data: input.EncodePasteBytes(it.paste, st.modes().BracketedPaste)})
+					if err := st.sendPaste(conn, pane, data); err != nil {
+						runErr = err
+						break loop
+					}
 				case itemEvent:
 					if it.ev.mods == modCtrl && it.ev.key == keyRune && it.ev.rune == 'q' {
 						break loop
 					}
-					_ = conn.Send(&protocol.PaneInput{PaneID: pane, Data: encodeEvent(it.ev, st.modes())})
+					if err := conn.Send(&protocol.PaneInput{PaneID: pane, Data: encodeEvent(it.ev, st.modes())}); err != nil {
+						runErr = err
+						break loop
+					}
 				case itemText:
-					_ = conn.Send(&protocol.PaneInput{PaneID: pane, Data: encodeText(it.text, st.modes())})
+					if err := conn.Send(&protocol.PaneInput{PaneID: pane, Data: encodeText(it.text, st.modes())}); err != nil {
+						runErr = err
+						break loop
+					}
 				}
 			}
 		case <-tick.C:
@@ -508,6 +555,13 @@ func readInput(in *os.File, items chan<- []item, quit chan<- error, done <-chan 
 	for {
 		select {
 		case chunk := <-readCh:
+			if len(pending)+len(chunk) > maxPasteInput {
+				select {
+				case quit <- fmt.Errorf("tui: input exceeded %d bytes (unterminated paste?)", maxPasteInput):
+				case <-done:
+				}
+				return
+			}
 			pending = append(pending, chunk...)
 			decoded, consumed, incomplete := parse(pending, false)
 			pending = append(pending[:0], pending[consumed:]...)
@@ -759,4 +813,32 @@ func inputKey(k keyID) input.Key {
 	default:
 		return input.KeyNone
 	}
+}
+
+// sendPaste sends one bracketed paste in bounded PaneInput chunks and stops on
+// the first send error so a partial stream is reported.
+func (s *state) sendPaste(conn *client.Conn, pane protocol.PaneID, data []byte) error {
+	bracketed := s.modes().BracketedPaste
+	for _, chunk := range input.PasteChunks(data, bracketed, input.MaxChunkSize) {
+		if err := conn.Send(&protocol.PaneInput{PaneID: pane, Data: chunk}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// truncateUTF8Bytes cuts data to at most limit bytes without splitting a rune.
+func truncateUTF8Bytes(data []byte, limit int) []byte {
+	if len(data) <= limit {
+		return data
+	}
+	data = data[:limit]
+	for len(data) > 0 {
+		r, size := utf8.DecodeLastRune(data)
+		if r != utf8.RuneError || size > 1 {
+			break
+		}
+		data = data[:len(data)-1]
+	}
+	return data
 }

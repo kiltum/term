@@ -185,6 +185,14 @@ func parse(p []byte, final bool) (items []item, consumed int, incomplete bool) {
 				i += 3
 				continue
 			default:
+				if rest[0] == 0x1b {
+					// Two consecutive ESCs are two Escape presses; do not
+					// decode the second ESC as an Alt-modified RuneError.
+					flush()
+					items = append(items, item{kind: itemEvent, ev: keyEvent{key: keyEscape}})
+					i++
+					continue
+				}
 				// Alt+key.
 				r, size := utf8.DecodeRune(rest)
 				if r == utf8.RuneError && size <= 1 && !final {

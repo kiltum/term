@@ -304,7 +304,8 @@ func runeWidth(r rune) uint8 {
 	if r < 0x300 {
 		// Zero-width format characters must not occupy a cell.
 		switch {
-		case r >= 0x200b && r <= 0x200f,
+		case r == 0x061c,
+			r >= 0x200b && r <= 0x200f,
 			r >= 0x202a && r <= 0x202e,
 			r >= 0x2060 && r <= 0x2064,
 			r >= 0x2066 && r <= 0x2069:

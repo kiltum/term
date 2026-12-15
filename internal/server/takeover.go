@@ -3,9 +3,11 @@ package server
 import (
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"os"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"time"
@@ -14,6 +16,7 @@ import (
 
 	"github.com/kiltum/term/internal/core"
 	"github.com/kiltum/term/internal/protocol"
+	"github.com/kiltum/term/internal/transport"
 )
 
 // Adopted is the state a takeover passes to the new core: the inherited
@@ -28,6 +31,7 @@ type Adopted struct {
 	ExplicitSessions []uint64
 	Baselines        map[core.SessionID]protocol.QueryBaseline
 	Programs         []AdoptedProgram
+	WorkerPIDs       map[core.PaneID]int
 	Workers          map[core.PaneID]*os.File
 }
 
@@ -125,6 +129,7 @@ func StartAdopted(opts Options, a Adopted) (*Server, error) {
 			adoptAck:   make(chan uint64, 1),
 			readDone:   make(chan struct{}),
 		}
+		slot.pid.Store(int64(a.WorkerPIDs[pane]))
 		// Adopted workers necessarily support handoff; their original READY
 		// was consumed by the old core.
 		slot.setFeatures([]protocol.Feature{{Name: protocol.FeatureCoreHandoff, Version: 1}})
@@ -171,6 +176,7 @@ const adoptionTimeout = 5 * time.Second
 // returns the adopted server. The caller serves it and exits the old process
 // path; the old core exits on HANDOFF_ACK.
 func Takeover(path string, opts Options) (*Server, error) {
+	opts.Path = path
 	nc, err := net.DialTimeout("unix", path, 2*time.Second)
 	if err != nil {
 		return nil, fmt.Errorf("takeover: dial core: %w", err)
@@ -215,6 +221,12 @@ func Takeover(path string, opts Options) (*Server, error) {
 		closeFDs(fds)
 		return nil, fmt.Errorf("takeover: %d descriptors for %d workers", len(fds), len(blob.WorkerPanes))
 	}
+	if len(blob.WorkerPIDs) != len(blob.WorkerPanes) {
+		reason := "old core did not report worker pids; restart when its sessions end"
+		_ = w.WriteMessage(&protocol.HandoffAbort{Reason: reason})
+		closeFDs(fds)
+		return nil, errors.New("takeover: " + reason)
+	}
 
 	listenFile := os.NewFile(uintptr(fds[0]), "term-core-listener")
 	ln, err := net.FileListener(listenFile)
@@ -231,8 +243,23 @@ func Takeover(path string, opts Options) (*Server, error) {
 	}
 
 	workers := make(map[core.PaneID]*os.File, len(blob.WorkerPanes))
+	pids := make(map[core.PaneID]int, len(blob.WorkerPanes))
 	for i, pane := range blob.WorkerPanes {
-		workers[core.PaneID(pane)] = os.NewFile(uintptr(fds[1+i]), fmt.Sprintf("term-worker-%d", pane))
+		id := core.PaneID(pane)
+		if _, dup := workers[id]; dup {
+			_ = unixLn.Close()
+			for _, f := range workers {
+				_ = f.Close()
+			}
+			for j := i + 1; j < len(fds); j++ {
+				_ = unix.Close(fds[j])
+			}
+			return nil, fmt.Errorf("takeover: duplicate worker pane %d", pane)
+		}
+		workers[id] = os.NewFile(uintptr(fds[1+i]), fmt.Sprintf("term-worker-%d", pane))
+		if i < len(blob.WorkerPIDs) {
+			pids[id] = blob.WorkerPIDs[i]
+		}
 	}
 	adopted := Adopted{
 		Listener:         unixLn,
@@ -240,6 +267,7 @@ func Takeover(path string, opts Options) (*Server, error) {
 		CoreGeneration:   blob.CoreGeneration,
 		WorkerGeneration: blob.WorkerGeneration,
 		Workers:          workers,
+		WorkerPIDs:       pids,
 		SessionConfigs:   make(map[core.SessionID]protocol.WorkerSessionConfig, len(blob.SessionConfigs)),
 		Baselines:        make(map[core.SessionID]protocol.QueryBaseline, len(blob.Baselines)),
 	}
@@ -281,6 +309,18 @@ func Takeover(path string, opts Options) (*Server, error) {
 		s.discardAdopted()
 		return nil, fmt.Errorf("takeover: ack: %w", err)
 	}
+	// The old core is exiting after the ACK; this listener now owns the socket
+	// path and must remove it when this core later closes.
+	unixLn.SetUnlinkOnClose(true)
+	// The old core releases the single-core lock after receiving the ACK.
+	lock, err := transport.AcquireLockWait(filepath.Dir(path), 2*time.Second)
+	if err != nil {
+		// Never serve two cores without the single-core lock; shut the adopted
+		// server down instead of continuing unlocked.
+		_ = s.Close()
+		return nil, fmt.Errorf("takeover: acquire runtime lock: %w", err)
+	}
+	s.lock = lock
 	s.Serve()
 	return s, nil
 }

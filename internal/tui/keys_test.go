@@ -205,3 +205,18 @@ func TestEncodeEventCtrlFallback(t *testing.T) {
 		t.Fatalf("plain ; encoded %q, want %q", got, ";")
 	}
 }
+
+func TestParseDoubleEscape(t *testing.T) {
+	items, consumed, incomplete := parse([]byte{0x1b, 0x1b}, true)
+	if incomplete || consumed != 2 {
+		t.Fatalf("double ESC = consumed %d incomplete %v", consumed, incomplete)
+	}
+	if len(items) != 2 {
+		t.Fatalf("double ESC items = %+v, want two Escape events", items)
+	}
+	for _, it := range items {
+		if it.kind != itemEvent || it.ev.key != keyEscape || it.ev.mods != 0 {
+			t.Fatalf("double ESC item = %+v", it)
+		}
+	}
+}

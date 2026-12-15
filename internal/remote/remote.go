@@ -29,7 +29,10 @@ const Magic = "TERM-REMOTE/1\n"
 
 const (
 	preambleTimeout = 20 * time.Second
-	preambleLimit   = 4 << 20
+	// A person answering a password/OTP/host-key prompt may take longer than
+	// the non-interactive boot deadline.
+	preambleTimeoutPrompts = 5 * time.Minute
+	preambleLimit          = 4 << 20
 )
 
 // Target describes one remote machine.
@@ -139,13 +142,17 @@ func Open(ctx context.Context, target Target) (io.ReadWriteCloser, error) {
 	// Kill a silent ssh after the preamble deadline. waitPreamble also checks a
 	// deadline between reads, but a read that never returns would otherwise
 	// block forever.
-	preambleTimer := time.AfterFunc(preambleTimeout, func() {
+	timeout := preambleTimeout
+	if prompts {
+		timeout = preambleTimeoutPrompts
+	}
+	preambleTimer := time.AfterFunc(timeout, func() {
 		if cmd.Process != nil {
 			_ = cmd.Process.Kill()
 		}
 	})
 	defer preambleTimer.Stop()
-	if err := waitPreamble(reader, preambleTimeout); err != nil {
+	if err := waitPreamble(reader, timeout); err != nil {
 		_ = stdin.Close()
 		_ = cmd.Process.Kill()
 		waitErr := cmd.Wait()
@@ -209,7 +216,8 @@ type stream struct {
 	cmd    *exec.Cmd
 	stderr *tailBuffer
 
-	once sync.Once
+	once    sync.Once
+	writeMu sync.Mutex
 }
 
 const (
@@ -246,14 +254,23 @@ func (s *stream) Write(p []byte) (int, error) {
 		if n > writeChunk {
 			n = writeChunk
 		}
+		completed := false
 		timer := time.AfterFunc(writeTimeout, func() {
+			s.writeMu.Lock()
+			defer s.writeMu.Unlock()
+			if completed {
+				return
+			}
 			_ = s.w.Close()
 			if s.cmd != nil && s.cmd.Process != nil {
 				_ = s.cmd.Process.Kill()
 			}
 		})
 		got, err := s.w.Write(p[:n])
+		s.writeMu.Lock()
+		completed = true
 		timer.Stop()
+		s.writeMu.Unlock()
 		written += got
 		p = p[n:]
 		if err != nil {

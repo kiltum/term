@@ -30,7 +30,13 @@ func (s *Session) SendKeys(id protocol.PaneID, keys []string) error {
 }
 
 func encodeKeySpec(spec string, modes vt.Modes) ([]byte, error) {
-	parts := strings.Split(strings.ToLower(strings.TrimSpace(spec)), "+")
+	raw := strings.ToLower(strings.TrimSpace(spec))
+	if raw == "+" {
+		raw = "plus"
+	} else if strings.HasSuffix(raw, "++") {
+		raw = strings.TrimSuffix(raw, "++") + "+plus"
+	}
+	parts := strings.Split(raw, "+")
 	if len(parts) == 0 || parts[len(parts)-1] == "" {
 		return nil, fmt.Errorf("control: empty key spec")
 	}
@@ -56,11 +62,40 @@ func encodeKeySpec(spec string, modes vt.Modes) ([]byte, error) {
 		return nil, fmt.Errorf("control: unknown key %q", name)
 	}
 	if key == input.KeyRune {
-		if mods&input.Shift != 0 && unicode.IsLetter(r) {
-			r = unicode.ToUpper(r)
+		if mods&input.Shift != 0 {
+			r = shiftedRune(r)
 		}
+		ev := input.Event{Key: key, Rune: r, Mods: mods}
+		if mods&(input.Ctrl|input.Alt) == 0 {
+			// Let the kitty report-all-keys mode encode plain text as a key
+			// event; otherwise use the text path so unmodified characters are
+			// not lost.
+			if out := input.EncodeEvent(ev, modes); len(out) > 0 {
+				return out, nil
+			}
+			return input.EncodeText(string(r)), nil
+		}
+		return input.EncodeEvent(ev, modes), nil
 	}
 	return input.EncodeEvent(input.Event{Key: key, Rune: r, Mods: mods}, modes), nil
+}
+
+// shiftedRune maps a US-layout key to its Shift form. Letters uppercase and
+// the shifted symbols match what a US keyboard reports.
+func shiftedRune(r rune) rune {
+	if unicode.IsLetter(r) {
+		return unicode.ToUpper(r)
+	}
+	if shifted, ok := map[rune]rune{
+		'1': '!', '2': '@', '3': '#', '4': '$', '5': '%',
+		'6': '^', '7': '&', '8': '*', '9': '(', '0': ')',
+		'-': '_', '=': '+', '[': '{', ']': '}', '\\': '|',
+		';': ':', '\'': '"', ',': '<', '.': '>', '/': '?',
+		'`': '~', ' ': ' ',
+	}[r]; ok {
+		return shifted
+	}
+	return r
 }
 
 func keyName(name string) (input.Key, rune, bool) {
@@ -95,6 +130,12 @@ func keyName(name string) (input.Key, rune, bool) {
 		return input.KeyRight, 0, true
 	case "space":
 		return input.KeyRune, ' ', true
+	case "plus":
+		return input.KeyRune, '+', true
+	case "minus":
+		return input.KeyRune, '-', true
+	case "equal":
+		return input.KeyRune, '=', true
 	case "f1":
 		return input.KeyF1, 0, true
 	case "f2":

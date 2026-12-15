@@ -189,7 +189,13 @@ func (s *Screen) copyRect(params [][]int) {
 	g := s.grid()
 
 	// Snapshot the source so overlapping copies behave like a block move.
-	src := make([]Cell, width*height)
+	n := width * height
+	if cap(s.rectScratch) < n {
+		s.rectScratch = make([]Cell, n)
+	} else {
+		s.rectScratch = s.rectScratch[:n]
+	}
+	src := s.rectScratch
 	for y := 0; y < height; y++ {
 		copy(src[y*width:(y+1)*width], g.lines[sTop+y].Cells[sLeft:sLeft+width])
 	}

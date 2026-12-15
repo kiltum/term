@@ -236,7 +236,8 @@ Settings cover:
   `[tabbar.colors] foreground/background/active-background/accent/delimiter`,
   `[shell] program/args/working-directory`, `[env]`,
   `[cursor] style/blink`, `[cursor.layout-colors]` (macOS: cursor color per
-  keyboard layout).
+  keyboard layout), `[broadcast] color/width` (frame around a window while
+  broadcast input is on; red and 2 dp by default, `width = 0` hides it).
 - **Behavior** — `scrollback`, `scroll-multiplier`, `[selection]
   copy-on-select/clear-on-copy/word-chars`, `[clipboard] osc52`,
   `[notifications]`, `[bell] sound/visual`, `[paste] warn/max-bytes` and
@@ -274,7 +275,8 @@ Settings cover:
   (`cmd+0` stays font reset), `cmd+shift+left/right` cycle tabs,
   `cmd+d` / `cmd+shift+d` split right/down, `cmd+shift+i` toggles broadcast
   input (typing and paste go to every pane and tab in this window; the title
-  shows `[broadcast]`; mouse, focus reports and other windows are unaffected),
+  shows `[broadcast]` and the window gets a frame, red and 2 dp by default;
+  mouse, focus reports and other windows are unaffected),
   `cmd+[` / `cmd+]` cycle panes,
   `cmd+w` closes the focused pane (and the window when it was the last),
   `cmd+alt+arrows` moves focus in a direction, `cmd+alt+r` reloads the config

@@ -16,13 +16,16 @@ Sessions created by ctl keep running after the command exits.
 Commands:
   ls [--json]                    list live sessions
   new [flags] [--] [argv...]     create a session; -shell runs a command string,
-                                  -name/-cwd/-env/-cols/-rows set the session,
-                                  a positional argv sets program and arguments
+                                  -name/-cwd/-env/-cols/-rows/-scrollback/-config
+                                  set the session, a positional argv sets program
+                                  and arguments
   panes [--json] <session>       list panes
   send <session> <pane> <text>... [--enter]  type text
   keys <session> <pane> <key>... send named keys (ctrl+c, escape, up, shift+tab)
-  capture <session> <pane>       print visible text (-scrollback N, -raw, -json)
-  wait <session> <pane>          wait for -match text or quiet output (-raw)
+  capture <session> <pane>       print visible text (-scrollback N, -join-wrapped,
+                                  -raw, -json)
+  wait <session> <pane>          wait for -match text (or -regex) or quiet output
+                                  (-quiet, -timeout, -raw, -json)
   resize <session> <pane> <cols> <rows>
   close <session>                destructive: end the session and its panes
 

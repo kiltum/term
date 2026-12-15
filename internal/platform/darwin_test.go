@@ -427,3 +427,15 @@ func TestSanitizeDialogTextKeepsLines(t *testing.T) {
 		t.Fatalf("rune budget not applied: %q", got)
 	}
 }
+
+func TestConfirmShowsLongLinkInFull(t *testing.T) {
+	r := &recordingRunner{stdout: "OK\n"}
+	sys := &darwinSystem{run: r.run}
+	message := "open link? https://example.com/" + strings.Repeat("a", 1500)
+	if _, err := sys.Confirm("term", message); err != nil {
+		t.Fatal(err)
+	}
+	if len(r.args) < 5 || r.args[4] != message {
+		t.Fatalf("confirm message was truncated or altered: len=%d", len(r.args[4]))
+	}
+}

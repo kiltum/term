@@ -152,6 +152,23 @@ func (st *clientState) runKeyChord(gtx layout.Context, k platform.KeyChord) {
 	// The monitor supplies the physical US base key, so Ctrl+D remains Ctrl+D
 	// when the active input source names the key "в".
 	ev := key.Event{Name: key.Name(strings.ToUpper(k.Name)), Modifiers: mods, State: state}
+	if st.picker != nil || st.themeMenu != nil {
+		// The picker and theme preview own plain keys, but Command shortcuts
+		// (quit, new/close window, theme confirm) must keep working.
+		if ev.Modifiers.Contain(key.ModCommand) && ev.State == key.Press {
+			var held *key.EditEvent
+			claim := false
+			st.handleKey(gtx, ev, &held, &claim)
+		}
+		return
+	}
+	if st.search != nil {
+		// Chords never become terminal input while the find bar owns the
+		// keyboard. Bound search/paste/copy chords go through the overlay
+		// handler; it ignores unbound keys and key releases.
+		st.handleSearchKeyEvent(gtx, ev)
+		return
+	}
 	var held *key.EditEvent
 	claim := false
 	st.handleKey(gtx, ev, &held, &claim)

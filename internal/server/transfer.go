@@ -42,25 +42,56 @@ func (c *clientConn) filePut(m *protocol.FilePut) error {
 	if m.Size > protocol.MaxTransferSize {
 		return c.fileFail(m.RequestID, "file is too large")
 	}
-	path, err := c.s.resolveTransferPath(m.SessionID, m.Path)
+	root, rel, path, err := c.s.resolveTransferTarget(m.SessionID, m.Path)
 	if err != nil {
 		return c.fileFail(m.RequestID, err.Error())
 	}
-	if info, statErr := os.Lstat(path); statErr == nil {
-		if info.Mode()&os.ModeSymlink != 0 {
-			return c.fileFail(m.RequestID, "destination is a symbolic link")
-		}
-		if info.IsDir() {
-			return c.fileFail(m.RequestID, "destination is a directory")
+	if root != nil {
+		defer func() { _ = root.Close() }()
+	}
+	if root != nil {
+		if info, statErr := root.Lstat(rel); statErr == nil {
+			if info.Mode()&os.ModeSymlink != 0 {
+				return c.fileFail(m.RequestID, "destination is a symbolic link")
+			}
+			if info.IsDir() {
+				return c.fileFail(m.RequestID, "destination is a directory")
+			}
 		}
 	}
-	tmp, err := os.CreateTemp(filepath.Dir(path), ".term-upload-*")
+	if root == nil {
+		if info, statErr := os.Lstat(path); statErr == nil {
+			if info.Mode()&os.ModeSymlink != 0 {
+				return c.fileFail(m.RequestID, "destination is a symbolic link")
+			}
+			if info.IsDir() {
+				return c.fileFail(m.RequestID, "destination is a directory")
+			}
+		}
+	}
+	var (
+		tmp     *os.File
+		tmpName string
+	)
+	if root != nil {
+		tmp, tmpName, err = createTempInRoot(root, filepath.Dir(rel))
+	} else {
+		tmp, err = os.CreateTemp(filepath.Dir(path), ".term-upload-*")
+		tmpName = ""
+		if err == nil {
+			tmpName = tmp.Name()
+		}
+	}
 	if err != nil {
 		return c.fileFail(m.RequestID, fmt.Sprintf("create temporary file: %v", err))
 	}
 	cleanup := func() {
 		_ = tmp.Close()
-		_ = os.Remove(tmp.Name())
+		if root != nil {
+			_ = root.Remove(tmpName)
+		} else {
+			_ = os.Remove(tmpName)
+		}
 	}
 	if err := c.send(&protocol.FileAck{RequestID: m.RequestID}); err != nil {
 		cleanup()
@@ -106,8 +137,13 @@ func (c *clientConn) filePut(m *protocol.FilePut) error {
 		cleanup()
 		return c.fileFail(m.RequestID, fmt.Sprintf("close: %v", err))
 	}
-	if err := os.Rename(tmp.Name(), path); err != nil {
-		_ = os.Remove(tmp.Name())
+	if root != nil {
+		err = root.Rename(tmpName, rel)
+	} else {
+		err = os.Rename(tmpName, path)
+	}
+	if err != nil {
+		cleanup()
 		return c.fileFail(m.RequestID, fmt.Sprintf("rename: %v", err))
 	}
 	slog.Info("core: file upload", "session", m.SessionID, "name", filepath.Base(path), "size", written)
@@ -127,13 +163,22 @@ func (c *clientConn) fileGet(m *protocol.FileGet) error {
 	if sid == 0 || m.SessionID != sid {
 		return core.ErrSessionNotFound
 	}
-	path, err := c.s.resolveTransferPath(m.SessionID, m.Path)
+	root, rel, path, err := c.s.resolveTransferTarget(m.SessionID, m.Path)
 	if err != nil {
 		return c.fileFail(m.RequestID, err.Error())
 	}
+	if root != nil {
+		defer func() { _ = root.Close() }()
+	}
 	// O_NOFOLLOW keeps a symlinked final component from redirecting the read
-	// outside the session root.
-	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW, 0)
+	// outside the session root. os.Root also prevents a symlinked parent from
+	// escaping the root between validation and open.
+	var f *os.File
+	if root != nil {
+		f, err = root.OpenFile(rel, os.O_RDONLY|syscall.O_NOFOLLOW, 0)
+	} else {
+		f, err = os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW, 0)
+	}
 	if err != nil {
 		return c.fileFail(m.RequestID, fmt.Sprintf("open: %v", err))
 	}
@@ -235,6 +280,50 @@ func (c *clientConn) readTransferAck(requestID uint64) (*protocol.FileAck, error
 	}
 }
 
+// resolveTransferTarget returns an os.Root for relative paths (confining
+// resolution and rename to the session root) or a direct cleaned path for an
+// explicitly absolute path.
+func (s *Server) resolveTransferTarget(sid protocol.SessionID, raw string) (root *os.Root, rel, abs string, err error) {
+	if raw == "" {
+		return nil, "", "", errors.New("empty path")
+	}
+	if strings.ContainsRune(raw, 0) {
+		return nil, "", "", errors.New("path contains NUL")
+	}
+	if filepath.IsAbs(raw) {
+		return nil, "", filepath.Clean(raw), nil
+	}
+	base := s.transferRoot(core.SessionID(sid))
+	if base == "" {
+		return nil, "", "", errors.New("session has no trusted working directory; use an absolute path")
+	}
+	root, err = os.OpenRoot(base)
+	if err != nil {
+		return nil, "", "", fmt.Errorf("session working directory: %w", err)
+	}
+	rel = filepath.Clean(raw)
+	if rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) || filepath.IsAbs(rel) {
+		_ = root.Close()
+		return nil, "", "", errors.New("path escapes the session working directory")
+	}
+	return root, rel, filepath.Join(base, rel), nil
+}
+
+func createTempInRoot(root *os.Root, dir string) (*os.File, string, error) {
+	base := time.Now().UnixNano()
+	for i := 0; i < 100; i++ {
+		name := filepath.Join(dir, fmt.Sprintf(".term-upload-%d-%d", os.Getpid(), base+int64(i)))
+		f, err := root.OpenFile(name, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o600)
+		if err == nil {
+			return f, name, nil
+		}
+		if !errors.Is(err, os.ErrExist) {
+			return nil, "", err
+		}
+	}
+	return nil, "", errors.New("temporary file name collision")
+}
+
 // resolveTransferPath resolves a transfer path against the session's trusted
 // working directory. Relative paths cannot escape it, including through a
 // symlinked directory; absolute paths are allowed (same-UID trust, explicit
@@ -272,10 +361,18 @@ func (s *Server) resolveTransferPath(sid protocol.SessionID, raw string) (string
 	return filepath.Join(resolvedParent, filepath.Base(joined)), nil
 }
 
-// transferRoot returns the directory a relative transfer is confined to. The
-// resolved session config wins over the live cwd, which is only trusted when
-// it is an absolute path. A URI or relative OSC 7 value never becomes a root.
+// transferRoot returns the directory a relative transfer is confined to. It
+// follows the shell's actual kernel cwd when available (so `cd` is honored),
+// then the configured/resolved session directory, then a normalized absolute
+// OSC 7 path. A URI or relative cwd never becomes a root.
 func (s *Server) transferRoot(sid core.SessionID) string {
+	if s.ws != nil {
+		if info, ok := s.ws.Session(sid); ok {
+			if cwd := s.kernelCWD(info.ActivePane); cwd != "" {
+				return cwd
+			}
+		}
+	}
 	if dir := s.workerConfigFor(sid).Dir; dir != "" {
 		return dir
 	}

@@ -47,7 +47,7 @@ type Capture struct {
 	Title     string          `json:"title,omitempty"`
 	CWD       string          `json:"cwd,omitempty"`
 	Cursor    CursorInfo      `json:"cursor"`
-	Modes     vt.Modes        `json:"-"`
+	Modes     vt.Modes        `json:"modes"`
 	Text      string          `json:"text"`
 	Truncated bool            `json:"truncated,omitempty"`
 }

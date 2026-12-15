@@ -9,6 +9,7 @@ import (
 
 	"golang.org/x/text/width"
 
+	"github.com/kiltum/term/internal/policy"
 	"github.com/kiltum/term/internal/protocol"
 )
 
@@ -116,13 +117,14 @@ func (p *picker) render() []byte {
 		if i == p.index {
 			marker = "▶ "
 		}
-		name := s.Name
+		name := policy.SanitizeText(s.Name, 128)
 		if name == "" {
 			name = "-"
 		}
 		stitle, cwd := "", ""
 		if m, ok := p.meta[s.ID]; ok {
-			stitle, cwd = m.Title, m.CWD
+			stitle = policy.SanitizeText(m.Title, 200)
+			cwd = policy.SanitizeText(m.CWD, 300)
 		}
 		line := fmt.Sprintf("%s#%-3d %-18s %-24s %-20s %s", marker, s.ID, name, stitle, cwd, p.status(s))
 		lines = append(lines, line)

@@ -2,12 +2,17 @@ package clientui
 
 import (
 	"log/slog"
+	"slices"
 	"time"
 
 	"github.com/kiltum/term/internal/client"
 	"github.com/kiltum/term/internal/clientipc"
 	"github.com/kiltum/term/internal/protocol"
 )
+
+// attachSwitchTimeout leaves room for a remote ssh password/OTP prompt, which
+// may wait up to five minutes for the user (see internal/remote).
+const attachSwitchTimeout = 6 * time.Minute
 
 // switchRequest asks the window to replace its session. A nil reply is a
 // return to the previous session; a non-nil one answers a client request.
@@ -37,6 +42,7 @@ type windowSession struct {
 	session  protocol.SessionID
 	connect  connectFunc
 	remote   bool
+	target   clientipc.Target
 	readOnly bool
 }
 
@@ -55,6 +61,9 @@ func (m *windowManager) handleAttachRequest(req clientipc.Request) clientipc.Res
 	m.mu.Unlock()
 	for _, st := range states {
 		if st.sourceVisible(req) && st.sourceActive(req.SourcePane) {
+			if st.attachNewWindow.Load() {
+				return clientipc.Response{Status: clientipc.StatusNotMine}
+			}
 			return st.requestSwitch(req)
 		}
 	}
@@ -82,7 +91,7 @@ func (st *clientState) requestSwitch(req clientipc.Request) clientipc.Response {
 		return resp
 	case <-st.done:
 		return clientipc.Response{Status: clientipc.StatusError, Error: "window closed"}
-	case <-time.After(90 * time.Second):
+	case <-time.After(attachSwitchTimeout):
 		return clientipc.Response{Status: clientipc.StatusError, Error: "attach timed out"}
 	}
 }
@@ -195,7 +204,7 @@ func (st *clientState) startSwitch(req switchRequest) {
 		st.failSwitch(req, "window is reconnecting")
 		return
 	}
-	if req.target.Session == st.session && !req.returning {
+	if req.target.Session == st.session && !req.returning && sameCoreTarget(req.target, st.remoteCore, st.remoteTarget) {
 		if req.destroy && !st.deleteSupported {
 			req.respond(clientipc.Response{Status: clientipc.StatusError, Error: "session-delete was not negotiated"})
 			return
@@ -239,6 +248,14 @@ func (st *clientState) startSwitch(req switchRequest) {
 			res.deleteOK = conn.Supports(protocol.FeatureSessionDelete) > 0
 		}
 		select {
+		case <-st.done:
+			if conn != nil {
+				_ = conn.Close()
+			}
+			return
+		default:
+		}
+		select {
 		case st.switchRes <- res:
 			st.invalidate()
 		case <-st.done:
@@ -256,7 +273,7 @@ func (st *clientState) applySwitch(res switchResult) {
 	if !res.req.returning && !st.destroyOnDetach {
 		st.stack = append(st.stack, windowSession{
 			session: st.session, connect: st.connect, remote: st.remoteCore,
-			readOnly: st.readOnlyAttach,
+			target: st.remoteTarget, readOnly: st.readOnlyAttach,
 		})
 	}
 	st.deleteCurrentSession()
@@ -267,6 +284,11 @@ func (st *clientState) applySwitch(res switchResult) {
 	st.connect = res.connect
 	st.session = res.attached.SessionID
 	st.remoteCore = res.req.target.Remote
+	if st.remoteCore {
+		st.remoteTarget = res.req.target
+	} else {
+		st.remoteTarget = clientipc.Target{}
+	}
 	st.setIdentityCore("")
 	if !res.req.target.Remote {
 		st.setIdentityCore(st.localCorePath)
@@ -357,9 +379,30 @@ func (st *clientState) returnToPrevious() {
 	}
 	entry := st.stack[len(st.stack)-1]
 	st.stack = st.stack[:len(st.stack)-1]
+	target := entry.target
+	target.Session = entry.session
+	target.Remote = entry.remote
 	st.startSwitch(switchRequest{
-		target:   clientipc.Target{Session: entry.session, Remote: entry.remote},
+		target:   target,
 		readOnly: entry.readOnly, returning: true,
 		connect: entry.connect,
 	})
+}
+
+// sameCoreTarget reports whether target names the core the window is already
+// attached to. Session ids are local to a core, so the remote host identity
+// must match as well as the numeric id.
+func sameCoreTarget(target clientipc.Target, windowRemote bool, current clientipc.Target) bool {
+	if target.Remote != windowRemote {
+		return false
+	}
+	if !target.Remote {
+		return true
+	}
+	return target.Host == current.Host &&
+		target.Port == current.Port &&
+		target.Term == current.Term &&
+		target.Config == current.Config &&
+		slices.Equal(target.SSHArgs, current.SSHArgs) &&
+		slices.Equal(target.SSHEnv, current.SSHEnv)
 }
