@@ -4,6 +4,16 @@ All notable changes are recorded here. The project follows
 [Semantic Versioning](https://semver.org/): `MAJOR.MINOR.PATCH`, with release
 candidates tagged `-rc.N`.
 
+## [1.1.16] - 2026-12-16
+
+### Fixed
+
+- With `quit-on-last-close = false`, clicking the Dock icon after the core
+  exited with its last session now restarts the core and opens a window.
+- Dock reopen now uses the normal launch attach flow: it attaches a free
+  detached session, shows the session picker when appropriate, or creates a
+  new session instead of always creating one.
+
 ## [1.1.15] - 2026-12-16
 
 ### Fixed

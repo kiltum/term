@@ -58,6 +58,10 @@ type Options struct {
 	// Connect opens one core connection. Nil dials CorePath over the local Unix
 	// socket; a remote attach supplies an SSH-backed stream here.
 	Connect func(protocol.Hello) (*client.Conn, error)
+	// EnsureCore, when set, starts the local core if it has exited while this
+	// GUI process stayed alive for quit-on-last-close = false. It is used by
+	// the Dock reopen path before dialing CorePath again.
+	EnsureCore func() error
 	// ReadOnly attaches as an observer: input and resize are ignored. It needs
 	// an explicit session id.
 	ReadOnly bool
@@ -112,7 +116,8 @@ func Run(opts Options) error {
 		connect: connect, ui: uio, readOnly: opts.ReadOnly, pickerOnLaunch: opts.Picker,
 		remote: opts.Remote, remoteTarget: opts.RemoteTarget,
 		connectTarget: opts.ConnectTarget, corePath: opts.CorePath,
-		done: make(chan struct{}), reloadConfig: opts.ReloadConfig,
+		ensureCore: opts.EnsureCore,
+		done:       make(chan struct{}), reloadConfig: opts.ReloadConfig,
 		keepRunning: uio.KeepRunning,
 	}
 	m.destroyPending.Store(opts.Destroy)
@@ -208,6 +213,7 @@ type windowManager struct {
 	localConnect connectFunc
 	// connectTarget builds connectors for in-window attach targets.
 	connectTarget func(clientipc.Target) (connectFunc, error)
+	ensureCore    func() error
 	// corePath identifies this machine's core in attach requests.
 	corePath string
 	ipc      *clientipc.Server
@@ -473,7 +479,20 @@ func (m *windowManager) reopenWindow() {
 	m.dialing++
 	m.mu.Unlock()
 	go func() {
-		if err := m.open(0, true, ""); err != nil {
+		if m.ensureCore != nil {
+			if err := m.ensureCore(); err != nil {
+				slog.Warn("clientui: reopen core", "err", err)
+				m.mu.Lock()
+				m.dialing--
+				m.maybeDoneLocked()
+				m.mu.Unlock()
+				return
+			}
+		}
+		// Reopening from the Dock behaves like a fresh launch: attach a free
+		// detached session, show the picker when several are available, or
+		// create a new session when none is free.
+		if err := m.openInitial(); err != nil {
 			slog.Warn("clientui: reopen window", "err", err)
 			m.mu.Lock()
 			m.dialing--

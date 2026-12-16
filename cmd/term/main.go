@@ -473,6 +473,15 @@ func main() {
 			}
 			defer stop()
 			runOpts.CorePath = corePath
+			if *execCmd == "" {
+				// With quit-on-last-close = false this process stays alive after
+				// the core exits with its last session; a Dock click must be
+				// able to start a new core.
+				runOpts.EnsureCore = func() error {
+					_, err := launch.EnsureCoreWithTheme(*configPath, *theme)
+					return err
+				}
+			}
 			runOpts.ConnectTarget = func(t clientipc.Target) (clientui.ConnectFunc, error) {
 				if t.Remote {
 					return remoteConnect(remote.Target{
