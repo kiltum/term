@@ -4,6 +4,21 @@ All notable changes are recorded here. The project follows
 [Semantic Versioning](https://semver.org/): `MAJOR.MINOR.PATCH`, with release
 candidates tagged `-rc.N`.
 
+## [1.1.15] - 2026-12-16
+
+### Fixed
+
+- macOS window close no longer deadlocks the AppKit main thread when the
+  window is closing while Gio is delivering events. The close action is now
+  dispatched on the AppKit main queue, preventing Gio from reinitializing a
+  destroyed window while its destroy event is still pending.
+- The core no longer leaks a client write-loop goroutine for every closed
+  control/UI connection.
+
+### Docs
+
+- Added Arch Linux build dependencies to `docs/LINUX.md`.
+
 ## [1.1.14] - 2026-12-15
 
 ### Added

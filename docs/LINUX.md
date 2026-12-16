@@ -26,6 +26,21 @@ sudo apt-get install -y build-essential pkg-config \
   libvulkan-dev libdrm-dev libgbm-dev
 ```
 
+Arch Linux (x86_64, tested with Hyprland):
+
+```sh
+sudo pacman -S --needed base-devel go git pkgconf \
+  libx11 libxcb libxkbcommon libxkbcommon-x11 \
+  wayland libxcursor libxfixes libxi libxrandr libxrender \
+  xcb-util-renderutil mesa libglvnd libdrm \
+  vulkan-headers vulkan-icd-loader
+```
+
+`vulkan-headers` is required even when building the OpenGL fallback: Gio's
+Vulkan backend includes `vulkan/vulkan.h` at compile time. `make tools` installs
+the pinned Go tools (including `nfpm`) into `GOBIN`/`GOPATH/bin`; on Arch no
+separate package is needed for them.
+
 ## Build and run
 
 ```sh

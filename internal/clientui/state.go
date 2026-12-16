@@ -891,9 +891,15 @@ func (st *clientState) requestClose() {
 				return
 			default:
 			}
-			// Let the loop reach its blocking Event call.
+			// Let the loop reach its blocking Event call. The close itself
+			// is dispatched onto the AppKit main queue so Gio cannot consume
+			// Window.Perform inside an active FlushEvents delivery: closing
+			// there leaves a ClosingEvent coalesced ahead of DestroyEvent,
+			// and Window.Event reinitializes a destroyed window instead of
+			// receiving the destroy event, wedging the main thread forever.
 			time.Sleep(5 * time.Millisecond)
-			st.win.Perform(system.ActionClose)
+			win := st.win
+			platform.RunOnMain(func() { win.Perform(system.ActionClose) })
 			select {
 			case <-st.done:
 				return

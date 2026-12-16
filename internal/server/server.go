@@ -531,7 +531,7 @@ func (s *Server) dropConn(c *clientConn) {
 	if s.handedOff.Load() {
 		// The new core owns the workspace and worker descriptors now. Old
 		// deferred detach side effects must not touch adopted workers.
-		_ = c.nc.Close()
+		_ = c.Close()
 		return
 	}
 	s.mu.Lock()
@@ -566,7 +566,7 @@ func (s *Server) dropConn(c *clientConn) {
 			s.resizeAfterDetach(sid, sizes)
 		}
 	}
-	_ = c.nc.Close()
+	_ = c.Close()
 }
 
 // stopDamageIfLastClient turns the pane damage streams off when the session

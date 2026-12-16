@@ -64,3 +64,10 @@ func SetReopenHandler(func()) {}
 
 // SetAppIcon reports ErrUnsupported on platforms without a runtime app icon.
 func SetAppIcon([]byte) error { return ErrUnsupported }
+
+// RunOnMain runs fn directly where there is no AppKit main queue.
+func RunOnMain(fn func()) {
+	if fn != nil {
+		fn()
+	}
+}
