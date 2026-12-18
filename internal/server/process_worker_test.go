@@ -132,6 +132,58 @@ func TestHeadlessClientReceivesPaneContent(t *testing.T) {
 	}
 }
 
+func TestWorkerChildDoesNotInheritWorkerChannel(t *testing.T) {
+	path := shortSocket(t)
+	script := `if [ -e /dev/fd/3 ] || [ -e /proc/self/fd/3 ]; then printf inherited; else printf clean; fi`
+	s, err := Start(Options{
+		Path:        path,
+		CoreVersion: "test",
+		Session:     protocol.WorkerSessionConfig{Name: "/bin/sh", Args: []string{"-c", script}},
+		NewWorker:   NewProcessWorker,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+	c := dialTest(t, path)
+	if err := c.Send(&protocol.CreateSession{Name: "fds", Grid: protocol.GridSize{Cols: 40, Rows: 5}, CellPx: protocol.CellSize{W: 8, H: 16}}); err != nil {
+		t.Fatal(err)
+	}
+	msg, err := c.Read()
+	if err != nil {
+		t.Fatal(err)
+	}
+	att, ok := msg.(*protocol.Attached)
+	if !ok || len(att.PaneIDs) != 1 {
+		t.Fatalf("attached = %+v", msg)
+	}
+	mirror := client.NewMirror(1, 1)
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		if time.Now().After(deadline) {
+			t.Fatal("pane never reported its fd state")
+		}
+		msg, err := c.Read()
+		if err != nil {
+			t.Fatal(err)
+		}
+		switch m := msg.(type) {
+		case *protocol.PaneFull:
+			mirror.ApplyFull(m.Snapshot)
+		case *protocol.PaneDamageUpdate:
+			mirror.ApplyDamage(m.Damage)
+		case *protocol.PaneStateUpdate:
+			mirror.ApplyState(m.State)
+		}
+		if containsText(mirror, "inherited") {
+			t.Fatal("child shell inherited the worker channel descriptor")
+		}
+		if containsText(mirror, "clean") {
+			return
+		}
+	}
+}
+
 func containsText(m *client.Mirror, want string) bool {
 	for y := 0; y < 10; y++ {
 		var got strings.Builder

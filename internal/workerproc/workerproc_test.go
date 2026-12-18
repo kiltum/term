@@ -188,3 +188,40 @@ func TestSendSnapshotIncludesProgramStatus(t *testing.T) {
 		t.Fatalf("second snapshot message = %#v", msgs[1])
 	}
 }
+
+func TestWatchdogFiresAfterSilence(t *testing.T) {
+	stop := make(chan struct{})
+	defer close(stop)
+	var armed atomic.Bool
+	var last atomic.Int64
+	armed.Store(true)
+	last.Store(time.Now().Add(-time.Second).UnixNano())
+	fired := make(chan struct{})
+	go watchdog(stop, &armed, &last, 5*time.Millisecond, 20*time.Millisecond, func() { close(fired) })
+	select {
+	case <-fired:
+	case <-time.After(time.Second):
+		t.Fatal("watchdog did not fire after core silence")
+	}
+}
+
+func TestWatchdogWaitsForArm(t *testing.T) {
+	stop := make(chan struct{})
+	var armed atomic.Bool
+	var last atomic.Int64
+	last.Store(time.Now().Add(-time.Second).UnixNano())
+	done := make(chan struct{})
+	go func() {
+		watchdog(stop, &armed, &last, 5*time.Millisecond, 20*time.Millisecond, func() {
+			t.Error("watchdog fired before pings were observed")
+		})
+		close(done)
+	}()
+	time.Sleep(50 * time.Millisecond)
+	close(stop)
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("watchdog did not stop")
+	}
+}

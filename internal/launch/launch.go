@@ -18,6 +18,7 @@ import (
 	"github.com/kiltum/term/internal/client"
 	"github.com/kiltum/term/internal/protocol"
 	"github.com/kiltum/term/internal/transport"
+	"github.com/kiltum/term/internal/version"
 )
 
 // EnsureCore returns the core socket path, starting a detached __core process
@@ -195,15 +196,18 @@ func openCoreLog() *os.File {
 	return f
 }
 
-// maybeUpgradeCore replaces a running older core with this binary through the
-// graceful handoff. It is best-effort: on any failure the running core stays
-// and clients use its older protocol baseline.
+// maybeUpgradeCore replaces a running core with this binary through the
+// graceful handoff. The trigger is the core's build identity (not only the
+// protocol minor): patch releases keep the same wire minor, but still need to
+// migrate long-lived sessions so old binaries and workers do not linger. It is
+// best-effort: on any failure the running core stays and clients use its older
+// protocol baseline.
 func maybeUpgradeCore(path, configPath, theme string) {
 	ok, err := coreHello(path)
 	if err != nil {
 		return
 	}
-	if ok.Minor >= protocol.MinorVersion {
+	if !coreNeedsUpgrade(ok) {
 		return
 	}
 	if !advertises(ok.Features, protocol.FeatureCoreHandoff) {
@@ -237,15 +241,52 @@ func maybeUpgradeCore(path, configPath, theme string) {
 	}
 	_ = cmd.Process.Release()
 
+	target := version.BuildIdentity()
 	deadline := time.Now().Add(10 * time.Second)
 	for time.Now().Before(deadline) {
-		if next, err := coreHello(path); err == nil && next.Minor >= protocol.MinorVersion {
+		if next, err := coreHello(path); err == nil && next.CoreVersion == target {
 			slog.Info("term: core upgraded", "from", ok.CoreVersion, "to", next.CoreVersion)
 			return
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
 	slog.Warn("term: core upgrade did not finish; continuing on the running core", "core", ok.CoreVersion)
+}
+
+// coreNeedsUpgrade reports whether the running core should hand off to this
+// binary. A newer protocol minor always wins; otherwise release versions are
+// compared numerically so patch updates take over without downgrading a newer
+// core. Same-version legacy cores (without a build suffix) are replaced once
+// by a stamped build; two stamped builds of the same release are not swapped
+// back and forth.
+func coreNeedsUpgrade(ok *protocol.HelloOK) bool {
+	if ok == nil || ok.CoreVersion == version.BuildIdentity() {
+		return false
+	}
+	if ok.Minor < protocol.MinorVersion {
+		return true
+	}
+	if ok.Minor > protocol.MinorVersion {
+		return false
+	}
+	cur := version.Terminal()
+	coreBase, coreHasBuild := splitBuildIdentity(ok.CoreVersion)
+	if cmp, parsed := version.CompareRelease(cur, coreBase); parsed {
+		if cmp != 0 {
+			return cmp > 0
+		}
+		return !coreHasBuild && version.Commit != ""
+	}
+	return true
+}
+
+// splitBuildIdentity strips the build metadata after '+' and reports whether
+// it was present.
+func splitBuildIdentity(s string) (base string, hasBuild bool) {
+	if i := strings.IndexByte(s, '+'); i >= 0 {
+		return s[:i], true
+	}
+	return s, false
 }
 
 // coreHello performs the protocol handshake without attaching to a session.

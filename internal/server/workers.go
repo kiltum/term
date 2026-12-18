@@ -112,13 +112,14 @@ func (s *Server) startWorker(sid core.SessionID, pane core.PaneID, grid protocol
 	s.workerWG.Add(1)
 	s.mu.Unlock()
 	init := &protocol.WorkerInit{
-		Major:  protocol.MajorVersion,
-		Minor:  protocol.MinorVersion,
-		Limits: protocol.DefaultLimits(),
-		PaneID: protocol.PaneID(pane),
-		Config: cfg,
-		Grid:   grid,
-		CellPx: cell,
+		Major:    protocol.MajorVersion,
+		Minor:    protocol.MinorVersion,
+		Features: coreFeatures(),
+		Limits:   protocol.DefaultLimits(),
+		PaneID:   protocol.PaneID(pane),
+		Config:   cfg,
+		Grid:     grid,
+		CellPx:   cell,
 	}
 	if err := worker.Send(init); err != nil {
 		// The readWorker goroutine that owns the Done() defer never started,
@@ -210,6 +211,11 @@ func (s *Server) readWorker(slot *workerSlot) {
 		}
 		switch m := msg.(type) {
 		case *protocol.WorkerReady:
+			if m.Major != 0 && m.Major != protocol.MajorVersion {
+				slog.Warn("worker protocol major mismatch", "pane", slot.pane, "worker_major", m.Major, "core_major", protocol.MajorVersion)
+				s.paneCrashed(slot.pane, "worker protocol mismatch")
+				return
+			}
 			slot.setFeatures(m.Features)
 			s.mu.Lock()
 			slot.pid.Store(int64(m.PID))

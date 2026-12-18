@@ -89,7 +89,7 @@ func coreOptions(configPath, theme, execCmd string, args []string) (server.Optio
 	sess := cfg.SessionSettings()
 	prog, progArgs := shellCommand(execCmd, args, sess.Shell)
 	opts := server.Options{
-		CoreVersion: version.Terminal(),
+		CoreVersion: version.BuildIdentity(),
 		Session: protocol.WorkerSessionConfig{
 			Name:       prog,
 			Args:       progArgs,

@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/kiltum/term/internal/protocol"
+	"github.com/kiltum/term/internal/version"
 )
 
 func TestAdvertises(t *testing.T) {
@@ -69,5 +70,33 @@ func TestCoreAlive(t *testing.T) {
 	}
 	if coreAlive(filepath.Join(dir, "missing.sock")) {
 		t.Fatal("missing socket should not be alive")
+	}
+}
+
+func TestCoreNeedsUpgrade(t *testing.T) {
+	oldVersion, oldCommit := version.Version, version.Commit
+	t.Cleanup(func() { version.Version, version.Commit = oldVersion, oldCommit })
+	version.Version, version.Commit = "v1.1.17", "abcdef123456"
+
+	hello := func(versionString string, minor uint16) *protocol.HelloOK {
+		return &protocol.HelloOK{CoreVersion: versionString, Minor: minor}
+	}
+	tests := []struct {
+		name string
+		ok   *protocol.HelloOK
+		want bool
+	}{
+		{"same build", hello(version.BuildIdentity(), protocol.MinorVersion), false},
+		{"older patch core", hello("1.1.12", protocol.MinorVersion), true},
+		{"newer core", hello("1.1.18+123456789abc", protocol.MinorVersion), false},
+		{"legacy same release", hello("1.1.17", protocol.MinorVersion), true},
+		{"other stamped build of same release", hello("1.1.17+999999999999", protocol.MinorVersion), false},
+		{"older protocol minor", hello("1.1.17", protocol.MinorVersion-1), true},
+		{"newer protocol minor", hello("1.1.12", protocol.MinorVersion+1), false},
+	}
+	for _, tc := range tests {
+		if got := coreNeedsUpgrade(tc.ok); got != tc.want {
+			t.Errorf("%s: coreNeedsUpgrade = %v, want %v", tc.name, got, tc.want)
+		}
 	}
 }

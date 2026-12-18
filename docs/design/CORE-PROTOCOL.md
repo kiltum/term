@@ -36,8 +36,16 @@ background images, keybindings or UI policy.
 
 - A socketpair or a pair of pipes created at spawn and passed as inherited file
   descriptors. Workers have no filesystem endpoint and do not listen.
-- Worker exits when its channel closes or core reaps it. Stage 1 does not
-  support adopting a worker after a core crash.
+- The worker channel is the lifetime authority: workers exit when it closes or
+  the core reaps them. Parent PID is not used because adopted workers are
+  reparented to launchd during a core handoff ([ADR 0024](../adr/0024-cross-version-core-worker-gui.md)).
+  Socketpair descriptors and the inherited worker fd 3 are close-on-exec so
+  shell children cannot leak the channel.
+- The worker message set shipped in v1.1.0 is the frozen baseline. New worker
+  messages and fields are feature-gated through `WORKER_INIT.features` and
+  `WORKER_READY.features`; old cores and old workers both remain valid peers.
+  A new worker arms a liveness watchdog on the first `WORKER_PING` so a lost
+  core cannot leave an orphan spinning after the channel reader is wedged.
 
 ## 2. Framing
 
@@ -167,7 +175,7 @@ change gets a new name or a new major.
 | `program-status` | both | 1.2 (implemented) | OSC 7501 `PANE_PROGRAM`/`SESSION_PROGRAM_LIST` full-state messages and aggregates |
 | `session-delete` | both | 1.3 (implemented) | `DELETE_SESSION` force-removes a session and kills every pane process, regardless of controller/observer attachments. The requester receives `SESSION_CLOSED`; attached clients are detached and close. Picker recovery path for a wedged session; destructive and never reachable from terminal output |
 | `shared-session` | both | 1.4 (implemented) | `ATTACH` modes 2 (input only) and 3 (interactive), multiple input-capable or resize-capable clients per session, per-client view, smallest-grid geometry (ADR 0021). Old clients keep modes 0/1 and the one-controller behavior |
-| `core-handoff` | both | 1.4 (implemented) | `HANDOFF`, `HANDOFF_REQUEST`, `HANDOFF_STATE`, `HANDOFF_ACK`/`HANDOFF_ABORT`; worker `WORKER_QUIESCE`/`QUIESCED`/`ADOPT`/`ADOPTED`/`RESUME`/`PING`/`PONG` (ADR 0020) |
+| `core-handoff` | both | 1.4 (implemented) | `HANDOFF`, `HANDOFF_REQUEST`, `HANDOFF_STATE`, `HANDOFF_ACK`/`HANDOFF_ABORT`; worker `WORKER_QUIESCE`/`QUIESCED`/`ADOPT`/`ADOPTED`/`RESUME`/`PING`/`PONG` (ADRs 0020 and 0024). The v1 `HANDOFF_STATE` JSON blob is frozen; new fields, such as `worker_pids` added in 1.1.14, are optional and old/new cores tolerate their absence |
 | `file-transfer` | both | 1.4 (implemented) | `FILE_PUT`/`FILE_GET`/`FILE_BEGIN`/`FILE_DATA`/`FILE_ACK` on a transfer-only attachment (ADR 0022) |
 | `presentation-defaults` | core → client | planned | optional base palette/cursor/font-size defaults for clients with no local config |
 | `agent-status` | core → client | reserved | unused placeholder from the 1.0 baseline; superseded by `program-status`, kept so the baseline event kind stays stable |

@@ -26,6 +26,11 @@ func Run(rw io.ReadWriter) error {
 	if c, ok := rw.(io.Closer); ok {
 		defer func() { _ = c.Close() }()
 	}
+	if f, ok := rw.(*os.File); ok {
+		// The worker channel is inherited as fd 3; it must not leak into the
+		// shell child or its descendants.
+		syscall.CloseOnExec(int(f.Fd()))
+	}
 	r := protocol.NewReader(rw, protocol.DefaultLimits())
 	first, err := r.ReadMessage()
 	if err != nil {
@@ -89,6 +94,10 @@ func Run(rw io.ReadWriter) error {
 		pauseAck   = make(chan struct{})
 		resumeCh   = make(chan uint64, 1)
 		stopOnce   sync.Once
+		// Liveness is armed by the first WORKER_PING. Cores before v1.1.0
+		// do not send pings, so their workers stay on the channel-EOF path.
+		heartbeatArmed atomic.Bool
+		lastCoreMsg    atomic.Int64
 	)
 	var parkedGen uint64
 	gen.Store(1)
@@ -100,6 +109,15 @@ func Run(rw io.ReadWriter) error {
 			p.Close()
 		})
 	}
+
+	// Watchdog: the channel is the worker's lifeline, but a wedged reader must
+	// not leave an orphan burning CPU after its core disappears. Once the core
+	// has demonstrated heartbeat support, exit if it goes silent too long.
+	go watchdog(stop, &heartbeatArmed, &lastCoreMsg, workerWatchdogInterval, workerWatchdogTimeout, func() {
+		slog.Warn("worker: core heartbeat lost; exiting", "pane", init.PaneID)
+		stopWorker()
+		os.Exit(0)
+	})
 
 	// Input writer: a child that stops reading its PTY must not block resize,
 	// snapshot or shutdown commands on the core channel. Input waits in a
@@ -148,6 +166,10 @@ func Run(rw io.ReadWriter) error {
 				}
 				stopWorker()
 				return
+			}
+			lastCoreMsg.Store(time.Now().UnixNano())
+			if _, ok := msg.(*protocol.WorkerPing); ok {
+				heartbeatArmed.Store(true)
 			}
 			switch m := msg.(type) {
 			case *protocol.WorkerInput:
@@ -360,6 +382,33 @@ func Run(rw io.ReadWriter) error {
 				stopWorker()
 				return err
 			}
+		}
+	}
+}
+
+const (
+	workerWatchdogInterval = 5 * time.Second
+	workerWatchdogTimeout  = 60 * time.Second
+)
+
+// watchdog exits a worker whose core stopped answering after pings were
+// observed. It is a backstop for a reader stuck in a syscall loop; the normal
+// path is still the worker channel closing (EOF).
+func watchdog(stop <-chan struct{}, armed *atomic.Bool, last *atomic.Int64, interval, timeout time.Duration, onStale func()) {
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-stop:
+			return
+		case <-ticker.C:
+		}
+		if !armed.Load() {
+			continue
+		}
+		if at := last.Load(); at != 0 && time.Since(time.Unix(0, at)) > timeout {
+			onStale()
+			return
 		}
 	}
 }

@@ -4,6 +4,29 @@ All notable changes are recorded here. The project follows
 [Semantic Versioning](https://semver.org/): `MAJOR.MINOR.PATCH`, with release
 candidates tagged `-rc.N`.
 
+## [1.1.18] - 2026-12-18
+
+### Changed
+
+- Core updates now trigger on build identity as well as protocol minor, so
+  patch releases hand off the running core instead of leaving old cores and
+  workers behind. Handoff v1 remains compatible with older cores; missing
+  worker PIDs from pre-1.1.14 cores are accepted.
+- The v1.1.0 worker message set is documented as the frozen baseline. New
+  workers advertise/accept feature negotiation and validate the worker
+  protocol major.
+
+### Fixed
+
+- Worker channel descriptors no longer leak into shell children or their
+  descendants.
+- New workers arm a liveness watchdog after the first core heartbeat and exit
+  if the core goes silent, preventing orphan workers from spinning after a
+  lost core.
+- `term-hang-report.sh` now records sample failures instead of aborting,
+  waits for late Go stack dumps, collects per-thread snapshots, verifies the
+  destination directory, and falls back across archive formats and locations.
+
 ## [1.1.17] - 2026-12-18
 
 ### Fixed

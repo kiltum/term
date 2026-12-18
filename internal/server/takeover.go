@@ -221,8 +221,12 @@ func Takeover(path string, opts Options) (*Server, error) {
 		closeFDs(fds)
 		return nil, fmt.Errorf("takeover: %d descriptors for %d workers", len(fds), len(blob.WorkerPanes))
 	}
-	if len(blob.WorkerPIDs) != len(blob.WorkerPanes) {
-		reason := "old core did not report worker pids; restart when its sessions end"
+	// WorkerPIDs is optional: cores before v1.1.14 did not include it. Missing
+	// PIDs only mean the new core cannot group-kill a wedged worker fallback;
+	// the worker itself still kills its PTY child on WORKER_SHUTDOWN or channel
+	// close. Reject only a malformed partial list.
+	if len(blob.WorkerPIDs) != 0 && len(blob.WorkerPIDs) != len(blob.WorkerPanes) {
+		reason := "old core reported a partial worker pid list"
 		_ = w.WriteMessage(&protocol.HandoffAbort{Reason: reason})
 		closeFDs(fds)
 		return nil, errors.New("takeover: " + reason)

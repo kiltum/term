@@ -61,3 +61,43 @@ func TestTerminal(t *testing.T) {
 		}
 	}
 }
+
+func TestBuildIdentity(t *testing.T) {
+	oldVersion, oldCommit := Version, Commit
+	t.Cleanup(func() { Version, Commit = oldVersion, oldCommit })
+
+	Version, Commit = "v1.2.3", "0123456789abcdef"
+	if got, want := BuildIdentity(), "1.2.3+0123456789ab"; got != want {
+		t.Fatalf("BuildIdentity() = %q, want %q", got, want)
+	}
+	Version, Commit = "v1.2.3-dirty", "abc1234"
+	if got, want := BuildIdentity(), "1.2.3-dirty+abc1234"; got != want {
+		t.Fatalf("dirty BuildIdentity() = %q, want %q", got, want)
+	}
+	Version, Commit = "", ""
+	if got := BuildIdentity(); got != "0.0.0-dev" {
+		t.Fatalf("default BuildIdentity() = %q", got)
+	}
+}
+
+func TestCompareRelease(t *testing.T) {
+	tests := []struct {
+		a, b string
+		want int
+	}{
+		{"1.1.12", "1.1.17+abc", -1},
+		{"1.1.17+abc", "1.1.12", 1},
+		{"v1.2.0", "1.2.0+deadbeef", 0},
+		{"1.2.0-rc.1", "1.2.0", 0},
+		{"1.2", "1.2.0", 0},
+	}
+	for _, tc := range tests {
+		got, ok := CompareRelease(tc.a, tc.b)
+		if !ok || got != tc.want {
+			t.Errorf("CompareRelease(%q, %q) = %d, %v; want %d, true", tc.a, tc.b, got, ok, tc.want)
+		}
+	}
+	if _, ok := CompareRelease("dev", "1.1.12"); ok {
+		t.Fatal("non-numeric version parsed")
+	}
+}

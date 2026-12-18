@@ -26,6 +26,10 @@ func NewProcessWorker(protocol.PaneID, protocol.GridSize, protocol.CellSize, pro
 	if err != nil {
 		return nil, fmt.Errorf("server: worker socketpair: %w", err)
 	}
+	// ExtraFiles duplicates the child descriptor onto fd 3; the originals must
+	// not leak into the worker or into shells spawned by it.
+	unix.CloseOnExec(fds[0])
+	unix.CloseOnExec(fds[1])
 	parentFile := os.NewFile(uintptr(fds[0]), "worker-parent")
 	child := os.NewFile(uintptr(fds[1]), "worker-child")
 	if parentFile == nil || child == nil {

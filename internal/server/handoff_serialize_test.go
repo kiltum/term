@@ -251,3 +251,62 @@ func TestStartAdoptedPartialFailureClosesWorkers(t *testing.T) {
 		t.Fatal("the adopted worker descriptor was not closed after a partial failure")
 	}
 }
+
+// TestStartAdoptedWithoutWorkerPIDs covers handoff from cores before v1.1.14:
+// the optional worker_pids list is absent, so adopted slots carry pid 0 and
+// still shut down through the channel.
+func TestStartAdoptedWithoutWorkerPIDs(t *testing.T) {
+	pair, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_STREAM, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	adoptedFile := os.NewFile(uintptr(pair[0]), "adopted-worker")
+	peerFile := os.NewFile(uintptr(pair[1]), "peer-worker")
+	peer, err := net.FileConn(peerFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = peerFile.Close()
+	defer func() { _ = peer.Close() }()
+
+	workerDone := make(chan struct{})
+	go func() {
+		defer close(workerDone)
+		r := protocol.NewReader(peer, protocol.DefaultLimits())
+		w := protocol.NewWriter(peer, protocol.DefaultLimits())
+		for {
+			msg, rerr := r.ReadMessage()
+			if rerr != nil {
+				return
+			}
+			switch msg.(type) {
+			case *protocol.WorkerAdopt:
+				_ = w.WriteMessage(&protocol.WorkerAdopted{Generation: 5, PaneID: 1})
+			case *protocol.WorkerShutdown:
+				_ = peer.Close()
+				return
+			}
+		}
+	}()
+
+	s, err := StartAdopted(Options{}, Adopted{
+		State:            core.HandoffState{Version: core.HandoffVersion},
+		WorkerGeneration: 5,
+		Workers:          map[core.PaneID]*os.File{1: adoptedFile},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	slot := s.workers[core.PaneID(1)]
+	if slot == nil || slot.pid.Load() != 0 {
+		t.Fatalf("adopted slot = %+v, want pid 0", slot)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-workerDone:
+	case <-time.After(3 * time.Second):
+		t.Fatal("adopted worker channel did not close")
+	}
+}
