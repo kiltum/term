@@ -4,6 +4,16 @@ All notable changes are recorded here. The project follows
 [Semantic Versioning](https://semver.org/): `MAJOR.MINOR.PATCH`, with release
 candidates tagged `-rc.N`.
 
+## [1.1.17] - 2026-12-18
+
+### Fixed
+
+- Cursor movement (`BS`, `CUB`, `CUF`) now crosses soft-wrapped row boundaries
+  in full-screen autowrap mode. After unterminated output leaves the prompt
+  mid-line, recalling and editing a wrapped command keeps the cursor on the
+  logical input line instead of stopping at the left border or moving over
+  empty cells.
+
 ## [1.1.16] - 2026-12-16
 
 ### Fixed

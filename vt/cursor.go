@@ -102,8 +102,18 @@ func (s *Screen) restoreCursor() {
 
 // --- tabs -----------------------------------------------------------------
 
+// softWrapCursor reports whether cursor movement may cross a soft-wrapped row
+// boundary. Full-screen autowrap keeps ordinary line editing on the logical
+// line when a prompt starts mid-line and the shell assumes column zero.
+func (s *Screen) softWrapCursor() bool {
+	return !s.usingAlt && s.modes.AutoWrap && !s.modes.ReverseWrap &&
+		s.top == 0 && s.bottom == s.rows-1 &&
+		s.left == 0 && s.right == s.cols-1
+}
+
 // backspace moves left, optionally wrapping to the previous line's right
-// margin when reverse wraparound (mode 45) and autowrap are enabled.
+// margin when reverse wraparound (mode 45) and autowrap are enabled, or onto a
+// soft-wrapped previous row.
 func (s *Screen) backspace() {
 	s.pending.valid = false
 	suppress := s.suppressRevWrap
@@ -131,7 +141,15 @@ func (s *Screen) backspace() {
 		s.markRow(s.cursor.y)
 		return
 	}
-	if !s.modes.ReverseWrap || !s.modes.AutoWrap || suppress {
+	if !s.modes.AutoWrap || suppress {
+		return
+	}
+	if !s.modes.ReverseWrap {
+		if s.softWrapCursor() && s.cursor.y > 0 && s.grid().lines[s.cursor.y-1].Wrapped {
+			s.cursor.y--
+			s.cursor.x = s.right
+			s.markRow(s.cursor.y)
+		}
 		return
 	}
 	if s.cursor.y == s.top {
@@ -183,6 +201,78 @@ func (s *Screen) moveBack(n int) {
 	for i := 0; i < n; i++ {
 		s.backspace()
 	}
+}
+
+// moveBackSoft moves left n columns, crossing a soft-wrapped row boundary
+// onto the previous row's right margin. Without a wrapped boundary it clamps
+// at the left edge like CUB.
+func (s *Screen) moveBackSoft(n int) {
+	if n < 1 {
+		return
+	}
+	if limit := s.cols * s.rows; n > limit {
+		n = limit
+	}
+	s.pending.valid = false
+	s.suppressRevWrap = false
+	s.cursor.pendingWrap = false
+	oldY := s.cursor.y
+	x, y := s.cursor.x, s.cursor.y
+	g := s.grid()
+	for n > 0 {
+		if x > s.left {
+			step := min(n, x-s.left)
+			x -= step
+			n -= step
+			continue
+		}
+		if y > 0 && g.lines[y-1].Wrapped {
+			y--
+			x = s.right
+			n--
+			continue
+		}
+		break
+	}
+	s.cursor.x, s.cursor.y = x, y
+	s.markRow(oldY)
+	s.markRow(y)
+}
+
+// moveForwardSoft moves right n columns, crossing a soft-wrapped row boundary
+// onto the next row's left margin. Without a wrapped boundary it clamps at the
+// right edge like CUF.
+func (s *Screen) moveForwardSoft(n int) {
+	if n < 1 {
+		return
+	}
+	if limit := s.cols * s.rows; n > limit {
+		n = limit
+	}
+	s.pending.valid = false
+	s.suppressRevWrap = false
+	s.cursor.pendingWrap = false
+	oldY := s.cursor.y
+	x, y := s.cursor.x, s.cursor.y
+	g := s.grid()
+	for n > 0 {
+		if x < s.right {
+			step := min(n, s.right-x)
+			x += step
+			n -= step
+			continue
+		}
+		if y < s.rows-1 && g.lines[y].Wrapped {
+			y++
+			x = s.left
+			n--
+			continue
+		}
+		break
+	}
+	s.cursor.x, s.cursor.y = x, y
+	s.markRow(oldY)
+	s.markRow(y)
 }
 
 func (s *Screen) tabForward(n int) {

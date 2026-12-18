@@ -20,7 +20,7 @@ Status legend:
 | ID | Seq | Name | Notes | Status |
 |---|---|---|---|---|
 | C0-BEL | `0x07` | BEL | Bell/notification hook; rate-limited | v1 |
-| C0-BS | `0x08` | BS | Move left, no erase, respect margins | v1 |
+| C0-BS | `0x08` | BS | Move left, no erase, respect margins; crosses soft-wrapped rows | v1 |
 | C0-HT | `0x09` | HT | Advance to next tab stop | v1 |
 | C0-LF | `0x0A` | LF | Line feed; scroll at bottom margin | v1 |
 | C0-VT | `0x0B` | VT | Treated as LF | v1 |
@@ -64,8 +64,8 @@ Status legend:
 |---|---|---|---|---|
 | CSI-CUU | `CSI Ps A` | CUU | Cursor up, clamp at margin | v1 |
 | CSI-CUD | `CSI Ps B` | CUD | Cursor down | v1 |
-| CSI-CUF | `CSI Ps C` | CUF | Cursor forward | v1 |
-| CSI-CUB | `CSI Ps D` | CUB | Cursor back | v1 |
+| CSI-CUF | `CSI Ps C` | CUF | Cursor forward; crosses soft-wrapped rows | v1 |
+| CSI-CUB | `CSI Ps D` | CUB | Cursor back; crosses soft-wrapped rows | v1 |
 | CSI-CNL | `CSI Ps E` | CNL | Next line | v1 |
 | CSI-CPL | `CSI Ps F` | CPL | Previous line | v1 |
 | CSI-CHA | `CSI Ps G` | CHA | Absolute column | v1 |

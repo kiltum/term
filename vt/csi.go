@@ -113,12 +113,20 @@ func (s *Screen) csiANSI(params [][]int, final byte) {
 	case 'B': // CUD
 		s.csiMoveY(csiCount(params))
 	case 'C': // CUF
-		s.csiMoveX(csiCount(params))
+		n := csiCount(params)
+		if s.softWrapCursor() {
+			s.moveForwardSoft(n)
+		} else {
+			s.csiMoveX(n)
+		}
 	case 'D': // CUB
 		n := csiCount(params)
-		if s.modes.ReverseWrap && s.modes.AutoWrap {
+		switch {
+		case s.modes.ReverseWrap && s.modes.AutoWrap:
 			s.moveBack(n)
-		} else {
+		case s.softWrapCursor():
+			s.moveBackSoft(n)
+		default:
 			s.csiMoveX(-n)
 		}
 	case 'E': // CNL

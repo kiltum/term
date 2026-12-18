@@ -42,6 +42,82 @@ func TestNoAutoWrap(t *testing.T) {
 	}
 }
 
+func TestCursorMovementAcrossSoftWrappedRows(t *testing.T) {
+	const cols = 30
+	tm := newTerm(cols, 3)
+	// Prompt starts mid-line after unterminated output; the recalled command
+	// wraps at the right edge.
+	tm.write("1234567890$ ")
+	tm.write("printf '1234567890'")
+	if !tm.s.RowWrapped(0) {
+		t.Fatal("setup: row 0 did not wrap")
+	}
+	if c := tm.s.Cursor(); c.X != 1 || c.Y != 1 {
+		t.Fatalf("setup cursor = %+v, want x=1 y=1", c)
+	}
+
+	// CUB 19 and CUF 19 follow the logical line across the soft wrap.
+	tm.write("\x1b[19D")
+	if c := tm.s.Cursor(); c.X != 12 || c.Y != 0 {
+		t.Fatalf("CUB across wrap = %+v, want x=12 y=0", c)
+	}
+	tm.write("\x1b[19C")
+	if c := tm.s.Cursor(); c.X != 1 || c.Y != 1 {
+		t.Fatalf("CUF across wrap = %+v, want x=1 y=1", c)
+	}
+
+	// BS crosses the same boundary one cell at a time.
+	tm.write("\x08")
+	if c := tm.s.Cursor(); c.X != 0 || c.Y != 1 {
+		t.Fatalf("BS within row = %+v, want x=0 y=1", c)
+	}
+	tm.write("\x08")
+	if c := tm.s.Cursor(); c.X != cols-1 || c.Y != 0 {
+		t.Fatalf("BS across wrap = %+v, want x=%d y=0", c, cols-1)
+	}
+	tm.write("\x1b[1C")
+	if c := tm.s.Cursor(); c.X != 0 || c.Y != 1 {
+		t.Fatalf("CUF across wrap from last column = %+v, want x=0 y=1", c)
+	}
+	tm.write("\x1b[1D")
+	if c := tm.s.Cursor(); c.X != cols-1 || c.Y != 0 {
+		t.Fatalf("CUB across wrap from first column = %+v, want x=%d y=0", c, cols-1)
+	}
+
+	// The same movement spans several soft-wrapped rows.
+	tm = newTerm(10, 4)
+	tm.write(strings.Repeat("x", 35))
+	tm.write("\x1b[40D")
+	if c := tm.s.Cursor(); c.X != 0 || c.Y != 0 {
+		t.Fatalf("CUB across several wraps = %+v, want x=0 y=0", c)
+	}
+	tm.write("\x1b[35C")
+	if c := tm.s.Cursor(); c.X != 5 || c.Y != 3 {
+		t.Fatalf("CUF across several wraps = %+v, want x=5 y=3", c)
+	}
+}
+
+func TestCursorMovementStopsAtNonWrappedRows(t *testing.T) {
+	tm := newTerm(10, 3)
+	tm.write("abc\r\ndef")
+	tm.write("\x1b[1;1H\x08")
+	if c := tm.s.Cursor(); c.X != 0 || c.Y != 0 {
+		t.Fatalf("BS at unwrapped top row = %+v, want x=0 y=0", c)
+	}
+	tm.write("\x1b[9C")
+	if c := tm.s.Cursor(); c.X != 9 || c.Y != 0 {
+		t.Fatalf("CUF at unwrapped row end = %+v, want x=9 y=0", c)
+	}
+	tm.write("\x1b[2;1H\x1b[5D")
+	if c := tm.s.Cursor(); c.X != 0 || c.Y != 1 {
+		t.Fatalf("CUB at unwrapped row start = %+v, want x=0 y=1", c)
+	}
+	tm.write("\x08")
+	if c := tm.s.Cursor(); c.X != 0 || c.Y != 1 {
+		t.Fatalf("BS at unwrapped row start = %+v, want x=0 y=1", c)
+	}
+}
+
 func TestWideCharacter(t *testing.T) {
 	tm := newTerm(10, 2)
 	tm.write("界")
