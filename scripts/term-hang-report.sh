@@ -9,7 +9,7 @@
 # "diag" in `term -version`; a release package is left untouched. Native samples
 # are collected for the GUI, core and worker processes.
 
-set -eu
+set -u
 
 usage() {
 	cat <<'EOF'
@@ -32,11 +32,18 @@ esac
 
 uname_s=$(uname -s)
 host=$(hostname -s 2>/dev/null || hostname 2>/dev/null || echo host)
+home=${HOME:-}
 stamp=$(date -u '+%Y%m%d-%H%M%S')
-work=$(mktemp -d "${TMPDIR:-/tmp}/term-hang.XXXXXX")
+work=$(mktemp -d "${TMPDIR:-/tmp}/term-hang.XXXXXX") || {
+	echo "term-hang-report: could not create a temporary directory" >&2
+	exit 1
+}
 trap 'rm -rf "$work"' EXIT HUP INT TERM
 report="$work/term-hang-report"
-mkdir -p "$report"
+mkdir -p "$report" || {
+	echo "term-hang-report: could not create $report" >&2
+	exit 1
+}
 
 pids=""
 if [ "$#" -gt 0 ]; then
@@ -102,7 +109,6 @@ is_diag() {
 	esac
 }
 
-
 # --- system and process state ---------------------------------------------
 
 {
@@ -129,6 +135,13 @@ is_diag() {
 		ps -p "$pid" -ww -o pid=,ppid=,pcpu=,pmem=,rss=,etime=,stat=,args= 2>/dev/null || echo "$pid (gone)"
 	done
 } >"$report/processes.txt"
+
+# Per-thread CPU/state snapshot. Useful when native sampling is unavailable.
+if [ "$uname_s" = Darwin ]; then
+	for pid in $pids; do
+		ps -M -p "$pid" -ww >"$report/threads-$pid.txt" 2>/dev/null || rm -f "$report/threads-$pid.txt" 2>/dev/null || true
+	done
+fi
 
 # One version line per distinct binary.
 : >"$report/versions.txt"
@@ -157,7 +170,6 @@ for pid in $pids; do
 		skipped="$skipped $pid"
 	fi
 done
-[ -n "$signalled" ] && sleep 1
 
 tmp_candidates() {
 	# The app writes to its os.TempDir(). Prefer the process's own TMPDIR,
@@ -168,33 +180,71 @@ tmp_candidates() {
 	done | awk '!seen[$0]++'
 }
 
-for pid in $signalled; do
-	found=""
-	for dir in $(tmp_candidates "$pid"); do
-		file="$dir/term-stack-$pid.txt"
-		if [ -f "$file" ]; then
-			cp "$file" "$report/stack-$pid.txt"
-			found="$file"
-			break
-		fi
+if [ -n "$signalled" ]; then
+	echo "term-hang-report: waiting for Go stack dumps (up to 30s)..." >&2
+	remaining="$signalled"
+	waited=0
+	while [ "$waited" -lt 30 ]; do
+		still=""
+		for pid in $remaining; do
+			found=""
+			for dir in $(tmp_candidates "$pid"); do
+				file="$dir/term-stack-$pid.txt"
+				if [ -f "$file" ]; then
+					if ! cp "$file" "$report/stack-$pid.txt" 2>/dev/null; then
+						echo "pid $pid: could not copy $file" >>"$report/notes.txt"
+					fi
+					found=1
+					break
+				fi
+			done
+			[ -n "$found" ] || still="$still $pid"
+		done
+		remaining="$still"
+		[ -n "$remaining" ] || break
+		sleep 1
+		waited=$((waited + 1))
 	done
-	if [ -z "$found" ]; then
-		echo "pid $pid: SIGUSR1 handled but no term-stack-$pid.txt was found" >>"$report/notes.txt"
-	fi
-done
+	for pid in $remaining; do
+		echo "pid $pid: SIGUSR1 sent but no term-stack-$pid.txt was found after ${waited}s" >>"$report/notes.txt"
+	done
+fi
 for pid in $skipped; do
 	echo "pid $pid: not a diagnostic build (no 'diag' in -version); no Go stack dump" >>"$report/notes.txt"
 done
 
 # --- native samples and system reports ------------------------------------
 
+# Run sample in a subshell so a crashed sample(1) cannot abort collection and
+# its shell diagnostic is recorded in the log instead of scaring the tester.
+try_sample() {
+	ts_pid=$1
+	ts_file=$2
+	ts_log=$3
+	shift 3
+	rm -f "$ts_file" "$ts_log" 2>/dev/null || true
+	if (if sample "$ts_pid" 3 "$@" -file "$ts_file" >"$ts_log" 2>&1; then ts_rc=0; else ts_rc=$?; fi
+		printf 'sample exit status: %s\n' "$ts_rc" >>"$ts_log"
+		exit "$ts_rc") 2>>"$ts_log" && [ -s "$ts_file" ]; then
+		return 0
+	fi
+	rm -f "$ts_file" 2>/dev/null || true
+	return 1
+}
+
 if command -v sample >/dev/null 2>&1; then
 	sampled=""
 	for pid in $pids; do
-		if sample "$pid" 3 -file "$report/sample-$pid.txt" >/dev/null 2>&1; then
+		log="$report/sample-$pid.log"
+		if try_sample "$pid" "$report/sample-$pid.txt" "$log"; then
 			sampled="$sampled $pid"
+			rm -f "$log" 2>/dev/null || true
+		elif try_sample "$pid" "$report/sample-$pid.txt" "$log" -mayDie; then
+			sampled="$sampled $pid"
+			rm -f "$log" 2>/dev/null || true
 		else
-			echo "pid $pid: sample failed" >>"$report/notes.txt"
+			echo "pid $pid: sample failed; see sample-$pid.log" >>"$report/notes.txt"
+			[ -s "$log" ] || rm -f "$log" 2>/dev/null || true
 		fi
 	done
 	[ -n "$sampled" ] || echo "no process could be sampled" >>"$report/notes.txt"
@@ -202,9 +252,9 @@ else
 	echo "sample(1) is not available; no native stacks collected" >>"$report/notes.txt"
 fi
 
-reports="$HOME/Library/Logs/DiagnosticReports"
-if [ -d "$reports" ]; then
-	mkdir -p "$report/diagnostic-reports"
+reports="$home/Library/Logs/DiagnosticReports"
+if [ -n "$home" ] && [ -d "$reports" ]; then
+	mkdir -p "$report/diagnostic-reports" 2>/dev/null || true
 	find "$reports" -maxdepth 1 -type f -mtime -2 -iname '*term*' -print 2>/dev/null |
 		head -10 |
 		while IFS= read -r f; do cp "$f" "$report/diagnostic-reports/" 2>/dev/null || true; done
@@ -219,8 +269,10 @@ It contains:
   system.txt              OS, CPU, memory, date
   versions.txt            term -version for each running binary
   processes.txt           every collected process with CPU, RSS and command
+  threads-<pid>.txt       per-thread snapshot (macOS ps -M)
   stack-<pid>.txt         all Go goroutine stacks (diagnostic builds only)
-  sample-<pid>.txt        native macOS thread sample of the GUI
+  sample-<pid>.txt        native macOS thread sample
+  sample-<pid>.log        sample error output, when sampling failed
   diagnostic-reports/     recent macOS hang/crash reports mentioning term
   notes.txt               what could not be collected, if anything
 
@@ -231,25 +283,91 @@ EOF
 
 # --- archive ---------------------------------------------------------------
 
-dest=${TERM_REPORT_DIR:-"$HOME/Desktop"}
-if [ ! -d "$dest" ] || [ ! -w "$dest" ]; then
-	dest=$PWD
-fi
+print_destinations() {
+	if [ -n "${TERM_REPORT_DIR:-}" ]; then
+		printf '%s\n' "$TERM_REPORT_DIR"
+	fi
+	if [ -n "$home" ]; then
+		printf '%s\n' "$home/Desktop" "$home/Downloads"
+	fi
+	printf '%s\n' "${PWD:-}"
+	if [ -n "$home" ]; then
+		printf '%s\n' "$home"
+	fi
+	if [ "$uname_s" = Darwin ]; then
+		dir=$(getconf DARWIN_USER_TEMP_DIR 2>/dev/null || true)
+		[ -n "$dir" ] && printf '%s\n' "$dir"
+	fi
+	printf '%s\n' "${TMPDIR:-/tmp}" /tmp /private/tmp
+}
+
+# can_write_dir proves the directory is writable now; -w alone does not catch
+# macOS privacy restrictions (Desktop/Documents/Downloads).
+can_write_dir() {
+	[ -d "$1" ] || return 1
+	probe="$1/.term-hang-probe.$$"
+	if ( : >"$probe" ) 2>/dev/null; then
+		rm -f "$probe" 2>/dev/null || true
+		return 0
+	fi
+	return 1
+}
+
+run_quiet() {
+	if (if "$@" >/dev/null 2>&1; then exit 0; else exit 1; fi) 2>/dev/null; then
+		return 0
+	fi
+	return 1
+}
+
+write_archive_to() {
+	wa_dir=$1
+	if [ "$uname_s" = Darwin ] && command -v ditto >/dev/null 2>&1; then
+		tmp="$wa_dir/$name.zip.tmp.$$"
+		rm -f "$tmp" 2>/dev/null || true
+		if run_quiet ditto -c -k --keepParent --norsrc --noextattr "$report" "$tmp" &&
+			[ -s "$tmp" ] && mv -f "$tmp" "$wa_dir/$name.zip" 2>/dev/null; then
+			printf '%s\n' "$wa_dir/$name.zip"
+			return 0
+		fi
+		rm -f "$tmp" 2>/dev/null || true
+	fi
+	if command -v tar >/dev/null 2>&1; then
+		tmp="$wa_dir/$name.tar.gz.tmp.$$"
+		rm -f "$tmp" 2>/dev/null || true
+		if run_quiet tar -czf "$tmp" -C "$work" "$report_name" &&
+			[ -s "$tmp" ] && mv -f "$tmp" "$wa_dir/$name.tar.gz" 2>/dev/null; then
+			printf '%s\n' "$wa_dir/$name.tar.gz"
+			return 0
+		fi
+		rm -f "$tmp" 2>/dev/null || true
+	fi
+	# Last resort: copy the report directory itself so it is visible.
+	cp_dest="$wa_dir/$name"
+	if [ ! -e "$cp_dest" ] && run_quiet cp -R "$report" "$cp_dest"; then
+		printf '%s\n' "$cp_dest"
+		return 0
+	fi
+	return 1
+}
+
 name="term-hang-$host-$stamp"
-if [ "$uname_s" = Darwin ] && command -v ditto >/dev/null 2>&1; then
-	archive="$dest/$name.zip"
-	if ! ditto -c -k --keepParent --norsrc --noextattr "$report" "$archive"; then
-		echo "term-hang-report: could not create $archive; files are in $report" >&2
-		trap - EXIT
-		exit 1
-	fi
-else
-	archive="$dest/$name.tar.gz"
-	if ! tar -czf "$archive" -C "$work" "$(basename "$report")"; then
-		echo "term-hang-report: could not create $archive; files are in $report" >&2
-		trap - EXIT
-		exit 1
-	fi
+report_name=$(basename "$report")
+destinations="$work/destinations.txt"
+print_destinations | awk 'NF && !seen[$0]++' >"$destinations"
+
+archive=""
+while IFS= read -r dest; do
+	can_write_dir "$dest" || continue
+	archive=$(write_archive_to "$dest") || archive=""
+	[ -n "$archive" ] && break
+done <"$destinations"
+
+if [ -z "$archive" ]; then
+	echo "term-hang-report: could not create an archive in any writable destination" >&2
+	echo "term-hang-report: raw report files are in $report" >&2
+	trap - EXIT
+	exit 1
 fi
 
 printf '\nReport: %s\n' "$archive"

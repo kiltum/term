@@ -15,8 +15,11 @@ from another terminal:
 
 It prints the path of one archive and does not kill or restart `term`. Send
 that archive with the bug report. It contains the system/version, the process
-list with CPU and memory, Go goroutine stacks, a native sample of the GUI,
-recent macOS hang reports and a short README.
+list with CPU and memory, per-thread snapshots, Go goroutine stacks, a native
+sample of the GUI when `sample(1)` works, recent macOS hang reports and a short
+README. Sampling or archive failures do not discard the report: it falls back
+to other writable locations (Downloads, the current directory, home, temp) and
+always prints the path it wrote.
 
 The script finds every `term`/`term-gl`/`term-headless` process (GUI, core,
 workers). Pass a PID if you want to target one: `term-hang-report.sh 1234`.
