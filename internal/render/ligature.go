@@ -6,6 +6,7 @@ import (
 	"image"
 	"image/color"
 	"image/draw"
+	"math"
 	"unicode/utf8"
 
 	"github.com/go-text/typesetting/di"
@@ -71,6 +72,11 @@ type ligatureGlyph struct {
 type shapedRun struct {
 	glyphs  []ligatureGlyph
 	changed bool
+	// xScale maps the shaped glyphs horizontally onto the terminal cell grid:
+	// the hinted face rounds cellW to whole pixels (for example 17 px while
+	// HarfBuzz's unhinted advance is 17.23 px), so without this scale long
+	// runs drift into the next cell or run.
+	xScale float64
 }
 
 // ligatureRun is one run of cells that shaping replaced. mask spans cells
@@ -276,6 +282,13 @@ func (r *Renderer) shapeRun(text string) shapedRun {
 		glyphs = nil
 	}
 	sr := shapedRun{glyphs: glyphs, changed: changed}
+	if changed && pen > 0 {
+		cells := len(runes)
+		sr.xScale = float64(cells*r.cellW*64) / float64(pen)
+		for i := range glyphs {
+			glyphs[i].offset.X = fixed.Int26_6(math.Round(float64(glyphs[i].offset.X) * sr.xScale))
+		}
+	}
 	lig.shaped[text] = sr
 	return sr
 }
@@ -283,10 +296,9 @@ func (r *Renderer) shapeRun(text string) shapedRun {
 // ligatureMask rasterises every glyph of a shaped run into one mask spanning
 // the run's cells. Glyph outlines may extend into neighbouring cells (Fira
 // Code's composed forms do), so clipping per cell would cut the ligature. The
-// shaped advances are not guaranteed to land exactly on the cell grid either,
-// so the mask is widened when the final glyph's ink would cross the run's cell
-// span; otherwise the last character of a run (a filename, for example) loses
-// its right edge.
+// glyphs are scaled to the cell grid in shapeRun; the mask is still widened
+// when the final glyph's ink crosses the run's cell span, otherwise the last
+// character of a run (a filename, for example) loses its right edge.
 func (r *Renderer) ligatureMask(text string, sr shapedRun) *image.Alpha {
 	lig := r.lig
 	if mask, ok := lig.masks[text]; ok {
@@ -301,7 +313,15 @@ func (r *Renderer) ligatureMask(text string, sr shapedRun) *image.Alpha {
 		w = 1
 	}
 	ppem := fixed.I(r.fontPx)
-	if overhang := ligatureInkWidth(lig, r.fontPx, sr); overhang > w {
+	// The hinted face rounds cellW to whole pixels (for example 17 px while
+	// HarfBuzz's unhinted advance is 17.23 px). Scale the whole shaped run
+	// horizontally to the terminal grid so glyphs cannot drift into the next
+	// cell or the following run.
+	xScale := sr.xScale
+	if xScale <= 0 {
+		xScale = 1
+	}
+	if overhang := ligatureInkWidth(lig, r.fontPx, sr, xScale); overhang > w {
 		if limit := cells*r.cellW + 2*r.cellW; overhang < limit {
 			w = overhang
 		} else {
@@ -320,33 +340,28 @@ func (r *Renderer) ligatureMask(text string, sr shapedRun) *image.Alpha {
 		rast.DrawOp = draw.Over
 		dotX := g.offset.X
 		dotYg := dotY + g.offset.Y
+		x := func(v fixed.Int26_6) float32 {
+			return float32(float64(v)*xScale/64 + float64(dotX)/64)
+		}
+		y := func(v fixed.Int26_6) float32 {
+			return float32(float64(v+dotYg) / 64)
+		}
 		for _, seg := range segments {
 			switch seg.Op {
 			case sfnt.SegmentOpMoveTo:
-				rast.MoveTo(
-					float32(seg.Args[0].X+dotX)/64,
-					float32(seg.Args[0].Y+dotYg)/64,
-				)
+				rast.MoveTo(x(seg.Args[0].X), y(seg.Args[0].Y))
 			case sfnt.SegmentOpLineTo:
-				rast.LineTo(
-					float32(seg.Args[0].X+dotX)/64,
-					float32(seg.Args[0].Y+dotYg)/64,
-				)
+				rast.LineTo(x(seg.Args[0].X), y(seg.Args[0].Y))
 			case sfnt.SegmentOpQuadTo:
 				rast.QuadTo(
-					float32(seg.Args[0].X+dotX)/64,
-					float32(seg.Args[0].Y+dotYg)/64,
-					float32(seg.Args[1].X+dotX)/64,
-					float32(seg.Args[1].Y+dotYg)/64,
+					x(seg.Args[0].X), y(seg.Args[0].Y),
+					x(seg.Args[1].X), y(seg.Args[1].Y),
 				)
 			case sfnt.SegmentOpCubeTo:
 				rast.CubeTo(
-					float32(seg.Args[0].X+dotX)/64,
-					float32(seg.Args[0].Y+dotYg)/64,
-					float32(seg.Args[1].X+dotX)/64,
-					float32(seg.Args[1].Y+dotYg)/64,
-					float32(seg.Args[2].X+dotX)/64,
-					float32(seg.Args[2].Y+dotYg)/64,
+					x(seg.Args[0].X), y(seg.Args[0].Y),
+					x(seg.Args[1].X), y(seg.Args[1].Y),
+					x(seg.Args[2].X), y(seg.Args[2].Y),
 				)
 			}
 		}
@@ -385,7 +400,7 @@ func (r *Renderer) ligatureMask(text string, sr shapedRun) *image.Alpha {
 // ligatureInkWidth returns the rightmost ink column of a shaped run in the
 // run's fixed-point coordinates, rounded up to whole pixels. It is used to
 // widen a run mask when the shaped advances overrun the cell grid.
-func ligatureInkWidth(lig *ligatureState, fontPx int, sr shapedRun) int {
+func ligatureInkWidth(lig *ligatureState, fontPx int, sr shapedRun, xScale float64) int {
 	ppem := fixed.I(fontPx)
 	maxInk := fixed.Int26_6(0)
 	for _, g := range sr.glyphs {
@@ -393,7 +408,8 @@ func ligatureInkWidth(lig *ligatureState, fontPx int, sr shapedRun) int {
 		if err != nil {
 			continue
 		}
-		if x := g.offset.X + bounds.Max.X; x > maxInk {
+		scaledMax := fixed.Int26_6(math.Round(float64(bounds.Max.X) * xScale))
+		if x := g.offset.X + scaledMax; x > maxInk {
 			maxInk = x
 		}
 	}

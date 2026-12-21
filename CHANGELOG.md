@@ -4,6 +4,14 @@ All notable changes are recorded here. The project follows
 [Semantic Versioning](https://semver.org/): `MAJOR.MINOR.PATCH`, with release
 candidates tagged `-rc.N`.
 
+## [1.1.19] - 2026-12-21
+
+### Fixed
+
+- Ligature runs are now scaled horizontally to the terminal cell grid. Fonts
+  whose hinted cell width rounds differently from HarfBuzz's unhinted advance
+  (such as Fira Code) no longer drift and overlap glyphs in long lines.
+
 ## [1.1.18] - 2026-12-18
 
 ### Changed

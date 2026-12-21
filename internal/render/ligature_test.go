@@ -5,9 +5,11 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/kiltum/term/internal/fonts"
 	"github.com/kiltum/term/vt"
+	"golang.org/x/image/math/fixed"
 )
 
 // ligatureFontData loads an installed font with programming ligatures. The
@@ -142,5 +144,35 @@ func TestCursorBreaksLigatureRun(t *testing.T) {
 	}
 	if r.lig.runCells[4] {
 		t.Fatal("the '=' cell should not be covered when its partner is the cursor")
+	}
+}
+
+// TestLigatureRunAlignsToCellGrid guards the long-run drift bug: HarfBuzz
+// advances use the unhinted font metrics (for example 17.23 px) while the
+// hinted face's cellW is rounded to whole pixels (17 px). Without scaling to
+// the cell grid, a long JSON/code run overlaps its own glyphs and the next run.
+func TestLigatureRunAlignsToCellGrid(t *testing.T) {
+	data := ligatureFontData(t)
+	r, err := NewWithOptions(Options{FontPx: 28, FontData: data, Ligatures: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+
+	const text = `:642613,"TombstonesCount":0,"ObjectsInGCCount":1546,"`
+	sr := r.shapeRun(text)
+	if !sr.changed || len(sr.glyphs) != utf8.RuneCountInString(text) {
+		t.Fatalf("shaping = changed %v glyphs %d, want %d glyphs", sr.changed, len(sr.glyphs), utf8.RuneCountInString(text))
+	}
+	if sr.xScale == 0 {
+		t.Fatal("ligature run was not scaled to the cell grid")
+	}
+	last := sr.glyphs[len(sr.glyphs)-1]
+	want := fixed.I((len(sr.glyphs) - 1) * r.cellW)
+	if diff := last.offset.X - want; diff < -2 || diff > 2 {
+		t.Fatalf("last glyph offset = %d, want %d (diff %d)", last.offset.X, want, diff)
+	}
+	if mask := r.ligatureMask(text, sr); mask == nil {
+		t.Fatal("ligature run produced no mask")
 	}
 }
